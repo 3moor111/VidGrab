@@ -13,8 +13,12 @@ $repo = [regex]::Match($init, 'GITHUB_REPO\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $version -or -not $repo) { throw "APP_VERSION / GITHUB_REPO not found in vidgrab\__init__.py" }
 $tag = "v$version"
 
+# Windows PowerShell treats anything a native tool writes to stderr as an error under "Stop"
+$ErrorActionPreference = "Continue"
 & $gh release view $tag --repo $repo *> $null
-if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. Raise APP_VERSION in vidgrab\__init__.py first." }
+$exists = $LASTEXITCODE -eq 0
+$ErrorActionPreference = "Stop"
+if ($exists) { throw "Release $tag already exists. Raise APP_VERSION in vidgrab\__init__.py first." }
 if (git -C $root status --porcelain) { throw "Uncommitted changes. Commit them before releasing." }
 
 if (-not $SkipBuild) { & "$root\build.ps1" }
@@ -22,7 +26,10 @@ $zip = "$root\dist\VidGrab-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path "$root\dist\VidGrab" -DestinationPath $zip -CompressionLevel Optimal
 
-git -C $root push origin HEAD
+$ErrorActionPreference = "Continue"
+git -C $root push origin HEAD 2>&1 | Out-Host
+$ErrorActionPreference = "Stop"
+if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 if (-not $Notes) { $Notes = "VidGrab $version" }
 & $gh release create $tag $zip --repo $repo --title "VidGrab $version" --notes $Notes --target (git -C $root rev-parse HEAD)
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
