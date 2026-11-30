@@ -26,9 +26,7 @@ $zip = "$root\dist\VidGrab-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path "$root\dist\VidGrab" -DestinationPath $zip -CompressionLevel Optimal
 
-$ErrorActionPreference = "Continue"
-git -C $root push origin HEAD 2>&1 | Out-Host
-$ErrorActionPreference = "Stop"
+cmd /c "git -C `"$root`" push origin HEAD 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 if (-not $Notes) { $Notes = "VidGrab $version" }
 & $gh release create $tag $zip --repo $repo --title "VidGrab $version" --notes $Notes --target (git -C $root rev-parse HEAD)
