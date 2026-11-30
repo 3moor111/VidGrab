@@ -1,3 +1,3 @@
 APP_NAME = "VidGrab"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 GITHUB_REPO = "3moor111/VidGrab"   # where releases (and updates) are published

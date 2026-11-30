@@ -143,6 +143,27 @@ def _fit(text, font, px, scale):
     return text[:lo].rstrip() + "…"
 
 
+def _nice_date(yyyymmdd):
+    """"20261130" -> "30 Nov 2026"."""
+    try:
+        y, m, d = int(yyyymmdd[:4]), int(yyyymmdd[4:6]), int(yyyymmdd[6:8])
+        return f"{d} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[m - 1]} {y}"
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def _count(n, noun):
+    """12345 -> "12K views"."""
+    if not n:
+        return ""
+    for div, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if n >= div:
+            v = n / div
+            num = f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}"
+            return f"{num}{suffix} {noun}s"
+    return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
 def _short_path(path, limit=60):
     return path if len(path) <= limit else "…" + path[-(limit - 1):]
 
@@ -238,22 +259,71 @@ class Toggle(ctk.CTkFrame):
 
 
 
+class _FocusRing:
+    """Like the web's :focus-visible: rings show only while the keyboard is in use.
+
+    Widgets get focus from code too (the welcome card focuses its button so Enter works);
+    without this the ring popped in after every click and vanished when the window lost focus.
+    """
+    keyboard = False
+    shown = None            # (widget, hide) of the ring on screen
+    bound = False
+
+    @classmethod
+    def install(cls, widget):
+        if cls.bound:
+            return
+        cls.bound = True
+        widget.bind_all("<KeyPress>", cls._on_key, add="+")
+        widget.bind_all("<ButtonPress>", cls._on_mouse, add="+")
+
+    @classmethod
+    def _on_key(cls, event):
+        if event.keysym.startswith(("Shift", "Control", "Alt", "Win")):
+            return
+        if not cls.keyboard:
+            cls.keyboard = True
+            try:   # the focused widget may be ringable: show its ring now
+                w = event.widget.focus_get()
+                if w is not None:
+                    w.event_generate("<<FocusRing>>")
+            except Exception:
+                pass
+
+    @classmethod
+    def _on_mouse(cls, _event):
+        cls.keyboard = False
+        if cls.shown:
+            cls.shown[1]()
+
+
 def _focusable(widget, activate, ring=None):
-    """Tab reaches the widget; it shows a palette ring while focused; Enter/Space activate it."""
+    """Tab reaches the widget; it shows a palette ring while focused from the keyboard;
+    Enter/Space activate it."""
     canvas = widget._canvas
     canvas.configure(takefocus=1)
     width0 = widget.cget("border_width")
     color0 = widget.cget("border_color")
+    _FocusRing.install(canvas)
 
-    def on_in(_):
+    def show(_=None):
+        if not _FocusRing.keyboard:
+            return
         color = ring() if callable(ring) else (ring or FOCUS)
         widget.configure(border_width=width0 + 2 if width0 else 2, border_color=color)
+        _FocusRing.shown = (widget, hide)
 
-    def on_out(_):
-        widget.configure(border_width=width0, border_color=color0)
+    def hide(_=None):
+        if _FocusRing.shown and _FocusRing.shown[0] is widget:
+            _FocusRing.shown = None
+        try:
+            widget.configure(border_width=width0, border_color=color0)
+        except tk.TclError:   # already destroyed
+            pass
 
-    canvas.bind("<FocusIn>", on_in, add="+")
-    canvas.bind("<FocusOut>", on_out, add="+")
+    canvas.bind("<FocusIn>", show, add="+")
+    canvas.bind("<<FocusRing>>", show, add="+")
+    canvas.bind("<FocusOut>", hide, add="+")
     for key in ("<Return>", "<space>"):
         canvas.bind(key, lambda e: (activate(), "break")[1], add="+")
     return widget
@@ -730,7 +800,8 @@ class Welcome(ctk.CTkFrame):
             text_button(bar, "Back", self._back, f).pack(side="left")
             if self.step < len(_TIPS):
                 text_button(bar, "Skip tips", self._finish, f).pack(side="left", padx=(12, 0))
-        self.after(300, go._canvas.focus_set)   # after the app's own focus on the link box
+        # after the app's own focus on the link box; the step may be gone by then (quick Enter presses)
+        self.after(300, lambda: go.winfo_exists() and go._canvas.focus_set())
 
     def _dots(self, parent, total):
         holder = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
@@ -951,13 +1022,18 @@ class App(ctk.CTk):
         self.stub = ctk.CTkFrame(v, fg_color=PASS, border_width=2, border_color=INK, corner_radius=0)
         self.stub.grid_columnconfigure(1, weight=1)
         self.thumb = ctk.CTkLabel(self.stub, text="", width=160, height=90, fg_color=PAPER, corner_radius=0)
-        self.thumb.grid(row=0, column=0, rowspan=2, padx=(14, 18), pady=12)
+        self.thumb.grid(row=0, column=0, rowspan=3, padx=(14, 18), pady=12)
         self.pv_title = ctk.CTkLabel(self.stub, text="", font=self.f.heading, text_color=INK, anchor="w",
                                      justify="left", wraplength=640)
         self.pv_title.grid(row=0, column=1, sticky="sw", pady=(0, 2))
-        self.pv_meta = ctk.CTkLabel(self.stub, text="", font=self.f.body, text_color=STEEL, anchor="w")
+        self.pv_meta = ctk.CTkLabel(self.stub, text="", font=self.f.body, text_color=STEEL, anchor="w",
+                                    justify="left", wraplength=640)
         self.pv_meta.grid(row=1, column=1, sticky="nw")
-        self.stub.grid_rowconfigure((0, 1), weight=1)
+        # the video itself: resolution, frame rate, codec, size, audio
+        self.pv_details = ctk.CTkLabel(self.stub, text="", font=self.f.small, text_color=STEEL, anchor="w",
+                                       justify="left", wraplength=640, height=18)
+        self.pv_details.grid(row=2, column=1, sticky="nw", pady=(2, 0))
+        self.stub.grid_rowconfigure((0, 2), weight=1)
 
         save = ctk.CTkFrame(v, fg_color="transparent", corner_radius=0)
         save.pack(fill="x", pady=(10, 18))
@@ -1082,17 +1158,36 @@ class App(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     def _preview_ok(self, info, img):
-        parts = [info.get("domain") or info.get("site"), info.get("uploader"), engine.fmt_eta(info.get("duration")) if info.get("duration") else ""]
+        site = info.get("domain") or info.get("site")
+        uploader = info.get("uploader")
+        meta = [site, uploader if uploader and uploader != info.get("site") else ""]
+        if info.get("is_live"):
+            meta.append("LIVE")
+        elif info.get("duration"):
+            meta.append(engine.fmt_eta(info["duration"]))
+        meta.append(_nice_date(info.get("upload_date")))
+        meta.append(_count(info.get("view_count"), "view"))
+        meta.append(_count(info.get("like_count"), "like"))
         if info.get("is_playlist"):
-            parts.append(f"playlist of {info.get('count') or '?'}")
-        if info.get("video_options"):
-            parts.append(f"up to {info['video_options'][0]['label']}")
+            meta.append(f"playlist of {info.get('count') or '?'}")
+
+        details = []
+        if info.get("width") and info.get("height"):
+            details.append(f"{info['width']}×{info['height']}")
+        elif info.get("video_options"):
+            details.append(f"up to {info['video_options'][0]['label']}")
+        if info.get("fps"):
+            details.append(f"{info['fps']} fps")
+        details.append(info.get("vcodec"))
+        if info.get("best_size"):
+            details.append(f"~{engine.fmt_bytes(info['best_size'])}")
         if info.get("audio_source_kbps"):
-            parts.append(f"audio {info['audio_source_kbps']} kbps")
+            details.append(f"audio {info['audio_source_kbps']} kbps")
         self._video_opts = info.get("video_options") or []
         self._audio_opts = info.get("audio_options") or []
         self._on_format(self.format_btn.get(), save=False)
-        self._show_stub(info["title"], "   ·   ".join(p for p in parts if p), img, error=False)
+        self._show_stub(info["title"], "  ·  ".join(p for p in meta if p), img, error=False,
+                        details="  ·  ".join(p for p in details if p))
 
     def _preview_failed(self):
         self._video_opts, self._audio_opts = [], []
@@ -1102,10 +1197,11 @@ class App(ctk.CTk):
         self._preview_img = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
         self.thumb.configure(image=self._preview_img)
 
-    def _show_stub(self, title, meta, img, error):
+    def _show_stub(self, title, meta, img, error, details=""):
         self.stub.pack(fill="x", pady=(10, 0), before=self.save_anchor)
         self.pv_title.configure(text=_short(title, 120))
         self.pv_meta.configure(text=meta, text_color=ERROR_TEXT if error else STEEL)
+        self.pv_details.configure(text=details)
         if img:
             self._preview_img = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
             self.thumb.configure(image=self._preview_img)
@@ -1344,6 +1440,7 @@ class App(ctk.CTk):
     def _warm_up(self):
         """Background: load the download engine, then fill in the Settings status line."""
         engine.warm_up()
+        engine.clean_work_dir(self.settings["download_dir"])
         js = next((n for n in ("deno", "node", "bun") if shutil.which(n)), None)
         ff = engine.find_ffmpeg()
         about = (f"{APP_NAME} {APP_VERSION}  ·  download engine {engine.ytdlp_version()}  ·  "

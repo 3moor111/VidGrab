@@ -75,10 +75,18 @@ class _ScannerMixin:
                 break
         if not formats:
             return None
+        texts = "\n".join(self._page_texts(webpage))
+        # player setups (JW Player and friends) carry the length and poster image
+        duration = self._search_regex(r"""\bduration["']?\s*:\s*["']?(\d+(?:\.\d+)?)""", texts,
+                                      "duration", default=None)
+        thumb = (self._html_search_meta(("og:image", "twitter:image"), webpage, default=None)
+                 or self._search_regex(r"""\b(?:image|poster)["']?\s*:\s*["'](https?://[^"']+)""", texts,
+                                       "thumbnail", default=None))
         return {
             "id": video_id,
             "title": self._title_from(webpage, video_id),
-            "thumbnail": self._html_search_meta(("og:image", "twitter:image"), webpage, default=None),
+            "thumbnail": thumb,
+            "duration": float(duration) if duration else None,
             "formats": formats,
             "http_headers": headers,
         }
@@ -153,15 +161,22 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
                 if i == len(self._MIRRORS):
                     raise
         info = self._info_from_page(webpage, urlh.url, video_id)   # the page after mirror redirects
-        if info and info["title"] in (video_id, "Loading..."):
-            page = self._download_webpage(f"https://{host}/d/{video_id}", video_id, "Fetching title",
-                                          fatal=False, impersonate=True)
-            info["title"] = (page and (self._og_search_title(page, default=None)
-                                       or self._html_search_regex(r"<h1[^>]*>([^<]+)", page, "title",
-                                                                  default=None))) or video_id
         if not info:
             raise ExtractorError("No video source found; the file may be removed or the site changed",
                                  expected=True)
+        # The download page has the real title and the file's size ("464x848, 34.7 MB").
+        page = self._download_webpage(f"https://{host}/d/{video_id}", video_id, "Fetching details",
+                                      fatal=False, impersonate=True) or ""
+        if info["title"] in (video_id, "Loading..."):
+            info["title"] = (self._og_search_title(page, default=None)
+                             or self._html_search_regex(r"<h1[^>]*>([^<]+)", page, "title", default=None)
+                             or video_id)
+        size = re.search(r"(\d{2,5})x(\d{2,5}),\s*([\d.]+)\s*([KMG])B", page)
+        if size and len(info["formats"]) == 1:
+            w, h, num, unit = size.groups()
+            info["formats"][0].setdefault("width", int(w))
+            info["formats"][0].setdefault("height", int(h))
+            info["formats"][0]["filesize_approx"] = int(float(num) * 1024 ** "KMG".index(unit) * 1024)
         return info
 
 

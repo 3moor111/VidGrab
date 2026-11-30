@@ -105,6 +105,53 @@ def find_ffmpeg() -> str | None:
     return _ffmpeg
 
 
+_WORK_MAX_AGE = 7 * 24 * 3600   # unfinished downloads are kept this long so they can resume
+
+
+def work_dir(out_dir: str) -> str:
+    """Where unfinished downloads live: %LOCALAPPDATA%\\VidGrab\\partial, so the downloads folder only
+    ever gets finished files. When the downloads folder is on another drive, a hidden folder
+    inside it instead, so the finished file is moved instantly rather than copied across drives."""
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    path = os.path.join(base, "VidGrab", "partial")
+    if os.path.splitdrive(os.path.abspath(out_dir))[0].lower() != os.path.splitdrive(path)[0].lower():
+        path = os.path.join(out_dir, ".vidgrab-partial")
+    os.makedirs(path, exist_ok=True)
+    if path.endswith(".vidgrab-partial") and sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(path, 0x02)   # FILE_ATTRIBUTE_HIDDEN
+        except Exception:
+            pass
+    return path
+
+
+def clean_work_dir(out_dir: str) -> None:
+    """Drop unfinished downloads nobody came back for (older than a week)."""
+    try:
+        folder = work_dir(out_dir)
+        cutoff = time.time() - _WORK_MAX_AGE
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                _remove_quietly(path)
+    except OSError:
+        pass
+
+
+def _backoff(n: int) -> float:
+    """Seconds to wait before retry n (1, 2, 4, 8… up to 30)."""
+    return min(2 ** max(0, n - 1), 30)
+
+
+def _remove_quietly(path):
+    if path and os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _can_impersonate() -> bool:
     try:
         import curl_cffi  # noqa: F401
@@ -161,6 +208,8 @@ class Job:
     item: str = ""           # "3/12" while downloading a playlist
     size_text: str = ""
     reencode: bool = False   # set after a failed remux: convert the video to H.264 instead
+    gentle: bool = False     # set after the host sent bad data: one piece at a time, fresh files
+    downloaded: list = field(default_factory=list)   # files written so far, for a clean retry
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
     @property
@@ -258,6 +307,7 @@ class DownloadManager:
         from . import extractors
         s = self.settings
         last_emit = [0.0]
+        stream_state = {"key": None, "total": 0, "percent": 0.0}
 
         def progress_hook(d):
             if job.cancel_event.is_set():
@@ -268,13 +318,37 @@ class DownloadManager:
             if info.get("playlist_index") and (info.get("n_entries") or info.get("playlist_count")):
                 job.item = f"{info['playlist_index']}/{info.get('n_entries') or info.get('playlist_count')}"
             if d["status"] == "downloading":
-                total = d.get("total_bytes") or d.get("total_bytes_estimate")
                 done = d.get("downloaded_bytes") or 0
+                key = d.get("filename") or d.get("tmpfilename") or ""
+                if key != stream_state["key"]:          # next stream (video, then audio; playlist item)
+                    stream_state.update(key=key, total=0, percent=0.0)
+                # Fragmented downloads (YouTube, HLS) have no exact size: yt-dlp re-guesses
+                # total_bytes_estimate from each piece, so it jumps around. Prefer the size the
+                # site reports for the format, and only move a guess when it is clearly off.
+                exact = d.get("total_bytes")
+                known = info.get("filesize") or info.get("filesize_approx")
+                guess = d.get("total_bytes_estimate")
+                if exact:
+                    total = exact
+                elif known and done <= known * 1.05:
+                    total = known
+                elif guess:
+                    shown = stream_state["total"]
+                    total = guess if not shown or abs(guess - shown) > shown * 0.1 or done > shown else shown
+                else:
+                    total = None
                 if total:
-                    job.percent = min(100.0, done / total * 100)
-                    job.size_text = fmt_bytes(total)
-                elif d.get("fragment_count"):
-                    job.percent = (d.get("fragment_index") or 0) / d["fragment_count"] * 100
+                    stream_state["total"] = total
+                if d.get("fragment_count") and not exact:
+                    pct = (d.get("fragment_index") or 0) / d["fragment_count"] * 100
+                elif total:
+                    pct = done / total * 100
+                else:
+                    pct = stream_state["percent"]
+                pct = max(stream_state["percent"], min(100.0, pct))   # never runs backwards
+                stream_state["percent"] = job.percent = pct
+                if total:
+                    job.size_text = ("" if exact else "~") + fmt_bytes(total)
                 stream = ""
                 if info.get("vcodec") == "none":
                     stream = "Audio · "
@@ -283,12 +357,15 @@ class DownloadManager:
                 speed = f"{fmt_bytes(d.get('speed'))}/s" if d.get("speed") else "…"
                 eta = f" · {fmt_eta(d.get('eta'))} left" if d.get("eta") is not None else ""
                 job.status = "running"
-                job.detail = f"{stream}{fmt_bytes(done)} of {fmt_bytes(total)} · {speed}{eta}"
+                of = ("~" if total and not exact else "") + fmt_bytes(total)
+                job.detail = f"{stream}{fmt_bytes(done)} of {of} · {speed}{eta}"
                 now = time.monotonic()
                 if now - last_emit[0] < 0.2:
                     return
                 last_emit[0] = now
             elif d["status"] == "finished":
+                if d.get("filename"):
+                    job.downloaded.append(d["filename"])
                 job.percent = 100.0
                 job.detail = "Download finished"
             self._emit(job)
@@ -307,7 +384,8 @@ class DownloadManager:
             "logger": logger,
             "progress_hooks": [progress_hook],
             "postprocessor_hooks": [pp_hook],
-            "paths": {"home": job.out_dir},
+            # pieces, .part and .ytdl files live in a work folder; only the finished file is moved here
+            "paths": {"home": job.out_dir, "temp": work_dir(job.out_dir)},
             # Short names: Windows paths break past 260 characters.
             "outtmpl": "%(playlist_index&{} - |)s%(title).90B.%(ext)s",
             "windowsfilenames": True,
@@ -318,6 +396,8 @@ class DownloadManager:
             "extractor_retries": 3,          # page requests: survive dropped connections
             "fragment_retries": 10,
             "concurrent_fragment_downloads": 8,   # HLS/DASH pieces in parallel
+            # "429 Too Many Requests" and dropped pieces: wait longer before each retry
+            "retry_sleep_functions": {"http": _backoff, "fragment": _backoff},
             "socket_timeout": 20,                 # a stalled connection retries instead of hanging
             "js_runtimes": JS_RUNTIMES,
             "extractor_args": EXTRACTOR_ARGS,
@@ -326,10 +406,16 @@ class DownloadManager:
         ff = find_ffmpeg()
         if ff:
             opts["ffmpeg_location"] = ff
-        if extractors.match(job.url) and _can_impersonate():
-            # File hosts check the browser's TLS fingerprint on every video segment too.
-            from yt_dlp.networking.impersonate import ImpersonateTarget
-            opts["impersonate"] = ImpersonateTarget()
+        if extractors.match(job.url):
+            # File hosts (LuluStream, DoodStream…) rate-limit: 8 parallel pieces get "429" or
+            # junk instead of video, which then fails as "Invalid data found".
+            opts["concurrent_fragment_downloads"] = 1 if job.gentle else 3
+            if _can_impersonate():
+                # They check the browser's TLS fingerprint on every video segment too.
+                from yt_dlp.networking.impersonate import ImpersonateTarget
+                opts["impersonate"] = ImpersonateTarget()
+        elif job.gentle:
+            opts["concurrent_fragment_downloads"] = 2
         browser = s.get("cookies_browser", "None")
         if browser and browser != "None":
             opts["cookiesfrombrowser"] = (browser.lower(),)
@@ -431,6 +517,18 @@ class DownloadManager:
         except Exception as e:
             _cache_drop(key)
             msg = str(logger.last_error or e)
+            if (not job.gentle and not job.cancel_event.is_set()
+                    and ("Invalid data found" in msg or "Error opening input" in msg)):
+                # The host sent something that isn't video (rate limiting). Re-encoding can't fix
+                # that, and yt-dlp would reuse the broken file: delete it and download again, slowly.
+                job.gentle = True
+                for path in {*job.downloaded, job.filepath}:
+                    _remove_quietly(path)
+                job.downloaded.clear()
+                job.filepath, job.percent = "", 0.0
+                job.detail = "The site sent damaged data. Downloading again, more slowly…"
+                self._emit(job)
+                return self._run(job)
             if (job.mode == "video" and not job.reencode and not job.cancel_event.is_set()
                     and ("Conversion failed" in msg or "Postprocessing" in msg)):
                 job.reencode = True
@@ -497,6 +595,27 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
     return options
 
 
+def _best_video(info: dict, prefer_h264: bool) -> dict:
+    """The format a "Best" video download will most likely use (for the preview's details)."""
+    formats = [f for f in info.get("formats") or [] if f.get("vcodec") not in (None, "none") and _res(f)]
+    if not formats:
+        return info if _res(info) else {}
+    top = max(_res(f) for f in formats)
+    at = [f for f in formats if _res(f) == top]
+    if prefer_h264 and any(_is_h264(f) for f in at):
+        at = [f for f in at if _is_h264(f)]
+    return max(at, key=lambda f: (f.get("fps") or 0, f.get("tbr") or 0))
+
+
+def _codec_name(vcodec) -> str:
+    v = (vcodec or "").lower()
+    for prefix, name in (("avc", "H.264"), ("h264", "H.264"), ("hev", "H.265"), ("hvc", "H.265"),
+                         ("h265", "H.265"), ("vp09", "VP9"), ("vp9", "VP9"), ("av01", "AV1"), ("vp8", "VP8")):
+        if v.startswith(prefix):
+            return name
+    return ""
+
+
 def audio_options(info: dict) -> tuple[list[dict], int]:
     """MP3 bitrates worth offering for this source (no point inflating 128 kbps to 320), with sizes."""
     formats = info.get("formats") or []
@@ -537,6 +656,9 @@ def probe(url: str, settings: dict) -> dict:
             opts["cookiesfrombrowser"] = (browser.lower(),)
         if find_ffmpeg():
             opts["ffmpeg_location"] = find_ffmpeg()
+        if extractors.match(url) and _can_impersonate():   # as the download does (build_options)
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+            opts["impersonate"] = ImpersonateTarget()
         with yt_dlp.YoutubeDL(opts) as ydl:
             extractors.register(ydl)
             ie_key = extractors.match(url)
@@ -561,7 +683,17 @@ def probe(url: str, settings: dict) -> dict:
     entries = info.get("entries")
     videos = video_options(info, settings.get("prefer_h264", True))
     audios, source_kbps = audio_options(info)
+    best = _best_video(info, settings.get("prefer_h264", True))
     return {
+        "upload_date": info.get("upload_date"),            # "20261130"
+        "view_count": info.get("view_count"),
+        "like_count": info.get("like_count"),
+        "width": best.get("width"),
+        "height": best.get("height"),
+        "fps": round(best["fps"]) if best.get("fps") else None,
+        "vcodec": _codec_name(best.get("vcodec")),
+        "best_size": videos[0]["size"] if videos else 0,
+        "is_live": bool(info.get("is_live")),
         "title": info.get("title") or url,
         "uploader": info.get("uploader") or info.get("channel") or info.get("extractor_key", ""),
         "duration": info.get("duration"),
