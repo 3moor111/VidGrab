@@ -1,0 +1,5 @@
+yt-dlp[default]>=2026.11.23
+customtkinter>=5.2
+imageio-ffmpeg>=0.6
+pillow>=11
+curl_cffi>=0.11
