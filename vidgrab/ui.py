@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import tkinter.font
 import urllib.request
@@ -129,10 +130,78 @@ def _short(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _fit(text, font, px, scale):
-    """Longest prefix of text (plus '…') whose rendered width fits px."""
-    if font.measure(text) * scale <= px:
+# Tk draws each Arabic word correctly but lays the words out left to right, so an
+# Arabic title reads backwards. _visual puts the words in display order itself.
+_RTL = re.compile(r"[֐-ࣿיִ-﷿ﹰ-﻿]")
+_LTR = re.compile(r"[A-Za-z0-9À-ɏЀ-ӿ٠-٩۰-۹]")
+_TOKENS = re.compile(r"\s+|[()\[\]{}<>«»|\"“”!?¡¿،؛؟…:;,]|[^\s()\[\]{}<>«»|\"“”!?¡¿،؛؟…:;,]+")
+_MIRROR = str.maketrans("()[]{}<>«»", ")(][}{><»«")
+
+
+def _is_rtl(text):
+    for ch in text:
+        if _RTL.match(ch):
+            return True
+        if _LTR.match(ch):
+            return False
+    return False
+
+
+def _visual(text):
+    """Word order for an Arabic/Hebrew line as it should appear on screen (left to right)."""
+    if not text or not _RTL.search(text):
         return text
+    tail = ""
+    if text.endswith("…"):
+        text, tail = text[:-1].rstrip(), "…"
+    toks = _TOKENS.findall(text)
+    kinds = ["r" if _RTL.search(t) else "l" if _LTR.search(t) else "n" for t in toks]
+    rtl = _is_rtl(text)
+    other = "l" if rtl else "r"
+    # group runs of the non-base direction (with the neutrals between them) into one unit
+    units, i = [], 0
+    while i < len(toks):
+        if kinds[i] == other:
+            j = last = i
+            while j < len(toks) and kinds[j] in (other, "n"):
+                if kinds[j] == other:
+                    last = j
+                j += 1
+            units.append((other, toks[i:last + 1]))
+            i = last + 1
+        else:
+            units.append((kinds[i], [toks[i]]))
+            i += 1
+    if rtl:
+        out = []
+        for kind, ts in reversed(units):
+            out.append("".join(ts) if kind == "l" else ts[0].translate(_MIRROR))
+        return tail + "".join(out).strip()
+    out = []
+    for kind, ts in units:
+        out.append("".join(t.translate(_MIRROR) for t in reversed(ts)) if kind == "r" else ts[0])
+    return "".join(out) + tail
+
+
+def _wrap_visual(text, font, px):
+    """Wrap a right-to-left text into lines no wider than px, each in display order."""
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}" if line else word
+        if line and font.measure(trial) > px:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    return "\n".join(_visual(l) for l in lines)
+
+
+def _fit(text, font, px, scale):
+    """Longest prefix of text (plus '…') whose rendered width fits px, in display order."""
+    if font.measure(text) * scale <= px:
+        return _visual(text)
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -140,7 +209,7 @@ def _fit(text, font, px, scale):
             lo = mid
         else:
             hi = mid - 1
-    return text[:lo].rstrip() + "…"
+    return _visual(text[:lo].rstrip() + "…")
 
 
 def _nice_date(yyyymmdd):
@@ -162,6 +231,12 @@ def _count(n, noun):
             num = f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}"
             return f"{num}{suffix} {noun}s"
     return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
+def _set_text(label, text):
+    """Configure only on change: every CTkLabel configure redraws it."""
+    if label.cget("text") != text:
+        label.configure(text=text)
 
 
 def _short_path(path, limit=60):
@@ -200,7 +275,8 @@ class FlapLabel(ctk.CTkLabel):
         self._after = None
 
     def flap_to(self, text, color):
-        self.configure(text_color=color)
+        if self.cget("text_color") != color:
+            self.configure(text_color=color)
         if text == self._target:
             return
         animate = bool(self._target) and text.isalpha() and _animations_on()
@@ -534,6 +610,7 @@ class BoardRow(ctk.CTkFrame):
         self.mid = mid = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         mid.grid(row=0, column=1, sticky="ew", pady=(12, 12))
         self._texts = ("", "")
+        self._fitted = None
         mid.bind("<Configure>", lambda e: self._fit_texts(), add="+")
         self.title = ctk.CTkLabel(mid, text="", font=f.row_title, text_color=BOARD_TEXT, anchor="w", height=22)
         self.title.pack(fill="x")
@@ -561,9 +638,12 @@ class BoardRow(ctk.CTkFrame):
         if width <= 1:
             width = 10_000
         width -= int(8 * _scale(self))
+        if (self._texts, width) == self._fitted:      # progress ticks often change nothing here
+            return
+        self._fitted = (self._texts, width)
         f = self.board.fonts
         for label, text, font in ((self.title, self._texts[0], f.row_title), (self.meta, self._texts[1], f.small)):
-            label.configure(text=_fit(text, font, width, _scale(self)))
+            _set_text(label, _fit(text, font, width, _scale(self)))
 
     def _seen(self, _=None):
         if self.lit:
@@ -583,12 +663,15 @@ class BoardRow(ctk.CTkFrame):
             title += f"   {job.item}"
         self._texts = (title, f"{self.badge}  ·  {job.detail}" if job.detail else self.badge)
         self._fit_texts()
-        self.meta.configure(text_color=RED if cat == "error" else BOARD_MUTED)
+        meta_color = RED if cat == "error" else BOARD_MUTED
+        if self.meta.cget("text_color") != meta_color:
+            self.meta.configure(text_color=meta_color)
         self.status.flap_to(text, color)
-        self.size.configure(text=job.size_text or "—")
+        _set_text(self.size, job.size_text or "—")
 
         if cat == "active":
-            self.bar.set(job.percent / 100)
+            if abs(self.bar.get() - job.percent / 100) >= 0.002:
+                self.bar.set(job.percent / 100)
             if not self.bar.winfo_ismapped():
                 self.bar.pack(fill="x", pady=(8, 0))
         elif self.bar.winfo_ismapped():
@@ -841,6 +924,249 @@ class Welcome(ctk.CTkFrame):
         self.app.url_entry.focus_set()
 
 
+# --------------------------------------------------------------------------- motion
+def _ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
+def _ease_in_out(t):
+    return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
+def _ease_back(t, s=1.4):
+    t -= 1
+    return 1 + (s + 1) * t ** 3 + s * t ** 2
+
+
+def _span(t, a, b):
+    """0..1 progress of t through the window a..b."""
+    return 0.0 if t <= a else 1.0 if t >= b else (t - a) / (b - a)
+
+
+def _lerp(a, b, p):
+    return a + (b - a) * p
+
+
+def _mix(c1, c2, p):
+    """Colour between two #rrggbb values (canvas items have no opacity, so fades mix colours)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(_lerp(x, y, p)):02x}" for x, y in zip(a, b))
+
+
+class Animator:
+    """Time-based tween on Tk's event loop: step(p) gets eased progress 0..1."""
+
+    def __init__(self, widget, ms, step, ease=_ease_out, done=None):
+        self.widget, self.ms, self.step, self.ease, self.done = widget, ms, step, ease, done
+        self.job = None
+        self.t0 = time.perf_counter()
+        self._tick()
+
+    def _tick(self):
+        p = min(1.0, (time.perf_counter() - self.t0) * 1000 / self.ms)
+        try:
+            self.step(self.ease(p))
+        except tk.TclError:          # widget went away mid-animation
+            return
+        if p < 1:
+            self.job = self.widget.after(15, self._tick)
+        else:
+            self.job = None
+            if self.done:
+                self.done()
+
+    def cancel(self):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+
+class Intro(tk.Canvas):
+    """Launch intro on the header's ink: the mark assembles (play triangle drops into the
+    tray), the name settles letter by letter like the departures board, then the whole
+    sheet rolls up into the header, the logo landing exactly where the header's sits."""
+
+    TAGLINE = "PASTE A LINK  ·  GET THE FILE"
+    COLLAPSE = (1.45, 1.95)          # seconds: rise into the header
+    END = COLLAPSE[1]
+
+    def __init__(self, app):
+        self.app = app
+        self.bg = _mode_pick(HEADER)
+        super().__init__(app, bg=self.bg, highlightthickness=0, bd=0)
+        self.place(x=0, y=0, relwidth=1, relheight=1)
+        self.sc = _scale(app)
+        self.family = app.f.wordmark.cget("family")
+        self.label_family = app.f.label.cget("family")
+        self._fonts = {}
+        self._job = None
+        self._done = None
+        self.t0 = None
+        self._target = None
+        self.bind("<Button-1>", lambda e: self.skip())
+        self._key = app.bind("<KeyPress>", lambda e: self.skip(), add="+")
+
+    def font(self, family, px):
+        key = (family, max(1, round(px)))
+        if key not in self._fonts:
+            self._fonts[key] = tkinter.font.Font(root=self, family=family, size=-key[1])
+        return self._fonts[key]
+
+    def play(self, done):
+        self._done = done
+        self.t0 = time.perf_counter()
+        self._frame()
+
+    def skip(self):
+        """Click or key: jump straight to the roll-up (still smooth, just sooner)."""
+        if self.t0 is not None and time.perf_counter() - self.t0 < self.COLLAPSE[0]:
+            self.t0 = time.perf_counter() - self.COLLAPSE[0]
+
+    # where the header draws its mark and wordmark, in this canvas's pixels
+    def _header_spots(self):
+        app = self.app
+        ox, oy = app.winfo_rootx(), app.winfo_rooty()
+        m, w = app.header_mark, app.header_word
+        word_px = round(28 * self.sc)
+        tw = self.font(self.family, word_px).measure("VidGrab")
+        return {
+            "mx": m.winfo_rootx() - ox, "my": m.winfo_rooty() - oy, "ms": m.s,
+            "tx": w.winfo_rootx() - ox + (w.winfo_width() - tw) / 2,
+            "ty": w.winfo_rooty() - oy + w.winfo_height() / 2,
+            "tpx": word_px, "h": app.header_bar.winfo_height(), "tabs": self._header_tabs(ox, oy),
+        }
+
+    def _header_tabs(self, ox, oy):
+        """Tab names and the yellow underline, so the sheet already looks like the header
+        when it hands over (otherwise the tabs pop in a frame after it is gone)."""
+        app = self.app
+        app._move_indicator(animate=False)
+        items = []
+        tab_px = round(16 * self.sc)
+        for name, (btn, _holder) in app.tabs.items():
+            items.append(("text", btn.winfo_rootx() - ox + btn.winfo_width() / 2,
+                          btn.winfo_rooty() - oy + btn.winfo_height() / 2, name, tab_px,
+                          "#F2F2F0" if name == app._current else "#A4A9AE"))
+        ind = app.indicator
+        if ind.winfo_ismapped():
+            x, y = ind.winfo_rootx() - ox, ind.winfo_rooty() - oy
+            items.append(("bar", x, y, x + ind.winfo_width(), y + ind.winfo_height()))
+        return items
+
+    def _frame(self):
+        t = time.perf_counter() - self.t0
+        try:
+            self._draw(t)
+        except tk.TclError:
+            return
+        if t < self.END:
+            self._job = self.after(15, self._frame)
+        else:
+            self.finish()
+
+    def _draw(self, t):
+        sc, W, H = self.sc, self.winfo_width(), self.app.winfo_height()
+        self.delete("all")
+        # centre composition: mark + wordmark side by side
+        S, gap, px = 88 * sc, 26 * sc, 78 * sc
+        tw = self.font(self.family, px).measure("VidGrab")
+        gx = (W - (S + gap + tw)) / 2
+        cy = H * 0.45
+        mx, my, ms = gx, cy - S / 2, S
+        tx, ty, tpx = gx + S + gap, cy, px
+
+        # roll-up: mark and name glide into the header while the sheet shrinks to it
+        c = _ease_in_out(_span(t, *self.COLLAPSE))
+        if c > 0:
+            if self._target is None:
+                self._target = self._header_spots()
+            h = self._target
+            mx, my, ms = _lerp(mx, h["mx"], c), _lerp(my, h["my"], c), _lerp(ms, h["ms"], c)
+            tx, ty, tpx = _lerp(tx, h["tx"], c), _lerp(ty, h["ty"], c), _lerp(tpx, h["tpx"], c)
+            self.place_configure(relheight=0, height=max(h["h"], round(_lerp(H, h["h"], c))))
+
+        self._draw_mark(mx, my, ms, t)
+        self._draw_name(tx, ty, tpx, t)
+        tabs = _span(t, 1.65, self.END - 0.05)
+        if tabs > 0 and self._target:
+            tab_family = self.app.f.tab.cget("family")
+            for item in self._target["tabs"]:
+                if item[0] == "text":
+                    _, x, y, text, px, color = item
+                    self.create_text(x, y, text=text, anchor="center", font=self.font(tab_family, px),
+                                     fill=_mix(self.bg, color, tabs))
+                else:
+                    _, x0, y0, x1, y1 = item
+                    mid, half = (x0 + x1) / 2, (x1 - x0) / 2 * _ease_out(tabs)
+                    self.create_rectangle(mid - half, y0, mid + half, y1, fill=YELLOW, width=0)
+
+        # rule and tagline: in after the name, out before the roll-up
+        fade_out = 1 - _span(t, 1.30, 1.50)
+        rule = _ease_out(_span(t, 0.85, 1.25)) * fade_out
+        if rule > 0:
+            ry = cy + S / 2 + 22 * sc
+            x1 = gx + (S + gap + tw) * _ease_out(_span(t, 0.85, 1.25))
+            self.create_rectangle(gx, ry, x1, ry + max(2, round(2 * sc)), width=0,
+                                  fill=_mix(self.bg, YELLOW, fade_out))
+        tag = _span(t, 0.95, 1.30) * fade_out
+        if tag > 0:
+            self.create_text(W / 2, cy + S / 2 + 52 * sc, text=self.TAGLINE, anchor="center",
+                             font=self.font(self.label_family, 15 * sc), fill=_mix(self.bg, "#A4A9AE", tag))
+
+    def _draw_mark(self, x, y, s, t):
+        grow = _ease_back(_span(t, 0.05, 0.45))
+        if grow <= 0:
+            return
+        half = s * grow / 2
+        cx, cy = x + s / 2, y + s / 2
+        self.create_rectangle(cx - half, cy - half, cx + half, cy + half, fill=YELLOW, width=0)
+        drop = _span(t, 0.38, 0.75)
+        if 0 < drop:      # the triangle falls in from above; outside the square it is ink on ink
+            dy = -(1 - _ease_back(drop, 1.1)) * s * 0.75
+            pts = [v for px_, py_ in Mark.TRIANGLE for v in (x + px_ * s, y + py_ * s + dy)]
+            self.create_polygon(*pts, fill="#101214", width=0)
+            if drop < 1:   # hide the part still above the square
+                self.create_rectangle(x - 2, y - s, x + s + 2, y, fill=self.bg, width=0)
+        tray = _ease_out(_span(t, 0.55, 0.85))
+        if tray > 0:
+            x0, y0, x1, y1 = Mark.TRAY
+            mid, hw = (x0 + x1) / 2, (x1 - x0) / 2 * tray
+            self.create_rectangle(x + (mid - hw) * s, y + y0 * s, x + (mid + hw) * s, y + y1 * s,
+                                  fill="#101214", width=0)
+
+    def _draw_name(self, x, y, px, t):
+        p = _span(t, 0.45, 1.05)
+        if p <= 0:
+            return
+        word = "VidGrab"
+        font = self.font(self.family, px)
+        settled = int(len(word) * p)
+        rnd = random.Random(int(t * 28))            # new flap letters ~28 times a second
+        rest = "".join(rnd.choice(_FLAP_CHARS) for _ in word[settled:])
+        fade = _span(t, 0.45, 0.60)
+        if settled:
+            self.create_text(x, y, text=word[:settled], anchor="w", font=font,
+                             fill=_mix(self.bg, "#F2F2F0", fade))
+        if rest:
+            self.create_text(x + font.measure(word[:settled]), y, text=rest, anchor="w", font=font,
+                             fill=_mix(self.bg, "#5C6166", fade))
+
+    def finish(self):
+        if self._job:
+            self.after_cancel(self._job)
+            self._job = None
+        try:
+            self.app.unbind("<KeyPress>", self._key)
+        except tk.TclError:
+            pass
+        done, self._done = self._done, None
+        self.destroy()
+        self.app.update_idletasks()
+        if done:
+            done()
+
+
 # --------------------------------------------------------------------------- app
 class App(ctk.CTk):
     def __init__(self):
@@ -865,12 +1191,16 @@ class App(ctk.CTk):
                 pass
         self.f = Fonts()
         self.title(APP_NAME)
-        w, h = 1080, 700
-        sc = ctk.ScalingTracker.get_window_scaling(self)
-        x = max(0, int((self.winfo_screenwidth() - w * sc) / 2))
-        y = max(0, int((self.winfo_screenheight() - h * sc) / 2.4))
-        self.geometry(f"{w}x{h}+{int(x / sc)}+{int(y / sc)}")
+        self._place_window(1080, 700)
         self.minsize(900, 600)
+        # Background threads (engine load, link checks, downloads) run Python too; a short
+        # switch interval hands the GIL back to the window quickly so it never stalls.
+        sys.setswitchinterval(0.001)
+
+        # the intro covers the window from its first frame, so nothing is seen being built
+        self.intro = Intro(self) if _animations_on() else None
+        if self.intro:
+            self._present()
 
         self._events: queue.Queue = queue.Queue()
         self.rows: dict[str, BoardRow] = {}
@@ -887,9 +1217,17 @@ class App(ctk.CTk):
         self._updating = False
 
         self.views: dict[str, ctk.CTkFrame] = {}
+        self._current = None
+        self._slide = None
         self._build_header()
         self.body = ctk.CTkFrame(self, fg_color=PAPER, corner_radius=0)
         self.body.pack(fill="both", expand=True)
+        # Views stay mapped and are swapped by moving them, not packing: re-packing a view
+        # re-maps hundreds of native widgets, which is what made tab switches stutter.
+        sc = _scale(self)
+        self.slot = tk.Frame(self.body, bg=_mode_pick(PAPER), bd=0, highlightthickness=0)
+        self.slot.pack(fill="both", expand=True, padx=round(28 * sc), pady=round(24 * sc))
+        ctk.AppearanceModeTracker.add(lambda m: self.slot.configure(bg=_mode_pick(PAPER)), self.slot)
         self._build_download(self._view("Download"))
         self._build_convert(self._view("Convert"))
         self._build_settings(self._view("Settings"))
@@ -899,19 +1237,47 @@ class App(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
-        self._present()
-        self.after(200, self.url_entry.focus_set)
+        if self.intro:
+            tk.Misc.lift(self.intro)
+            self.update()                  # draw everything under the intro, not during it
+            self.intro.play(self._ready)
+        else:
+            self._present()
+            self._ready()
+
+    def _ready(self):
+        """The window is fully on screen: start the work that would compete with it."""
+        self.intro = None
+        self._move_indicator(animate=False)
+        if not getattr(self, "welcome", None) or not self.welcome.winfo_exists():
+            self.url_entry.focus_set()
         # load the download engine in the background, so the first link check is quick
-        self.after(300, lambda: threading.Thread(target=self._warm_up, daemon=True).start())
+        self.after(150, lambda: threading.Thread(target=self._warm_up, daemon=True).start())
         if self.settings.get("check_updates", True):
             self.after(4000, lambda: self._check_updates(quiet=True))
 
+    def _place_window(self, w, h):
+        """Centre on the screen's work area. Tk takes the position in real pixels, while
+        winfo_screenwidth reports scaled ones, which pushed the window to the top edge."""
+        sc = ctk.ScalingTracker.get_window_scaling(self)
+        left, top, aw, ah = 0, 0, self.winfo_screenwidth() * sc, self.winfo_screenheight() * sc
+        if sys.platform == "win32":
+            try:
+                rect = (ctypes.c_long * 4)()
+                if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, rect, 0):   # SPI_GETWORKAREA
+                    left, top, aw, ah = rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]
+            except Exception:
+                pass
+        h = min(h, int((ah - 48 * sc) / sc))       # leave room for the title bar
+        x = left + max(0, int((aw - w * sc) / 2))
+        y = top + max(0, int((ah - h * sc - 32 * sc) / 2.2))
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
     def _present(self):
-        """First appearance: lay out, colour the title bar, then show the finished window."""
-        self.update_idletasks()
+        """First appearance: lay out and draw while invisible, then show the finished window."""
         self.deiconify()
         self._titlebar()
-        self.update_idletasks()
+        self.update()                      # every widget draws itself now, still at alpha 0
         try:
             self.attributes("-alpha", 1.0)
         except tk.TclError:
@@ -945,10 +1311,13 @@ class App(ctk.CTk):
         bar = ctk.CTkFrame(self, fg_color=HEADER, bg_color=HEADER, corner_radius=0, height=62)
         bar.pack(fill="x")
         bar.pack_propagate(False)
+        self.header_bar = bar
         mark = ctk.CTkFrame(bar, fg_color="transparent", corner_radius=0)
         mark.pack(side="left", padx=(28, 0))
-        Mark(mark, size=30).pack(side="left", padx=(0, 12))
-        ctk.CTkLabel(mark, text="VidGrab", font=self.f.wordmark, text_color="#F2F2F0").pack(side="left")
+        self.header_mark = Mark(mark, size=30)
+        self.header_mark.pack(side="left", padx=(0, 12))
+        self.header_word = ctk.CTkLabel(mark, text="VidGrab", font=self.f.wordmark, text_color="#F2F2F0")
+        self.header_word.pack(side="left")
         self.tabs = {}
         for name in ("Settings", "Convert", "Download"):
             holder = ctk.CTkFrame(bar, fg_color="transparent", corner_radius=0, width=1, height=1)
@@ -960,21 +1329,70 @@ class App(ctk.CTk):
             btn.pack(fill="x", padx=10)
             line = ctk.CTkFrame(holder, height=4, width=1, corner_radius=0, fg_color=HEADER)
             line.pack(fill="x", side="bottom")
-            self.tabs[name] = (btn, line)
+            self.tabs[name] = (btn, holder)
+        # one yellow bar that slides to the chosen tab
+        self.indicator = tk.Frame(bar, bg=YELLOW, bd=0, highlightthickness=0)
+        self._ind_pos = None
+        self._ind_anim = None
+        bar.bind("<Configure>", lambda e: self.after_idle(self._move_indicator, False), add="+")
+
+    def _tab_spot(self, name):
+        holder = self.tabs[name][1]
+        h = max(2, round(4 * _scale(self)))
+        return holder.winfo_x(), holder.winfo_y() + holder.winfo_height() - h, holder.winfo_width(), h
+
+    def _move_indicator(self, animate=True):
+        if not self._current or self.tabs[self._current][1].winfo_width() <= 1:
+            return
+        x1, y, w1, h = self._tab_spot(self._current)
+        if self._ind_anim:
+            self._ind_anim.cancel()
+            self._ind_anim = None
+        start = self._ind_pos
+        if not animate or not start or not _animations_on() or start == (x1, w1):
+            self._ind_pos = (x1, w1)
+            self.indicator.place(x=x1, y=y, width=w1, height=h)
+            return
+        x0, w0 = start
+
+        def step(p):
+            # the bar stretches toward the new tab first, then its tail catches up
+            lead, tail = _ease_out(min(1, p * 1.35)), _ease_in_out(p)
+            right0, right1 = x0 + w0, x1 + w1
+            if x1 >= x0:
+                left, right = _lerp(x0, x1, tail), _lerp(right0, right1, lead)
+            else:
+                left, right = _lerp(x0, x1, lead), _lerp(right0, right1, tail)
+            self._ind_pos = (left, right - left)
+            self.indicator.place(x=round(left), y=y, width=max(1, round(right - left)), height=h)
+
+        self._ind_anim = Animator(self, 320, step, ease=lambda p: p)
 
     def _view(self, name):
-        frame = ctk.CTkFrame(self.body, fg_color=PAPER, corner_radius=0)
+        frame = ctk.CTkFrame(self.slot, fg_color=PAPER, corner_radius=0)
+        frame.place(x=-20000, y=0, relwidth=1, relheight=1)
         self.views[name] = frame
         return frame
 
     def show(self, name):
+        prev, self._current = self._current, name
+        view = self.views[name]
+        if self._slide:
+            self._slide.cancel()
+            self._slide = None
         for n, v in self.views.items():
-            v.pack_forget()
-        self.views[name].pack(fill="both", expand=True, padx=28, pady=(24, 24))
-        for n, (btn, line) in self.tabs.items():
-            on = n == name
-            btn.configure(text_color="#F2F2F0" if on else "#A4A9AE")
-            line.configure(fg_color=YELLOW if on else HEADER)
+            if n != name:
+                v.place(x=-20000, y=0, relwidth=1, relheight=1)    # parked, still mapped
+        if prev and prev != name and _animations_on() and not self.intro:
+            # the new page rises a few pixels into place
+            self._slide = Animator(self, 220, lambda p: view.place(x=0, y=round(14 * (1 - p)),
+                                                                   relwidth=1, relheight=1))
+        else:
+            view.place(x=0, y=0, relwidth=1, relheight=1)
+        view.lift()
+        for n, (btn, _holder) in self.tabs.items():
+            btn.configure(text_color="#F2F2F0" if n == name else "#A4A9AE")
+        self._move_indicator(animate=prev is not None)
         if name == "Download":
             self.after(50, self.url_entry.focus_set)
 
@@ -995,6 +1413,8 @@ class App(ctk.CTk):
         # plain tk.Frame: CTkFrame draws nothing at a 2 px height
         self.link_line = tk.Frame(link, height=max(2, round(2 * _scale(link))), bg=_mode_pick(PASS), bd=0)
         self.link_line.pack(fill="x")
+        self.link_fill = tk.Frame(self.link_line, bg=_mode_pick(FOCUS), bd=0)
+        self._link_anim = None
         ctk.AppearanceModeTracker.add(lambda m: setattr(self, "_link_focused", None), self.link_line)
         self._link_focused = None
         self._link_flash = False
@@ -1199,7 +1619,12 @@ class App(ctk.CTk):
 
     def _show_stub(self, title, meta, img, error, details=""):
         self.stub.pack(fill="x", pady=(10, 0), before=self.save_anchor)
-        self.pv_title.configure(text=_short(title, 120))
+        title = _short(title, 120)
+        if _RTL.search(title):
+            self.pv_title.configure(text=_wrap_visual(title, self.f.heading, 630),
+                                    justify="right" if _is_rtl(title) else "left")
+        else:
+            self.pv_title.configure(text=title, justify="left")
         self.pv_meta.configure(text=meta, text_color=ERROR_TEXT if error else STEEL)
         self.pv_details.configure(text=details)
         if img:
@@ -1221,7 +1646,10 @@ class App(ctk.CTk):
         urls = URL_RE.findall(self.url_entry.get())
         if not urls:
             self._link_flash = True
-            self.link_line.configure(bg=_mode_pick(ERROR_TEXT))
+            if self._link_anim:
+                self._link_anim.cancel()
+            self.link_fill.configure(bg=_mode_pick(ERROR_TEXT))
+            self.link_fill.place(x=0, y=0, relheight=1, relwidth=1)
             self.url_entry.focus_set()
 
             def unflash():
@@ -1565,8 +1993,23 @@ class App(ctk.CTk):
             focused = False
         if focused != self._link_focused and not self._link_flash:
             self._link_focused = focused
-            self.link_line.configure(bg=_mode_pick(FOCUS if focused else PASS))
+            self._draw_link_line(focused)
         self.after(100, self._poll)
+
+    def _draw_link_line(self, focused):
+        """The link box's underline: draws in from the left on focus, gone on blur."""
+        if self._link_anim:
+            self._link_anim.cancel()
+            self._link_anim = None
+        self.link_line.configure(bg=_mode_pick(PASS))
+        self.link_fill.configure(bg=_mode_pick(FOCUS))
+        if not focused:
+            self.link_fill.place_forget()
+        elif _animations_on():
+            self._link_anim = Animator(self, 240, lambda p: self.link_fill.place(
+                x=0, y=0, relheight=1, relwidth=max(0.001, p)))
+        else:
+            self.link_fill.place(x=0, y=0, relheight=1, relwidth=1)
 
     def _on_close(self):
         active = [r for r in self.rows.values() if not r.job.finished]
