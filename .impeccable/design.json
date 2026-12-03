@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-30T13:09:34+00:00",
+  "generatedAt": "2026-12-03T03:40:46+00:00",
   "title": "Design System: VidGrab",
   "extensions": {
-    "platform": "Windows desktop, Python + CustomTkinter. Tokens are (light, dark) tuples at the top of vidgrab/ui.py; '-dark' keys are the dark member of each pair.",
+    "platform": "Windows desktop, Python + CustomTkinter. Tokens are (light, dark) tuples in vidgrab/theme.py; '-dark' keys are the dark member of each pair. Rounded shapes and icons are drawn with Pillow at 4x and downsampled because the Tk canvas does not anti-alias.",
     "colorMeta": {
       "signal-yellow": {
         "role": "primary",
@@ -469,7 +469,7 @@
       "board-hover": {
         "role": "neutral",
         "displayName": "Board Hover",
-        "canonical": "#22262B",
+        "canonical": "#1E2227",
         "tonalRamp": [
           "#0A0B0C",
           "#232528",
@@ -484,7 +484,7 @@
       "board-hover-dark": {
         "role": "neutral",
         "displayName": "Board Hover Dark",
-        "canonical": "#1A1D21",
+        "canonical": "#171A1E",
         "tonalRamp": [
           "#0A0B0C",
           "#242527",
@@ -572,6 +572,190 @@
           "#C7C9CD",
           "#EDEEF1"
         ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#DCDDD9",
+        "tonalRamp": [
+          "#10100F",
+          "#292A27",
+          "#494A44",
+          "#686B61",
+          "#888B7E",
+          "#A8AAA2",
+          "#CACBC8",
+          "#EDEEED"
+        ]
+      },
+      "line-dark": {
+        "role": "neutral",
+        "displayName": "Line Dark",
+        "canonical": "#373B41",
+        "tonalRamp": [
+          "#0F0F10",
+          "#27282B",
+          "#43474C",
+          "#5F656D",
+          "#7B838F",
+          "#A0A5AC",
+          "#C7C9CC",
+          "#ECEDEE"
+        ],
+        "appearance": "dark"
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Line Strong",
+        "canonical": "#C4C6C8",
+        "tonalRamp": [
+          "#0F0F10",
+          "#28292A",
+          "#464749",
+          "#636669",
+          "#808589",
+          "#A3A6A8",
+          "#C8C9CB",
+          "#EDEDED"
+        ]
+      },
+      "line-strong-dark": {
+        "role": "neutral",
+        "displayName": "Line Strong Dark",
+        "canonical": "#4A4F56",
+        "tonalRamp": [
+          "#0F0F10",
+          "#27282B",
+          "#43474B",
+          "#5F656D",
+          "#7C838E",
+          "#A0A5AB",
+          "#C7C9CC",
+          "#EDEDEE"
+        ],
+        "appearance": "dark"
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "Field",
+        "canonical": "#F3F3F1",
+        "tonalRamp": [
+          "#10100F",
+          "#2B2B27",
+          "#4B4B43",
+          "#6D6D5F",
+          "#8E8E7B",
+          "#ABABA0",
+          "#CCCCC7",
+          "#EEEEEC"
+        ]
+      },
+      "field-dark": {
+        "role": "neutral",
+        "displayName": "Field Dark",
+        "canonical": "#1E2125",
+        "tonalRamp": [
+          "#0F0F10",
+          "#26282B",
+          "#42474D",
+          "#5D656F",
+          "#788391",
+          "#9EA5AD",
+          "#C6C9CD",
+          "#ECEDEE"
+        ],
+        "appearance": "dark"
+      },
+      "field-hover": {
+        "role": "neutral",
+        "displayName": "Field Hover",
+        "canonical": "#EAEAE7",
+        "tonalRamp": [
+          "#10100F",
+          "#2A2A27",
+          "#4B4B44",
+          "#6C6C60",
+          "#8D8D7D",
+          "#ABABA1",
+          "#CCCCC7",
+          "#EEEEED"
+        ]
+      },
+      "field-hover-dark": {
+        "role": "neutral",
+        "displayName": "Field Hover Dark",
+        "canonical": "#2A2E33",
+        "tonalRamp": [
+          "#0F0F10",
+          "#26292B",
+          "#42474C",
+          "#5D656F",
+          "#798390",
+          "#9FA5AD",
+          "#C6C9CD",
+          "#ECEDEE"
+        ],
+        "appearance": "dark"
+      },
+      "stage": {
+        "role": "neutral",
+        "displayName": "Stage",
+        "canonical": "#0B0C0E",
+        "tonalRamp": [
+          "#0E0F10",
+          "#26282C",
+          "#41454E",
+          "#5B6271",
+          "#768093",
+          "#9DA3AF",
+          "#C5C8CE",
+          "#ECEDEE"
+        ]
+      },
+      "chrome": {
+        "role": "neutral",
+        "displayName": "Chrome",
+        "canonical": "#15181C",
+        "tonalRamp": [
+          "#0E0F10",
+          "#25282C",
+          "#40464F",
+          "#596473",
+          "#748296",
+          "#9BA4B0",
+          "#C4C9CE",
+          "#ECEDEE"
+        ]
+      },
+      "chrome-hover": {
+        "role": "neutral",
+        "displayName": "Chrome Hover",
+        "canonical": "#262A30",
+        "tonalRamp": [
+          "#0E0F10",
+          "#26282C",
+          "#41464E",
+          "#5C6470",
+          "#778292",
+          "#9DA4AE",
+          "#C5C9CE",
+          "#ECEDEE"
+        ]
+      },
+      "chrome-track": {
+        "role": "neutral",
+        "displayName": "Chrome Track",
+        "canonical": "#3A3F46",
+        "tonalRamp": [
+          "#0F0F10",
+          "#27282B",
+          "#42474C",
+          "#5E656E",
+          "#798390",
+          "#9FA5AD",
+          "#C6C9CD",
+          "#ECEDEE"
+        ]
       }
     },
     "typographyMeta": {
@@ -593,7 +777,7 @@
       },
       "heading": {
         "displayName": "Heading",
-        "purpose": "Preview stub and empty-board titles."
+        "purpose": "Preview card title, update card title, empty-board title."
       },
       "button": {
         "displayName": "Button",
@@ -609,7 +793,7 @@
       },
       "control": {
         "displayName": "Control",
-        "purpose": "Toggle, Select, outline button, settings row titles."
+        "purpose": "Toggle, Select, secondary buttons, player chips, settings row titles."
       },
       "body": {
         "displayName": "Body",
@@ -627,19 +811,54 @@
     "shadows": [],
     "motion": [
       {
+        "name": "engine",
+        "value": "theme.Animator / ColorFade with a 1ms Windows timer (fine_timer)",
+        "purpose": "Every animation; jumps to the end state when Windows animation effects are off."
+      },
+      {
+        "name": "ease-out-expo",
+        "value": "1 - 2^(-10t)",
+        "purpose": "Player expand (420ms), update card slide-in (420ms)."
+      },
+      {
+        "name": "ease-out",
+        "value": "cubic",
+        "purpose": "Preview card open (320ms), collapse (260ms), tab indicator slide, progress bar easing."
+      },
+      {
+        "name": "hover-fade",
+        "value": "120-160ms colour fade",
+        "purpose": "Board rows, tabs, Select, secondary buttons."
+      },
+      {
+        "name": "switch",
+        "value": "200ms",
+        "purpose": "Switch knob slide and track colour."
+      },
+      {
+        "name": "new-row-lit",
+        "value": "600ms fade from Lit Row to Board",
+        "purpose": "A row just added to the board."
+      },
+      {
         "name": "flap",
         "value": "7 frames x 32ms, random A-Z/0-9 settling left to right",
-        "purpose": "Board status word change; alphabetic words only; skipped when Windows animation effects are off."
+        "purpose": "Board status word change; alphabetic words only."
       },
       {
         "name": "link-error-flash",
         "value": "900ms",
-        "purpose": "Link focus line turns Error Ink when Download is pressed with no link."
+        "purpose": "Link entry border turns Error Ink when Download is pressed with no link."
       },
       {
         "name": "lit-until-seen",
         "value": "until pointer enters row",
-        "purpose": "Changed row keeps Lit Row fill and reversed yellow number."
+        "purpose": "Changed row keeps Lit Row fill and the yellow number chip."
+      },
+      {
+        "name": "intro",
+        "value": "logo in, hold on a loading line while the window builds, roll-up at 1.40-1.90s",
+        "purpose": "Launch; the main screen is never shown before the intro."
       }
     ],
     "breakpoints": [
@@ -654,28 +873,32 @@
     ],
     "strokes": [
       {
-        "name": "ticket-border",
-        "value": "2px solid ink"
+        "name": "card-border",
+        "value": "1px solid line"
       },
       {
-        "name": "perforation",
-        "value": "2px dashed ink, dash 5 gap 4"
+        "name": "hairline",
+        "value": "1px line, between pass segments and settings rows"
       },
       {
         "name": "board-hairline",
-        "value": "1px board-line"
+        "value": "1px board-line, inset 16px"
       },
       {
-        "name": "focus-line",
-        "value": "2px under link entry"
+        "name": "entry-focus",
+        "value": "2px border, field at rest, focus when focused"
       },
       {
         "name": "tab-underline",
-        "value": "4px signal-yellow"
+        "value": "3px signal-yellow, inset 16px"
       },
       {
         "name": "progress",
         "value": "3px signal-yellow on board-track"
+      },
+      {
+        "name": "seek",
+        "value": "4px (6px on hover) round-capped line on chrome-track, yellow played, knob 5-7.5px"
       }
     ],
     "boardColumns": {
@@ -691,25 +914,25 @@
       "name": "Pass",
       "kind": "custom",
       "refersTo": "pass",
-      "description": "Boarding-pass ticket: perforated segments with condensed caps labels and a yellow action block.",
-      "html": "<div class=\"ds-pass\"><div class=\"ds-pass-seg ds-grow\"><span class=\"ds-pass-label\">LINK</span><span class=\"ds-pass-ph\">Paste a video link, or several</span></div><div class=\"ds-pass-seg\"><span class=\"ds-pass-label\">QUALITY</span><span class=\"ds-pass-val\">Best</span></div><button class=\"ds-pass-action\">Download</button></div>",
-      "css": ".ds-pass{display:flex;background:#FFFFFF;border:2px solid #101214;border-radius:0;color:#101214;font-family:'Barlow',sans-serif;} .ds-pass-seg{display:flex;flex-direction:column;gap:4px;padding:0 16px;margin:10px 0;border-right:2px dashed #101214} .ds-grow{flex:1} .ds-pass-label{font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:13px;color:#5C6166;text-transform:uppercase} .ds-pass-ph{font-size:17px;color:#5C6166} .ds-pass-val{font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px} .ds-pass-action{width:168px;margin:2px;border:0;border-radius:0;background:#F5C400;color:#101214;font-family:'Barlow SemiBold','Barlow',sans-serif;font-weight:600;font-size:17px;cursor:pointer} .ds-pass-action:hover{background:#FFD633} .ds-pass-action:focus-visible{outline:2px solid #101214;outline-offset:-6px}"
+      "description": "Boarding-pass card: segments with condensed caps labels, hairline dividers, an inset yellow action block.",
+      "html": "<div class=\"ds-pass\"><div class=\"ds-seg ds-grow\"><span class=\"ds-lbl\">LINK</span><input class=\"ds-entry\" placeholder=\"Paste a video link\"></div><div class=\"ds-seg\"><span class=\"ds-lbl\">QUALITY</span><span class=\"ds-val\">720p</span></div><button class=\"ds-act\">Download</button></div>",
+      "css": ".ds-pass{display:flex;align-items:stretch;background:#FFFFFF;border:1px solid #DCDDD9;border-radius:14px;padding:10px;color:#101214;font-family:'Barlow',sans-serif} .ds-seg{display:flex;flex-direction:column;gap:6px;padding:2px 16px;border-right:1px solid #DCDDD9} .ds-grow{flex:1} .ds-lbl{font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:13px;color:#5C6166} .ds-entry{height:40px;border:2px solid #F3F3F1;border-radius:10px;background:#F3F3F1;padding:0 10px;font-family:'Barlow',sans-serif;font-size:17px;color:#101214;outline:none;transition:border-color .16s} .ds-entry:focus{border-color:#101214} .ds-val{font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;line-height:40px} .ds-act{width:160px;margin-left:10px;border:0;border-radius:10px;background:#F5C400;color:#101214;font-family:'Barlow SemiBold','Barlow',sans-serif;font-weight:600;font-size:17px;cursor:pointer;transition:background .14s} .ds-act:hover{background:#FFD633} .ds-act:focus-visible{outline:2px solid #101214;outline-offset:2px}"
     },
     {
       "name": "Primary Action",
       "kind": "button",
       "refersTo": "pass-action",
-      "description": "The one yellow action block per view.",
+      "description": "The one yellow action per view.",
       "html": "<button class=\"ds-btn-primary\">Download</button>",
-      "css": ".ds-btn-primary{background:#F5C400;color:#101214;border:0;border-radius:0;width:168px;height:84px;font-family:'Barlow SemiBold','Barlow',sans-serif;font-weight:600;font-size:17px;cursor:pointer} .ds-btn-primary:hover{background:#FFD633} .ds-btn-primary:focus-visible{outline:2px solid #101214;outline-offset:2px}"
+      "css": ".ds-btn-primary{background:#F5C400;color:#101214;border:0;border-radius:10px;width:160px;height:80px;font-family:'Barlow SemiBold','Barlow',sans-serif;font-weight:600;font-size:17px;cursor:pointer;transition:background .14s} .ds-btn-primary:hover{background:#FFD633} .ds-btn-primary:focus-visible{outline:2px solid #101214;outline-offset:2px}"
     },
     {
-      "name": "Outline Button",
+      "name": "Secondary Button",
       "kind": "button",
-      "refersTo": "button-outline",
-      "description": "Secondary action on ticket stock (Choose files).",
-      "html": "<button class=\"ds-btn-outline\">Choose files</button>",
-      "css": ".ds-btn-outline{background:#FFFFFF;color:#101214;border:2px solid #101214;border-radius:0;height:34px;padding:0 20px;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer} .ds-btn-outline:hover{background:#E2E3E1} .ds-btn-outline:focus-visible{outline:2px solid #101214;outline-offset:2px}"
+      "refersTo": "button-secondary",
+      "description": "Field-filled action (Watch preview, Choose files, Later).",
+      "html": "<button class=\"ds-btn-sec\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\"><path d=\"M3 1.5v11l9-5.5z\" fill=\"#101214\"/></svg><span>Watch preview</span></button>",
+      "css": ".ds-btn-sec{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 18px;background:#F3F3F1;color:#101214;border:0;border-radius:10px;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer;transition:background .14s} .ds-btn-sec:hover{background:#EAEAE7} .ds-btn-sec:focus-visible{outline:2px solid #101214;outline-offset:2px}"
     },
     {
       "name": "Text Button",
@@ -717,39 +940,55 @@
       "refersTo": "text-button",
       "description": "Underlined text action (Paste, Change, Retry, Show in folder).",
       "html": "<button class=\"ds-btn-text\">Open folder</button>",
-      "css": ".ds-btn-text{background:transparent;color:#101214;border:0;border-radius:0;height:30px;padding:0 4px;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:14px;text-decoration:underline;cursor:pointer} .ds-btn-text:hover{background:#E2E3E1} .ds-btn-text:focus-visible{outline:2px solid #101214}"
+      "css": ".ds-btn-text{background:transparent;color:#101214;border:0;border-radius:7px;height:30px;padding:0 6px;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:14px;text-decoration:underline;cursor:pointer} .ds-btn-text:hover{background:#E2E3E1} .ds-btn-text:focus-visible{outline:2px solid #101214}"
     },
     {
       "name": "Toggle",
       "kind": "chip",
-      "refersTo": "toggle-on",
-      "description": "Joined segments; the chosen one printed in reverse.",
-      "html": "<div class=\"ds-toggle\"><button class=\"ds-toggle-on\">MP4 video</button><button>MP3 audio</button></div>",
-      "css": ".ds-toggle{display:inline-flex;background:#101214;padding:2px;border-radius:0} .ds-toggle button{height:30px;min-width:96px;border:0;border-radius:0;background:#FFFFFF;color:#101214;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer} .ds-toggle button:hover{background:#E2E3E1} .ds-toggle button.ds-toggle-on{background:#101214;color:#FFFFFF} .ds-toggle button:focus-visible{outline:2px solid #F5C400;outline-offset:-2px}"
+      "refersTo": "toggle",
+      "description": "Segmented Field track; an Ink thumb slides to the chosen option.",
+      "html": "<div class=\"ds-toggle\"><button class=\"ds-on\">MP4 video</button><button>MP3 audio</button></div>",
+      "css": ".ds-toggle{display:inline-flex;background:#F3F3F1;padding:3px;border-radius:10px} .ds-toggle button{height:28px;min-width:96px;border:0;border-radius:8px;background:transparent;color:#101214;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer;transition:background .2s,color .2s} .ds-toggle button.ds-on{background:#101214;color:#FFFFFF} .ds-toggle button:focus-visible{outline:2px solid #101214;outline-offset:1px}"
+    },
+    {
+      "name": "Switch",
+      "kind": "input",
+      "refersTo": "switch-on",
+      "description": "Pill switch for on/off settings; ink when on (yellow in dark mode).",
+      "html": "<label class=\"ds-sw\"><input type=\"checkbox\" checked><span></span></label>",
+      "css": ".ds-sw{position:relative;display:inline-block;width:46px;height:26px} .ds-sw input{opacity:0;width:0;height:0} .ds-sw span{position:absolute;inset:0;background:#C4C6C8;border-radius:9999px;cursor:pointer;transition:background .2s} .ds-sw span:before{content:'';position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#FFFFFF;transition:transform .2s} .ds-sw input:checked+span{background:#101214} .ds-sw input:checked+span:before{transform:translateX(20px)} .ds-sw input:focus-visible+span{outline:2px solid #101214;outline-offset:2px}"
     },
     {
       "name": "Select",
       "kind": "input",
       "refersTo": "select",
-      "description": "Value plus a drawn 2px chevron; opens a list.",
-      "html": "<button class=\"ds-select\"><span>1080p</span><svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\"><polyline points=\"2,3.8 6,8.6 10,3.8\" fill=\"none\" stroke=\"#101214\" stroke-width=\"2\" stroke-linecap=\"square\" stroke-linejoin=\"miter\"/></svg></button>",
-      "css": ".ds-select{display:flex;align-items:center;justify-content:space-between;width:130px;height:34px;padding:0 6px 0 4px;background:#FFFFFF;color:#101214;border:0;border-radius:0;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer} .ds-select:hover{background:#DADCDF} .ds-select:focus-visible{outline:2px solid #101214}"
-    },
-    {
-      "name": "Link Entry",
-      "kind": "input",
-      "refersTo": "pass",
-      "description": "Borderless entry inside the pass with a 2px focus line (ink in light, yellow in dark).",
-      "html": "<input class=\"ds-entry\" placeholder=\"Paste a video link, or several\">",
-      "css": ".ds-entry{width:320px;height:34px;border:0;border-bottom:2px solid #FFFFFF;border-radius:0;background:#FFFFFF;color:#101214;font-family:'Barlow',sans-serif;font-size:17px;outline:none} .ds-entry::placeholder{color:#5C6166} .ds-entry:focus,.ds-entry:focus-visible{border-bottom-color:#101214}"
+      "description": "Field-filled value with a drawn chevron; opens a list.",
+      "html": "<button class=\"ds-select\"><span>720p</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><polyline points=\"4,6 8,10 12,6\" fill=\"none\" stroke=\"#101214\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></button>",
+      "css": ".ds-select{display:flex;align-items:center;justify-content:space-between;width:176px;height:36px;padding:0 10px 0 12px;background:#F3F3F1;color:#101214;border:0;border-radius:10px;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer;transition:background .14s} .ds-select:hover{background:#EAEAE7} .ds-select:focus-visible{outline:2px solid #101214}"
     },
     {
       "name": "Header Tabs",
       "kind": "nav",
       "refersTo": "tab",
-      "description": "Text tabs on the black header; current tab gets the yellow underline.",
+      "description": "Text tabs on the black header; a yellow underline slides to the current tab.",
       "html": "<nav class=\"ds-nav\"><span class=\"ds-mark\"></span><span class=\"ds-word\">VidGrab</span><span class=\"ds-sp\"></span><a class=\"ds-tab ds-tab-on\">Download</a><a class=\"ds-tab\">Convert</a><a class=\"ds-tab\">Settings</a></nav>",
-      "css": ".ds-nav{display:flex;align-items:stretch;height:62px;background:#101214;padding:0 22px 0 28px} .ds-mark{width:14px;height:28px;background:#F5C400;align-self:center;margin-right:10px} .ds-word{align-self:center;color:#F2F2F0;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:28px} .ds-sp{flex:1} .ds-tab{display:flex;align-items:center;padding:0 16px;color:#A4A9AE;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:16px;border-bottom:4px solid transparent;cursor:pointer} .ds-tab:hover{background:#1E2226} .ds-tab-on{color:#F2F2F0;border-bottom-color:#F5C400} .ds-tab:focus-visible{outline:2px solid #F5C400;outline-offset:-2px}"
+      "css": ".ds-nav{display:flex;align-items:center;height:62px;background:#101214;padding:0 22px 0 28px} .ds-mark{width:30px;height:30px;border-radius:7px;background:#F5C400;margin-right:10px} .ds-word{color:#F2F2F0;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:28px} .ds-sp{flex:1} .ds-tab{position:relative;display:flex;align-items:center;height:38px;padding:0 16px;border-radius:10px;color:#A4A9AE;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:16px;cursor:pointer;transition:background .14s,color .14s} .ds-tab:hover{background:#1E2226;color:#F2F2F0} .ds-tab-on{color:#F2F2F0} .ds-tab-on:after{content:'';position:absolute;left:16px;right:16px;bottom:-12px;height:3px;background:#F5C400} .ds-tab:focus-visible{outline:2px solid #F5C400;outline-offset:-2px}"
+    },
+    {
+      "name": "Preview Player",
+      "kind": "custom",
+      "refersTo": "player-bar",
+      "description": "In-app player: dark stage, seek row on top, yellow play button, speed and quality chips.",
+      "html": "<div class=\"ds-player\"><div class=\"ds-stage\"></div><div class=\"ds-bar\"><div class=\"ds-seek\"><b></b><i></i></div><div class=\"ds-ctl\"><button class=\"ds-play\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\"><path d=\"M2.5 1v10l8-5z\" fill=\"#101214\"/></svg></button><span class=\"ds-time\">0:06 / 10:34</span><span class=\"ds-sp\"></span><span class=\"ds-chip\">Normal</span><span class=\"ds-chip\">720p60</span></div></div></div>",
+      "css": ".ds-player{width:560px;border-radius:10px;overflow:hidden;background:#0B0C0E} .ds-stage{height:300px;background:#0B0C0E} .ds-bar{height:84px;background:#15181C;padding:10px 16px;box-sizing:border-box} .ds-seek{position:relative;height:4px;border-radius:2px;background:#3A3F46;transition:height .12s} .ds-seek:hover{height:6px} .ds-seek b{position:absolute;left:0;top:0;bottom:0;width:22%;border-radius:2px;background:#F5C400} .ds-seek i{position:absolute;left:22%;top:50%;width:10px;height:10px;margin:-5px;border-radius:50%;background:#F5C400} .ds-ctl{display:flex;align-items:center;gap:14px;margin-top:14px} .ds-play{width:72px;height:44px;border:0;border-radius:22px;background:#F5C400;cursor:pointer} .ds-play:hover{background:#FFD633} .ds-time{font-family:'Barlow',sans-serif;font-size:13px;color:#ECEDEE} .ds-sp{flex:1} .ds-chip{padding:6px 10px;border-radius:7px;color:#ECEDEE;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:15px;cursor:pointer} .ds-chip:hover{background:#262A30}"
+    },
+    {
+      "name": "Update Card",
+      "kind": "card",
+      "refersTo": "update-card",
+      "description": "Bottom-right card for a new version, with notes, progress and retry states.",
+      "html": "<div class=\"ds-upd\"><div class=\"ds-upd-h\"><span class=\"ds-tile\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M8 2v9M4 7l4 4 4-4M3 14h10\" fill=\"none\" stroke=\"#101214\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></span><div><b>VidGrab 0.1.3 is ready</b><small>Downloading update</small></div></div><div class=\"ds-prog\"><i></i></div><div class=\"ds-pct\">45%</div></div>",
+      "css": ".ds-upd{width:340px;background:#FFFFFF;border:1px solid #DCDDD9;border-radius:14px;padding:16px;color:#101214;font-family:'Barlow',sans-serif} .ds-upd-h{display:flex;gap:12px;align-items:center} .ds-tile{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:#F5C400} .ds-upd b{display:block;font-family:'Barlow SemiBold','Barlow',sans-serif;font-weight:600;font-size:18px} .ds-upd small{font-size:13px;color:#5C6166} .ds-prog{height:6px;border-radius:3px;background:#F3F3F1;margin-top:14px} .ds-prog i{display:block;height:6px;width:45%;border-radius:3px;background:#F5C400} .ds-pct{margin-top:6px;font-size:13px;color:#5C6166;text-align:right}"
     },
     {
       "name": "Board",
@@ -757,15 +996,15 @@
       "refersTo": "board",
       "description": "Departures board: condensed caps heads, hairline rows, flap statuses, lit change mark.",
       "html": "<div class=\"ds-board\"><div class=\"ds-bhead\"><span>NO.</span><span>TITLE</span><span>STATUS</span><span>SIZE</span></div><div class=\"ds-brow ds-lit\"><span class=\"ds-num ds-num-lit\">02</span><span class=\"ds-bt\">Me at the zoo<small>MP3 · Me at the zoo.mp3</small></span><span class=\"ds-st ds-ok\">READY</span><span class=\"ds-sz\">769 KB</span></div><div class=\"ds-brow\"><span class=\"ds-num\">01</span><span class=\"ds-bt\">Big Buck Bunny<small>MP4 1080p · 4.2 MB/s</small><i class=\"ds-bar\"><b></b></i></span><span class=\"ds-st ds-act\">62%</span><span class=\"ds-sz\">56.5 MB</span></div><div class=\"ds-brow\"><span class=\"ds-num\">03</span><span class=\"ds-bt\">example.com<small class=\"ds-err\">MP4 · No video found on the page</small></span><span class=\"ds-st ds-fail\">FAILED</span><span class=\"ds-sz\">—</span></div></div>",
-      "css": ".ds-board{background:#15181C;color:#ECEDEE;font-family:'Barlow',sans-serif;border-radius:0;min-width:520px} .ds-bhead,.ds-brow{display:grid;grid-template-columns:80px minmax(0,1fr) 140px 90px;align-items:start} .ds-bhead{height:34px;align-items:center;border-bottom:1px solid #272B31;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:13px;color:#9AA0A6} .ds-bhead span:first-child{text-align:center} .ds-brow{padding:10px 0 12px;border-bottom:1px solid #272B31} .ds-brow:hover{background:#22262B} .ds-lit,.ds-lit:hover{background:#2E2A10} .ds-num{justify-self:center;width:46px;height:34px;line-height:34px;text-align:center;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:22px;color:#9AA0A6} .ds-num-lit{background:#F5C400;color:#101214} .ds-bt{display:flex;flex-direction:column;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:16px} .ds-bt small{font-family:'Barlow',sans-serif;font-size:13px;color:#9AA0A6;overflow:hidden;text-overflow:ellipsis} .ds-bt small.ds-err{color:#FF6B5B} .ds-bar{display:block;height:3px;background:#2C3036;margin-top:8px} .ds-bar b{display:block;height:3px;width:62%;background:#F5C400} .ds-st{padding-left:16px;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:18px} .ds-ok{color:#4CC38A} .ds-act{color:#F5C400} .ds-fail{color:#FF6B5B} .ds-sz{text-align:right;font-size:15px;color:#9AA0A6}"
+      "css": ".ds-board{background:#15181C;color:#ECEDEE;font-family:'Barlow',sans-serif;border-radius:14px;padding:6px;min-width:520px} .ds-bhead,.ds-brow{display:grid;grid-template-columns:80px minmax(0,1fr) 140px 90px;align-items:start} .ds-bhead{height:34px;align-items:center;border-bottom:1px solid #272B31;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:13px;color:#9AA0A6} .ds-bhead span:first-child{text-align:center} .ds-brow{padding:10px 0 12px;border-bottom:1px solid #272B31} .ds-brow{transition:background .14s} .ds-brow:hover{background:#1E2227} .ds-lit,.ds-lit:hover{background:#2E2A10} .ds-num{justify-self:center;width:46px;height:34px;line-height:34px;text-align:center;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:22px;color:#9AA0A6} .ds-num-lit{background:#F5C400;color:#101214;border-radius:7px} .ds-bt{display:flex;flex-direction:column;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:'Barlow Medium','Barlow',sans-serif;font-weight:500;font-size:16px} .ds-bt small{font-family:'Barlow',sans-serif;font-size:13px;color:#9AA0A6;overflow:hidden;text-overflow:ellipsis} .ds-bt small.ds-err{color:#FF6B5B} .ds-bar{display:block;height:3px;background:#2C3036;margin-top:8px} .ds-bar b{display:block;height:3px;width:62%;background:#F5C400} .ds-st{padding-left:16px;font-family:'Barlow Condensed SemiBold','Barlow Condensed',sans-serif;font-weight:600;font-size:18px} .ds-ok{color:#4CC38A} .ds-act{color:#F5C400} .ds-fail{color:#FF6B5B} .ds-sz{text-align:right;font-size:15px;color:#9AA0A6}"
     }
   ],
   "narrative": {
     "northStar": "The Gate Board",
-    "overview": "VidGrab is a terminal you pass through, not a dashboard you live in. The link box is a boarding pass: one white ticket with a 2px ink edge, cut into perforated segments (Link, Format, Quality, Playlist), with a solid yellow action block torn off the end. The queue below it is a departures board: a slate panel with hairline rows, condensed caps column heads, big flight-style row numbers and one-word statuses that flip into place letter by letter. Everything outside those two objects is paper.\n\nThe system is flat, square and printed. Depth comes from the contrast between paper, white ticket stock and the dark board, never from shadows or rounding. Yellow is the airport's alert colour: it marks the primary action, the current tab, and anything that has just changed. Green and red exist only on the board, as the board's own status lights. Density is calm: one pass, one save line, one board that fills the rest of the window.\n\nThe world holds in both appearances. In dark mode the paper and pass go charcoal, the ink goes off-white, and the board deepens rather than inverting; the board is always the darkest surface in the window.",
+    "overview": "VidGrab is a terminal you pass through, not a dashboard you live in. The link box is a boarding pass: one white card with a hairline edge, divided into segments (Link, Format, Quality, Playlist), with a yellow action block inset at the end. The queue below it is a departures board: a slate panel with hairline rows, condensed caps column heads, big flight-style row numbers and one-word statuses that flip into place letter by letter. Everything outside those two objects is paper.\n\nThe system is flat, softly rounded and printed. Depth comes from the contrast between paper, white card stock and the dark board, never from shadows. Corners are rounded on a three-step scale (cards 14, controls 10, small marks 7) so the app reads as modern without losing the airport palette. Yellow is the airport's alert colour: it marks the primary action, the current tab, and anything that has just changed. Green and red exist only on the board, as the board's own status lights. Density is calm: one pass, one save line, one board that fills the rest of the window.\n\nThe world holds in both appearances. In dark mode the paper and pass go charcoal, the ink goes off-white, and the board deepens rather than inverting; the board is always the darkest surface in the window.",
     "keyCharacteristics": [
-      "Square corners on every surface, control and indicator.",
-      "Two signature objects: the perforated Pass and the dark Board.",
+      "Soft corners on a fixed scale: 14 (cards), 10 (controls), 7 (small marks).",
+      "Two signature objects: the Pass and the dark Board; the in-app preview player sits between them when a link is pasted.",
       "One alert yellow, rationed to action, current place and change.",
       "Barlow for reading, Barlow Condensed caps for labels, statuses and numbers.",
       "No shadows; layering is paper, ticket, board."
@@ -792,14 +1031,15 @@
         "section": "typography"
       },
       {
-        "name": "The Ticket Stock Rule",
-        "body": "Raise a surface by making it a ticket (white fill, 2px ink border) or a board (slate fill), never by adding a shadow.",
+        "name": "The Card Stock Rule",
+        "body": "Raise a surface by making it a card (white fill, 1px Line border, radius 14) or a board (slate fill), never by adding a shadow.",
         "section": "elevation"
       }
     ],
     "dos": [
-      "Do keep every corner square (radius 0), including new controls.",
-      "Do build new input surfaces as Pass segments: condensed caps label, perforation between segments, at most one yellow action block at the end.",
+      "Do use the three radii (14 / 10 / 7) from `theme.py` for every new surface and control, drawn anti-aliased with Pillow.",
+      "Do build new input surfaces as Pass segments: condensed caps label, Hairline between segments, at most one yellow action block at the end.",
+      "Do show new transient UI (updates, previews) inside the window as cards, never as system dialogs or separate windows.",
       "Do show new job types on a Board with the shared column spec, status words in Barlow Condensed caps, and the lit-row change mark.",
       "Do put text on yellow in Ink On Yellow (#101214) in both modes.",
       "Do define every new colour as a (light, dark) pair and check readable contrast in both.",
@@ -807,7 +1047,8 @@
       "Do cut long text in fixed columns with an ellipsis fitted to the measured width, never by wrapping."
     ],
     "donts": [
-      "Don't use rounded corners, pills or soft cards.",
+      "Don't invent new radii, or draw curves with raw (jagged) Tk canvas arcs.",
+      "Don't change the palette: yellow, paper, ink and the slate board are the app's identity.",
       "Don't add drop shadows; depth is paper, ticket and board.",
       "Don't use yellow for decoration, secondary buttons or body backgrounds.",
       "Don't use green or red off the Board; paper errors use Error Ink.",

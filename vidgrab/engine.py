@@ -632,6 +632,11 @@ def audio_options(info: dict) -> tuple[list[dict], int]:
     return [{"kbps": s, "size": s * 1000 / 8 * duration if duration else 0} for s in steps], source
 
 
+def cached_info(url: str, settings: dict) -> dict | None:
+    """The full yt-dlp result a recent probe() of this link kept (formats included), or None."""
+    return _cache_get(_cache_key(url, settings.get("playlist"), settings))
+
+
 def probe(url: str, settings: dict) -> dict:
     """Fetch title/thumbnail/real qualities without downloading; keeps the result for the download."""
     yt_dlp = _ytdlp()
@@ -669,7 +674,17 @@ def probe(url: str, settings: dict) -> dict:
                     raise
                 info = ydl.extract_info(url, download=False, ie_key="PageScanner")
             info = ydl.sanitize_info(info)
-        if info.get("_type") != "playlist" and info.get("formats"):
+            # The preview player streams these URLs itself. Sites like TikTok only serve them with
+            # every cookie the session collected, including ones set after the format list was
+            # built (so the formats' own "cookies" field lacks them): keep the full header.
+            # (single-link results such as DoodStream have no format list: the result is the format)
+            for f in info.get("formats") or ([info] if info.get("url") else []):
+                if f.get("url"):
+                    try:
+                        f["preview_cookie"] = ydl.cookiejar.get_cookie_header(f["url"]) or None
+                    except Exception:
+                        pass
+        if info.get("_type") != "playlist" and (info.get("formats") or info.get("url")):
             with _cache_lock:
                 _cache[key] = (time.monotonic(), copy.deepcopy(info))
     finally:

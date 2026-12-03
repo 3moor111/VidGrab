@@ -1,0 +1,254 @@
+"""Streaming preview: libmpv draws the video straight into a Tk frame.
+
+libmpv-2.dll ships next to the app (PyInstaller puts it in <bundle>/mpv); from source it is
+read from vendor/mpv. Without it the preview simply isn't offered.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import threading
+
+from . import engine
+
+_lock = threading.Lock()
+_mpv = None
+_tried = False
+
+
+
+def _dll_dirs():
+    here = os.path.dirname(os.path.abspath(__file__))
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        yield os.path.join(base, "mpv")
+        yield base
+    yield os.path.join(os.path.dirname(here), "vendor", "mpv")
+
+
+def load():
+    """Import python-mpv with the bundled DLL; returns the module or None. Safe from any thread."""
+    global _mpv, _tried
+    with _lock:
+        if _tried:
+            return _mpv
+        _tried = True
+        for d in _dll_dirs():
+            if os.path.isfile(os.path.join(d, "libmpv-2.dll")):
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        os.add_dll_directory(d)
+                    except OSError:
+                        pass
+                break
+        try:
+            import mpv
+            _mpv = mpv
+        except Exception:
+            _mpv = None
+        return _mpv
+
+
+def available() -> bool:
+    return load() is not None
+
+
+# --------------------------------------------------------------------------- sources
+# Cheapest-to-decode first: AV1 at 1080p+ stutters on PCs without AV1 hardware decoding.
+_CODEC_RANK = (("avc", 0), ("h264", 0), ("vp9", 1), ("vp09", 1), ("hev", 2), ("hvc", 2), ("av01", 3))
+
+
+def _codec_rank(f):
+    v = (f.get("vcodec") or "").lower()
+    return next((r for p, r in _CODEC_RANK if v.startswith(p)), 4)
+
+
+def _has(f, kind):
+    return f.get(kind) not in (None, "none")
+
+
+def _headers(f: dict, info: dict) -> dict:
+    h = dict(f.get("http_headers") or info.get("http_headers") or {})
+    if "Cookie" not in h:          # the session's cookies for this URL (engine.probe), else the format's
+        cookie = f.get("preview_cookie") or (f.get("cookies") and _cookie_pairs(f["cookies"]))
+        if cookie:
+            h["Cookie"] = cookie
+    return h
+
+
+def _cookie_pairs(raw: str) -> str:
+    """yt-dlp's 'cookies' field ("a=1; Domain=x; Path=/; b=2; …") -> "a=1; b=2"."""
+    attrs = {"domain", "path", "expires", "secure", "max-age", "httponly", "samesite"}
+    pairs = [p.strip() for p in raw.split(";") if "=" in p]
+    return "; ".join(p for p in pairs if p.split("=", 1)[0].strip().lower() not in attrs)
+
+
+def sources(info: dict) -> list[dict]:
+    """One playable source per resolution, best first: {label, res, video, audio, headers}."""
+    formats = [f for f in info.get("formats") or [] if f.get("url")]
+    if not formats and info.get("url"):
+        formats = [info]
+    audios = [f for f in formats if _has(f, "acodec") and not _has(f, "vcodec")]
+    audios.sort(key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0))
+    best_audio = audios[-1] if audios else None
+    videos = [f for f in formats if _has(f, "vcodec") and engine._res(f)
+              and "watermark" not in (f.get("format_note") or "").lower()]
+    out = []
+    for res in sorted({engine._res(f) for f in videos}, reverse=True):
+        at = [f for f in videos if engine._res(f) == res]
+        # complete files beat split streams, then the cheapest codec, then direct over HLS
+        pick = min(at, key=lambda f: (not _has(f, "acodec") and best_audio is not None, _codec_rank(f),
+                                      "m3u8" in (f.get("protocol") or ""), -(f.get("fps") or 0),
+                                      -(f.get("tbr") or 0)))
+        fps = round(pick.get("fps") or 0)
+        out.append({
+            "label": f"{res}p" + (str(fps) if fps > 30 else ""),
+            "res": res,
+            "video": pick,
+            "audio": None if _has(pick, "acodec") else best_audio,
+            "headers": _headers(pick, info),
+        })
+    if not out and formats:   # unknown resolution (some file hosts): still playable
+        f = formats[-1]
+        out.append({"label": "Auto", "res": 0, "video": f, "audio": None,
+                    "headers": _headers(f, info)})
+    return out
+
+
+_DRM = re.compile(r'#EXT-X-(?:SESSION-)?KEY:[^\n]*(?:METHOD=SAMPLE-AES|KEYFORMAT="(?!identity")|URI="skd:)')
+
+
+def drm_locked(src: dict) -> bool:
+    """True when an HLS source is DRM-encrypted (FairPlay/Widevine): no outside player can
+    decode it, so the preview isn't offered. Plain AES-128 HLS (LuluStream) is fine."""
+    v = src["video"]
+    if "m3u8" not in (v.get("protocol") or "") and ".m3u8" not in v.get("url", ""):
+        return False
+    try:
+        import urllib.request
+        h = {k: val for k, val in src["headers"].items() if k.lower() in ("user-agent", "referer", "origin", "cookie")}
+        if src.get("relay"):
+            from curl_cffi import requests as creq
+            text = creq.get(v["url"], headers=h, impersonate="chrome", timeout=10).text[:65536]
+        else:
+            with urllib.request.urlopen(urllib.request.Request(v["url"], headers=h), timeout=10) as r:
+                text = r.read(65536).decode("utf-8", "replace")
+    except Exception:
+        return False                   # can't tell: let the player try
+    return bool(_DRM.search(text))
+
+
+def default_source(srcs: list[dict]) -> int:
+    """Start at 720p or the best below it: starts fast and plays smoothly on most connections;
+    higher qualities are one click away in the player."""
+    return next((i for i, s in enumerate(srcs) if s["res"] <= 720), 0)
+
+
+# --------------------------------------------------------------------------- player
+_WATCHED = ("pause", "eof_reached", "duration", "time_pos", "demuxer_cache_time", "paused_for_cache",
+            "mute", "volume", "speed")
+
+
+class Player:
+    """One libmpv instance drawing into a window handle. Events arrive on mpv's thread and
+    are handed to on_event(name), which must pass them to the UI thread."""
+
+    def __init__(self, wid: int, on_event):
+        mpv = load()
+        self._mpv = mpv
+        self.m = mpv.MPV(
+            wid=str(wid), vo="gpu-next", hwdec="auto-safe",
+            input_default_bindings=False, input_vo_keyboard=False, osc=False,
+            input_cursor_passthrough=True,          # clicks and motion reach the Tk frame
+            keep_open="yes", idle="yes", force_window="no", cache="yes",
+            demuxer_max_bytes="200MiB", demuxer_readahead_secs=30,
+            audio_pitch_correction=True, ytdl=False, background_color="#0B0C0E",
+            terminal=False)
+        self.on_event = on_event
+        # The UI polls these several times a second. Reading a property waits for mpv's core,
+        # which is busy while a stream opens (10+ ms a read, enough to stall animations): mpv
+        # reports changes on its own thread instead, and get() answers from this copy.
+        self._props: dict = {}
+        for name in _WATCHED:
+            self.m.observe_property(name.replace("_", "-"), self._observed)
+
+        @self.m.event_callback("playback-restart")
+        def _restart(_):
+            on_event("playing")
+
+        @self.m.event_callback("end-file")
+        def _end(ev):
+            reason = getattr(ev.data, "reason", None)
+            if reason == mpv.MpvEventEndFile.ERROR:
+                on_event("error")
+            elif reason == mpv.MpvEventEndFile.EOF:
+                on_event("ended")
+
+    def _observed(self, name, value):
+        self._props[name.replace("-", "_")] = value
+
+    def open(self, src: dict, start: float = 0.0, paused: bool = False):
+        m = self.m
+        self._props.update(time_pos=start or 0.0, duration=None, eof_reached=False,
+                           demuxer_cache_time=0.0, paused_for_cache=False, pause=paused)
+        video, audio = src["video"]["url"], src["audio"]["url"] if src["audio"] else None
+        if src.get("relay"):
+            # file hosts: the relay sends the headers and passes their browser check
+            from . import streamrelay
+            video = streamrelay.wrap(video, src["headers"])
+            audio = audio and streamrelay.wrap(audio, src["headers"])
+            m["referrer"] = ""
+            m["http-header-fields"] = []
+        else:
+            h = dict(src["headers"])
+            ua = h.pop("User-Agent", None)
+            ref = h.pop("Referer", None)
+            if ua:
+                m["user-agent"] = ua
+            m["referrer"] = ref or ""
+            m["http-header-fields"] = [f"{k}: {v}" for k, v in h.items()]
+        opts = {}
+        if start:
+            opts["start"] = f"{start:.2f}"
+        if audio:
+            opts["audio-files"] = audio
+        m.pause = paused
+        m.loadfile(video, "replace", **opts)
+
+    def stop(self):
+        try:
+            self.m.command("stop")
+        except Exception:
+            pass
+
+    def get(self, name, default=None):
+        if name in self._props:                 # watched: no wait on mpv
+            v = self._props[name]
+            return default if v is None else v
+        try:
+            v = getattr(self.m, name)
+            return default if v is None else v
+        except Exception:
+            return default
+
+    def set(self, name, value):
+        if name in _WATCHED:
+            self._props[name] = value           # show it at once; mpv confirms through the observer
+        try:
+            setattr(self.m, name, value)
+        except Exception:
+            pass
+
+    def seek(self, seconds, mode="absolute"):
+        try:
+            self.m.seek(seconds, mode, "keyframes" if mode == "relative" else "exact")
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.m.terminate()
+        except Exception:
+            pass

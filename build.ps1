@@ -11,6 +11,20 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
 & "$venv\Scripts\python" -m pip install -q --upgrade pip
 & "$venv\Scripts\python" -m pip install -q -U -r "$root\requirements.txt" pyinstaller
 
+# The preview player's engine (libmpv), fetched once into vendor\mpv (git-ignored). Pinned build.
+$mpvDll = Join-Path $root "vendor\mpv\libmpv-2.dll"
+if (-not (Test-Path $mpvDll)) {
+    $mpvUrl = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z"
+    $tmp = Join-Path $env:TEMP "vidgrab-mpv.7z"
+    Write-Host "Fetching libmpv for the preview player..."
+    Invoke-WebRequest -Uri $mpvUrl -OutFile $tmp -UseBasicParsing
+    New-Item -ItemType Directory -Force (Split-Path $mpvDll) | Out-Null
+    # Windows' own tar reads 7z (Python's py7zr can't: this archive uses the BCJ2 filter)
+    & "$env:SystemRoot\System32\tar.exe" -xf $tmp -C (Split-Path $mpvDll) libmpv-2.dll
+    Remove-Item $tmp -Force
+    if (-not (Test-Path $mpvDll)) { throw "Couldn't unpack libmpv-2.dll" }
+}
+
 Push-Location $root
 try {
     & "$venv\Scripts\pyinstaller" --noconfirm --clean --windowed --name VidGrab `
@@ -19,6 +33,7 @@ try {
         --collect-data imageio_ffmpeg `
         --collect-all yt_dlp_ejs `
         --add-data "$root\vidgrab\assets;vidgrab\assets" `
+        --add-binary "$mpvDll;mpv" `
         --workpath "$env:LOCALAPPDATA\VidGrab-build\work" `
         --specpath "$env:LOCALAPPDATA\VidGrab-build" `
         main.py
