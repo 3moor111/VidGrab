@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import time
 import tkinter as tk
@@ -120,32 +121,87 @@ def mix(c1, c2, p):
     return "#" + "".join(f"{round(lerp(x, y, p)):02x}" for x, y in zip(a, b))
 
 
+_PROFILE = bool(os.environ.get("VIDGRAB_PROFILE"))
+# VIDGRAB_SLOWMO=5 plays every animation five times slower (for checking frames by eye)
+try:
+    _SLOWMO = max(1.0, float(os.environ.get("VIDGRAB_SLOWMO") or 1))
+except ValueError:
+    _SLOWMO = 1.0
+
+
+def settle(widget):
+    """Finish pending layout and repaint now: geometry first, then the exposures it caused
+    (Windows reports those as paint messages), then the redraws they ask for. Without this a
+    frame that moves widgets reaches the screen in pieces: doubled edges, stale black areas."""
+    widget.update_idletasks()
+    try:
+        import _tkinter
+        flags = _tkinter.WINDOW_EVENTS | _tkinter.DONT_WAIT
+        for _ in range(200):
+            if not widget.tk.dooneevent(flags):
+                break
+    except (AttributeError, tk.TclError):
+        pass
+    widget.update_idletasks()
+
+
 class Animator:
     """Time-based tween on Tk's event loop: step(p) gets eased progress 0..1.
-    With Windows animations off it jumps straight to the end."""
+    With Windows animations off it jumps straight to the end.
 
-    def __init__(self, widget, ms, step, ease=ease_out, done=None):
-        self.widget, self.ms, self.step, self.ease, self.done = widget, ms, step, ease, done
+    flush=True settles each frame's layout and drawing before the next tick (use it for
+    animations that move or resize widgets)."""
+
+    def __init__(self, widget, ms, step, ease=ease_out, done=None, flush=False, name=""):
+        self.widget, self.ms, self.step, self.ease, self.done = widget, ms * _SLOWMO, step, ease, done
+        self.flush, self.name = flush, name
         self.job = None
+        self.cancelled = False
         self.t0 = time.perf_counter()
+        self._frames, self._worst, self._last = 0, 0.0, self.t0
         if not animations_on():
             self.ms = 1
         self._tick()
 
     def _tick(self):
-        p = min(1.0, (time.perf_counter() - self.t0) * 1000 / self.ms)
+        self.job = None
+        if self.cancelled:
+            return
+        now = time.perf_counter()
+        p = min(1.0, (now - self.t0) * 1000 / self.ms)
         try:
             self.step(self.ease(p))
+            t1 = time.perf_counter()
+            if self.flush and not self.cancelled:
+                settle(self.widget)
+            if _PROFILE:
+                self._cost = getattr(self, "_cost", [])
+                self._cost.append(((t1 - now) * 1000, (time.perf_counter() - t1) * 1000))
         except tk.TclError:          # widget went away mid-animation
             return
+        if self.cancelled:           # a click handled while settling turned it round
+            return
+        if _PROFILE:
+            self._frames += 1
+            self._worst = max(self._worst, now - self._last)
+            self._last = now
+        # aim each frame at the next 16 ms mark, minus the time this frame's work took
+        spent = (time.perf_counter() - now) * 1000
         if p < 1:
-            self.job = self.widget.after(15, self._tick)
+            self.job = self.widget.after(max(1, round(16 - spent)), self._tick)
         else:
             self.job = None
+            if _PROFILE and self.ms > 1:
+                total = (time.perf_counter() - self.t0) * 1000
+                print(f"[anim] {self.name or '?':<14} {self.ms:>4} ms planned  {total:6.0f} ms real  "
+                      f"{self._frames:3d} frames  worst gap {self._worst * 1000:5.1f} ms", flush=True)
+                print("        step/settle ms:", " ".join(f"{a:.0f}/{b:.0f}" for a, b in getattr(self, "_cost", [])),
+                      flush=True)
             if self.done:
                 self.done()
 
     def cancel(self):
+        self.cancelled = True
         if self.job:
             try:
                 self.widget.after_cancel(self.job)
@@ -176,6 +232,94 @@ class ColorFade:
             self.current = mix(start, color, p)
             self.apply(self.current)
         self.anim = Animator(self.widget, self.ms, step)
+
+
+def snapshot(widget, box=None):
+    """What `widget` (or the box (x, y, w, h) inside it) shows right now, as a PIL image in
+    real pixels, or None. When VidGrab is the active window its pixels are copied straight
+    off the screen (a few ms); otherwise Windows is asked for the window's own drawing
+    (PrintWindow, ~50 ms), so a window lying over VidGrab doesn't end up in the picture."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+        from PIL import Image
+        user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")    # own copies: own signatures
+        H = ctypes.c_void_p
+        user32.GetParent.restype = user32.GetDC.restype = H
+        user32.GetParent.argtypes = [H]
+        user32.GetDC.argtypes = [H]
+        user32.ReleaseDC.argtypes = [H, H]
+        user32.ClientToScreen.argtypes = [H, ctypes.c_void_p]
+        user32.GetClientRect.argtypes = [H, ctypes.c_void_p]
+        user32.PrintWindow.argtypes = [H, H, ctypes.c_uint]
+        gdi32.CreateCompatibleDC.restype = gdi32.CreateCompatibleBitmap.restype = H
+        gdi32.SelectObject.restype = H
+        gdi32.CreateCompatibleDC.argtypes = [H]
+        gdi32.CreateCompatibleBitmap.argtypes = [H, ctypes.c_int, ctypes.c_int]
+        gdi32.SelectObject.argtypes = [H, H]
+        gdi32.DeleteObject.argtypes = [H]
+        gdi32.DeleteDC.argtypes = [H]
+        gdi32.GetDIBits.argtypes = [H, H, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_uint]
+        top = widget.winfo_toplevel()
+        hwnd = user32.GetParent(top.winfo_id())
+        origin = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        rect = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        cw, ch = rect.right, rect.bottom
+        x, y = widget.winfo_rootx() - origin.x, widget.winfo_rooty() - origin.y
+        w, h = widget.winfo_width(), widget.winfo_height()
+        if box:
+            x, y, w, h = x + box[0], y + box[1], box[2], box[3]
+        x, y = max(0, x), max(0, y)
+        w, h = min(w, cw - x), min(h, ch - y)
+        if cw <= 0 or ch <= 0 or w <= 1 or h <= 1:
+            return None
+        user32.GetForegroundWindow.restype = H
+        quick = user32.GetForegroundWindow() == hwnd and not user32.IsIconic(H(hwnd))
+        if _PROFILE:
+            print(f"[snap] {'screen copy' if quick else 'PrintWindow'} {w}x{h}", flush=True)
+        bw, bh = (w, h) if quick else (cw, ch)
+        hdc = user32.GetDC(hwnd)
+        mem = gdi32.CreateCompatibleDC(hdc)
+        bmp = gdi32.CreateCompatibleBitmap(hdc, bw, bh)
+        old = gdi32.SelectObject(mem, bmp)
+        try:
+            if quick:
+                gdi32.BitBlt.argtypes = [H, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, H,
+                                         ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
+                ok = gdi32.BitBlt(mem, 0, 0, w, h, hdc, x, y, 0x00CC0020)       # SRCCOPY
+            else:
+                ok = user32.PrintWindow(hwnd, mem, 3)   # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+            if not ok:
+                return None
+            cw, ch = bw, bh
+
+            class BMI(ctypes.Structure):
+                _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32),
+                            ("biHeight", ctypes.c_int32), ("biPlanes", ctypes.c_uint16),
+                            ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                            ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32),
+                            ("biYPelsPerMeter", ctypes.c_int32), ("biClrUsed", ctypes.c_uint32),
+                            ("biClrImportant", ctypes.c_uint32)]
+            bmi = BMI(ctypes.sizeof(BMI), cw, -ch, 1, 32, 0, 0, 0, 0, 0, 0)
+            buf = ctypes.create_string_buffer(cw * ch * 4)
+            gdi32.SelectObject(mem, old)
+            if not gdi32.GetDIBits(mem, bmp, 0, ch, buf, ctypes.byref(bmi), 0):
+                return None
+            old = None
+            img = Image.frombuffer("RGB", (cw, ch), buf, "raw", "BGRX", 0, 1)
+            return img.copy() if quick else img.crop((x, y, x + w, y + h))
+        finally:
+            if old is not None:
+                gdi32.SelectObject(mem, old)
+            gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(mem)
+            user32.ReleaseDC(hwnd, hdc)
+    except Exception:
+        return None
 
 
 # --------------------------------------------------------------------------- drawing
@@ -264,12 +408,19 @@ def icon(name, px, color):
 
 
 def ctk_icon(name, px, color):
-    """CTkImage of a drawn icon; color may be a (light, dark) pair."""
+    """CTkImage of a drawn icon; color may be a (light, dark) pair. Cached: a fade asks for
+    the same few shades again and again."""
+    key = ("ctk", name, px, color)
+    if key in _cache:
+        return _cache[key]
     if isinstance(color, tuple):
-        return ctk.CTkImage(light_image=icon(name, px, color[0]), dark_image=icon(name, px, color[1]),
-                            size=(px, px))
-    img = icon(name, px, color)
-    return ctk.CTkImage(light_image=img, dark_image=img, size=(px, px))
+        img = ctk.CTkImage(light_image=icon(name, px, color[0]), dark_image=icon(name, px, color[1]),
+                           size=(px, px))
+    else:
+        one = icon(name, px, color)
+        img = ctk.CTkImage(light_image=one, dark_image=one, size=(px, px))
+    _cache[key] = img
+    return img
 
 
 def play_badge(size, ring=False):

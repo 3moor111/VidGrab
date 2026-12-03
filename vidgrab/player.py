@@ -6,6 +6,7 @@ read from vendor/mpv. Without it the preview simply isn't offered.
 from __future__ import annotations
 
 import os
+import queue
 import re
 import sys
 import threading
@@ -167,6 +168,11 @@ class Player:
             audio_pitch_correction=True, ytdl=False, background_color="#0B0C0E",
             terminal=False)
         self.on_event = on_event
+        # Setting a property or sending a command waits for mpv's core, which is busy for up to
+        # ~100 ms while a stream opens or seeks: that froze the window (Hide preview stalled
+        # before it moved). They go to one worker thread, in order, and the UI never waits.
+        self._jobs: queue.Queue = queue.Queue()
+        threading.Thread(target=self._work, daemon=True, name="mpv-commands").start()
         # The UI polls these several times a second. Reading a property waits for mpv's core,
         # which is busy while a stream opens (10+ ms a read, enough to stall animations): mpv
         # reports changes on its own thread instead, and get() answers from this copy.
@@ -186,6 +192,19 @@ class Player:
             elif reason == mpv.MpvEventEndFile.EOF:
                 on_event("ended")
 
+    def _work(self):
+        while True:
+            fn = self._jobs.get()
+            if fn is None:
+                return
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _later(self, fn):
+        self._jobs.put(fn)
+
     def _observed(self, name, value):
         self._props[name.replace("-", "_")] = value
 
@@ -194,6 +213,7 @@ class Player:
         self._props.update(time_pos=start or 0.0, duration=None, eof_reached=False,
                            demuxer_cache_time=0.0, paused_for_cache=False, pause=paused)
         video, audio = src["video"]["url"], src["audio"]["url"] if src["audio"] else None
+        props = {}
         if src.get("relay"):
             # file hosts: the relay sends the headers and passes their browser check
             from . import streamrelay
@@ -204,29 +224,30 @@ class Player:
             else:
                 video = streamrelay.wrap(video, src["headers"])
             audio = audio and streamrelay.wrap(audio, src["headers"])
-            m["referrer"] = ""
-            m["http-header-fields"] = []
+            props = {"referrer": "", "http-header-fields": []}
         else:
             h = dict(src["headers"])
             ua = h.pop("User-Agent", None)
             ref = h.pop("Referer", None)
             if ua:
-                m["user-agent"] = ua
-            m["referrer"] = ref or ""
-            m["http-header-fields"] = [f"{k}: {v}" for k, v in h.items()]
+                props["user-agent"] = ua
+            props["referrer"] = ref or ""
+            props["http-header-fields"] = [f"{k}: {v}" for k, v in h.items()]
         opts = {}
         if start:
             opts["start"] = f"{start:.2f}"
         if audio:
             opts["audio-files"] = audio
-        m.pause = paused
-        m.loadfile(video, "replace", **opts)
+
+        def go():
+            for k, v in props.items():
+                m[k] = v
+            m.pause = paused
+            m.loadfile(video, "replace", **opts)
+        self._later(go)
 
     def stop(self):
-        try:
-            self.m.command("stop")
-        except Exception:
-            pass
+        self._later(lambda: self.m.command("stop"))
 
     def get(self, name, default=None):
         if name in self._props:                 # watched: no wait on mpv
@@ -241,18 +262,13 @@ class Player:
     def set(self, name, value):
         if name in _WATCHED:
             self._props[name] = value           # show it at once; mpv confirms through the observer
-        try:
-            setattr(self.m, name, value)
-        except Exception:
-            pass
+        self._later(lambda: setattr(self.m, name, value))
 
     def seek(self, seconds, mode="absolute"):
-        try:
-            self.m.seek(seconds, mode, "keyframes" if mode == "relative" else "exact")
-        except Exception:
-            pass
+        self._later(lambda: self.m.seek(seconds, mode, "keyframes" if mode == "relative" else "exact"))
 
     def close(self):
+        self._jobs.put(None)
         try:
             self.m.terminate()
         except Exception:

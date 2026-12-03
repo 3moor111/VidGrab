@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import glob
 import io
+import logging
 import math
 import os
 import queue
@@ -29,7 +30,8 @@ from .preview import PlayerPanel
 from .theme import (BOARD, BOARD_HOVER, CHROME, BOARD_LINE, BOARD_MUTED, BOARD_TEXT, ERROR_TEXT, FIELD, FIELD_HOVER,
                     FOCUS, GREEN, HEADER, HOVER_PAPER, INK, LINE, LINE_STRONG, LIT, ON_YELLOW, PAPER, PASS,
                     R_CARD, R_CTL, R_SMALL, RED, SELECT, STAGE, STEEL, YELLOW, YELLOW_HOVER, Animator, ColorFade,
-                    ctk_icon, ease_out_expo, fine_timer, play_badge, rounded_image, round_corners)
+                    ctk_icon, ease_out_expo, fine_timer, play_badge, rounded_image, round_corners, settle,
+                    snapshot)
 from .theme import animations_on as _animations_on
 from .theme import ease_back as _ease_back
 from .theme import ease_in_out as _ease_in_out
@@ -39,6 +41,8 @@ from .theme import mix as _mix
 from .theme import mode_pick as _mode_pick
 from .theme import scale as _scale
 from .theme import span as _span
+
+log = logging.getLogger("vidgrab.ui")
 
 VIDEO_QUALITIES = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
 AUDIO_QUALITIES = ["320 kbps", "256 kbps", "192 kbps", "128 kbps"]
@@ -664,6 +668,8 @@ def _status(job):
     if s == "queued":
         return "WAITING", BOARD_MUTED, "wait"
     if s == "running":
+        if job.percent >= 99.95:      # every byte is in; the file is being put together
+            return "FINISHING", YELLOW, "active"
         return (f"{job.percent:.0f}%" if job.percent > 0 else "BOARDING"), YELLOW, "active"
     if s == "processing":
         return "FINISHING", YELLOW, "active"
@@ -818,12 +824,15 @@ class BoardRow(ctk.CTkFrame):
                     self.bar.set(target)
                 elif not self._bar_job:
                     self._ease_bar()
-            if not self.bar.winfo_ismapped():
+            if not self.bar.winfo_manager():
                 self.bar.pack(fill="x", pady=(8, 0))
-        elif self.bar.winfo_ismapped():
+                self.board.version += 1
+        elif self.bar.winfo_manager():
             self.bar.pack_forget()
+            self.board.version += 1
 
         if cat != self.category:
+            self.board.version += 1
             changed_late = self.category is not None
             self.category = cat
             self._build_actions(cat)
@@ -859,6 +868,7 @@ class Board(ctk.CTkFrame):
         self.rows: list[BoardRow] = []
         self._order: list[BoardRow] = []
         self._seq = 0
+        self.version = 0              # changes whenever the board looks different (not progress)
 
         top = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         top.pack(fill="x", pady=(0, 8))
@@ -894,6 +904,7 @@ class Board(ctk.CTkFrame):
         self._update_counts()
 
     def add(self, job, badge):
+        self.version += 1
         self._seq += 1
         row = BoardRow(self.list, self, job, self._seq, badge)
         self.rows.append(row)
@@ -902,6 +913,7 @@ class Board(ctk.CTkFrame):
         return row
 
     def remove(self, row):
+        self.version += 1
         if row in self.rows:
             self.rows.remove(row)
         if self.on_remove_cb:
@@ -918,9 +930,20 @@ class Board(ctk.CTkFrame):
             self.after_cancel(self._sync_job)
         self._sync_job = self.after(90, self._sync_scrollbar)
 
+    def freeze(self, on):
+        """While a card animates above the board, hold the scrollbar check (it lays out the
+        whole window, ~50 ms: a visible hitch mid-animation) and run it once afterwards."""
+        self.frozen = on
+        if not on and getattr(self, "_sync_owed", False):
+            self._sync_owed = False
+            self._sync_soon()
+
     def _sync_scrollbar(self):
         """Show the scrollbar only when rows overflow, and keep the heads over their columns."""
         self._sync_job = None
+        if getattr(self, "frozen", False):
+            self._sync_owed = True
+            return
         canvas, bar = self.list._parent_canvas, self.list._scrollbar
         self.list.update_idletasks()
         need = self.list.winfo_reqheight() > canvas.winfo_height() + 2
@@ -939,6 +962,7 @@ class Board(ctk.CTkFrame):
     def resort(self, force=False):
         order = sorted(self.rows, key=lambda r: (_ORDER.get(r.category, 9), r.seq))
         if force or order != self._order:
+            self.version += 1
             for r in self._order:
                 r.pack_forget()
             for r in order:
@@ -955,6 +979,210 @@ class Board(ctk.CTkFrame):
             if n:
                 parts.append(f"{n} {word}")
         self.counts.configure(text="  ·  ".join(parts))
+
+
+class _Curtain:
+    """A still picture of everything under the preview card (the save line and the board),
+    shown in front of them while the card opens, closes, grows or shrinks.
+
+    Tk on Windows repaints every widget it moves: sliding the board's dozens of widgets down
+    a few pixels each frame cost ~50 ms a frame and showed torn, doubled edges. The picture
+    slides instead (one canvas item), and the real widgets move once, out of sight. Its top
+    follows the card's bottom edge; the board's rounded bottom stays at the window's bottom
+    (stretching or shortening the board's body in between), as the real board does."""
+
+    def __init__(self, view, anchor, card, board_view, board):
+        self.view, self.anchor, self.card, self.board_view, self.board = view, anchor, card, board_view, board
+        self.stamp = 0
+        self._failed = None
+        self.canvas = None
+        self.active = False
+        self.morphing = False         # the canvas draws the card itself too (player grow/shrink)
+        self._lower = None            # the last picture of what's under the card, for reuse
+
+    def _ensure_canvas(self):
+        if self.canvas is None:
+            self.canvas = tk.Canvas(self.view, highlightthickness=0, bd=0)
+            ctk.AppearanceModeTracker.add(lambda m: self.canvas.configure(bg=_mode_pick(PAPER)), self.canvas)
+        return self.canvas
+
+    def cover(self, reuse=False):
+        """Show the picture of what's under the card. The picture is kept and used again while
+        the board stays the same (taking it costs ~5-60 ms). reuse=True: that part is out of
+        sight (the player fills the window), so an older picture is better than none."""
+        self.release()
+        v = self.view
+        if not _animations_on() or not v.winfo_ismapped():
+            return
+        try:
+            settle(v)                    # snap what is really on screen
+            sc = _scale(v)
+            vw, vh = v.winfo_width(), v.winfo_height()
+            card_on = bool(self.card.winfo_manager()) and self.card.winfo_ismapped()
+            top = self.anchor.winfo_y()
+            key = self._key()
+            lower = self._lower
+            if lower is not None and lower["key"] != key and not (reuse and lower["key"][1] == vw):
+                lower = None
+            if lower is None:
+                lower = self._take(key, card_on)
+                if lower is None:
+                    return
+            self.gap = lower["gap"]
+            if card_on:
+                bottom = self.card.winfo_y() + self.card.winfo_height()
+                if top < bottom:
+                    # no room under a tall card (the player open): Tk stacks the save line
+                    # inside it. Its place is under the card's edge, as the card shrinks back.
+                    self.gap = round(12 * sc)
+                    top = bottom + self.gap
+                elif self.gap is None:
+                    self.gap = top - bottom
+            cy0 = min(top, self.card.winfo_y()) if card_on else top
+            self.top0, self.cy0, self.vh, self.H, self.B = top, cy0, vh, lower["H"], lower["B"]
+            self.board_off = lower["board_off"]
+            self.hmin = round(46 * sc)
+            c = self._ensure_canvas()
+            c.configure(bg=_mode_pick(PAPER))
+            c.delete("all")
+            self.i_fill = c.create_rectangle(0, 0, vw, vh, fill=lower["fill"], width=0)
+            self.i_body = c.create_image(0, 0, image=lower["body"], anchor="nw")
+            self.i_strip = c.create_image(0, 0, image=lower["strip"], anchor="nw")
+            self.active = True
+            self.follow(first=True)
+            c.place(x=0, y=cy0, relwidth=1, height=vh - cy0)
+            tk.Misc.lift(c)
+            if card_on:
+                tk.Misc.lift(self.card)
+            settle(v)
+        except tk.TclError:
+            self.release()
+
+    def _key(self):
+        return (self.board.version, self.view.winfo_width(), ctk.get_appearance_mode(), self.stamp)
+
+    def _take(self, key, card_on):
+        v = self.view
+        sc = _scale(v)
+        vw, vh = v.winfo_width(), v.winfo_height()
+        top = self.anchor.winfo_y()
+        if vh - top < 4 or vw < 4:
+            return None
+        img = snapshot(v, (0, top, vw, vh - top))
+        if img is None or img.width < vw - 2 or img.height < 4:
+            return None
+        from PIL import ImageTk
+        H = img.height
+        B = min(H - 1, round((R_CARD + 12) * sc))        # the board's rounded bottom edge
+        r, g, b = img.getpixel((vw // 2, H - B - 1))[:3]
+        self._lower = {"key": key, "H": H, "B": B, "fill": f"#{r:02x}{g:02x}{b:02x}",
+                       "body": ImageTk.PhotoImage(img.crop((0, 0, vw, H - B))),
+                       "strip": ImageTk.PhotoImage(img.crop((0, H - B, vw, H))),
+                       "board_off": self.board_view.winfo_y() - top,
+                       "gap": top - (self.card.winfo_y() + self.card.winfo_height()) if card_on else None}
+        return self._lower
+
+    def prewarm(self):
+        """While nothing moves: take the picture now if it is out of date, so a paste
+        doesn't wait for it. Only with the card closed (the whole board in view)."""
+        if self.active or self.card.winfo_manager() or not self.view.winfo_ismapped():
+            return
+        key = self._key()
+        if (self._lower is None or self._lower["key"] != key) and key != self._failed:
+            if self._take(key, False) is None:
+                self._failed = key       # don't keep trying for the same board
+
+    def forget(self):
+        """What's under the card changed in a way the board can't tell (the save line)."""
+        self.stamp += 1
+
+    def follow(self, first=False, card_bottom=None):
+        if not self.active:
+            return
+        if card_bottom is not None:
+            top = card_bottom + (self.gap or 0)
+        elif first or self.gap is None or not self.card.winfo_manager():
+            top = self.top0
+        else:
+            top = self.card.winfo_y() + self.card.winfo_height() + self.gap
+        if self.gap is None and self.card.winfo_manager() and card_bottom is None:
+            # the card wasn't showing when the picture was taken: it opens above it now
+            self.gap = self.top0 - (self.card.winfo_y() + self.card.winfo_height())
+        y = top - self.cy0
+        strip_y = max(self.vh - self.B, top + self.board_off + self.hmin) - self.cy0
+        c = self.canvas
+        c.coords(self.i_body, 0, y)
+        c.coords(self.i_fill, 0, y + self.H - self.B, c.winfo_width() or 10000, self.vh * 2)
+        c.coords(self.i_strip, 0, strip_y)
+        if self.card.winfo_manager() and not self.morphing:
+            tk.Misc.lift(self.card)
+
+    # ------------------------------------------------------------------ the card, drawn
+    def morph_begin(self, card_y, card_h):
+        """Draw the card on the canvas from here on (in front of the real one, which can then
+        change layout once, out of sight). Returns False when there's no canvas to draw on."""
+        if not self.active:
+            return False
+        v, c = self.view, self.canvas
+        sc = _scale(v)
+        vw = v.winfo_width()
+        r = round(R_CARD * sc)
+        bw = max(1, round(sc))
+        fill, line, paper = _mode_pick(PASS), _mode_pick(LINE), _mode_pick(PAPER)
+        if card_y < self.cy0:          # the canvas has to reach up to the card's top
+            self.cy0 = card_y
+            c.place_configure(y=card_y, height=self.vh - card_y)
+        from PIL import ImageTk
+        corner = rounded_image(2 * r, 2 * r, r, fill, outline=line, width=bw, bg=paper)
+        quads = [corner.crop(b) for b in ((0, 0, r, r), (r, 0, 2 * r, r), (0, r, r, 2 * r), (r, r, 2 * r, 2 * r))]
+        self._corners = [ImageTk.PhotoImage(q) for q in quads]
+        self.card_items = {
+            "a": c.create_rectangle(0, 0, 0, 0, fill=fill, width=0),
+            "b": c.create_rectangle(0, 0, 0, 0, fill=fill, width=0),
+            "top": c.create_rectangle(0, 0, 0, 0, fill=line, width=0),
+            "bottom": c.create_rectangle(0, 0, 0, 0, fill=line, width=0),
+            "left": c.create_rectangle(0, 0, 0, 0, fill=line, width=0),
+            "right": c.create_rectangle(0, 0, 0, 0, fill=line, width=0),
+        }
+        for i, img in enumerate(self._corners):
+            self.card_items[f"c{i}"] = c.create_image(0, 0, image=img, anchor="nw")
+        self.card_geom = (card_y - self.cy0, vw, r, bw)
+        self.morphing = True
+        tk.Misc.lift(c)                # in front of the real card now
+        self.morph_draw(card_h)
+        return True
+
+    def morph_draw(self, card_h):
+        y0, vw, r, bw = self.card_geom
+        c, it = self.canvas, self.card_items
+        y1 = y0 + max(2 * r, card_h)
+        c.coords(it["a"], r, y0, vw - r, y1)
+        c.coords(it["b"], 0, y0 + r, vw, y1 - r)
+        c.coords(it["top"], r, y0, vw - r, y0 + bw)
+        c.coords(it["bottom"], r, y1 - bw, vw - r, y1)
+        c.coords(it["left"], 0, y0 + r, bw, y1 - r)
+        c.coords(it["right"], vw - bw, y0 + r, vw, y1 - r)
+        c.coords(it["c0"], 0, y0)
+        c.coords(it["c1"], vw - r, y0)
+        c.coords(it["c2"], 0, y1 - r)
+        c.coords(it["c3"], vw - r, y1 - r)
+        self.follow(card_bottom=self.cy0 + y1)
+
+    def release(self):
+        if self.canvas is not None and self.canvas.winfo_manager():
+            settle(self.view)            # the real widgets are laid out underneath
+            # Covered widgets can't paint: everything under the canvas repaints when it goes.
+            # The card first, alone (a few widgets, one frame), then the board, which shows the
+            # same as its picture: all at once, the card's words came in last, a frame or two
+            # after the rest (an empty card flashed at the end of the shrink).
+            if self.card.winfo_manager():
+                tk.Misc.lift(self.card)
+                settle(self.view)
+            self.canvas.place_forget()
+            settle(self.view)
+        if self.canvas is not None:
+            self.canvas.delete("all")
+        self.active = self.morphing = False
 
 
 # --------------------------------------------------------------------------- first run
@@ -1556,6 +1784,10 @@ class App(ctk.CTk):
         self._stub_closing = False
         self._blank_thumb = None
         self._stage_anim = None
+        self._morph_state = None      # (card y, card height, player rect, p) while it grows/shrinks
+        self._expanded_geom = None    # (card height, player rect, words, key) of the open player
+        self._collapsed_geom = None   # (card height, thumbnail rect, words, view width) when the player opened
+        self._layout_side = False     # the real card is in the player layout
         self._probe_settings = None
         self.update_card = None
 
@@ -1784,6 +2016,12 @@ class App(ctk.CTk):
                                       placeholder_text_color=STEEL,
                                       placeholder_text="Paste a video link, or several")
         self.url_entry.pack(side="left", fill="x", expand=True)
+        # × inside the field's right end: takes the link back out, as if it was never pasted
+        self.clear_btn = ctk.CTkButton(self.url_entry, text="", image=ctk_icon("close", 14, STEEL),
+                                       width=26, height=26, corner_radius=R_SMALL, border_width=0,
+                                       fg_color=FIELD, bg_color=FIELD, hover_color=FIELD_HOVER,
+                                       command=self._clear_link)
+        self._clear_shown = False
         text_button(row, "Paste", self._paste, self.f).pack(side="left", padx=(8, 0))
         # the field's edge glows in on focus; _poll keeps it in step with real focus
         self._link_fade = ColorFade(self, lambda c: self.url_entry.configure(border_color=c), ms=180)
@@ -1793,6 +2031,7 @@ class App(ctk.CTk):
         self.url_entry.bind("<Return>", lambda e: self._start_downloads())
         self.url_entry.bind("<<Paste>>", lambda e: self.after(60, self._auto_preview))
         self.url_entry.bind("<KeyRelease>", self._on_link_typed, add="+")
+        self.url_entry.bind("<Escape>", lambda e: (self._clear_link(), "break")[1] if self.url_entry.get() else None)
 
         fmt = p.segment("Format")
         self.format_btn = Toggle(fmt, FORMATS, self.f, command=self._on_format, width=88)
@@ -1816,7 +2055,10 @@ class App(ctk.CTk):
         ctk.AppearanceModeTracker.add(lambda m: self.stub_wrap.configure(bg=_mode_pick(PAPER)), self.stub_wrap)
         self.stub = ctk.CTkFrame(self.stub_wrap, fg_color=PASS, border_width=1, border_color=LINE,
                                  corner_radius=R_CARD)
-        self.stub.pack(fill="x", side="top")
+        # placed, not packed: while the card opens or closes the frame around it clips it, and the
+        # card itself keeps its size (squeezing it re-laid out all its contents every frame)
+        self.stub.place(x=0, y=0, relwidth=1)
+        self.stub.bind("<Configure>", lambda e: self._sync_wrap(), add=True)
         head = ctk.CTkFrame(self.stub, fg_color="transparent", corner_radius=0)
         head.pack(fill="x", padx=14, pady=14)
         head.grid_columnconfigure(1, weight=1)
@@ -1873,12 +2115,16 @@ class App(ctk.CTk):
                            on_retry=self._retry_download,
                            on_remove=lambda r: self.rows.pop(getattr(r.job, "id", ""), None))
         self.board.pack(in_=self.board_view, fill="both", expand=True)
+        self.curtain = _Curtain(v, save, self.stub_wrap, self.board_view, self.board)
 
-    def _pin_board(self, who, on):
-        """Hold the board's size while the named card animation ("stub" or "stage") runs."""
+    def _pin_board(self, who, on, reuse=False):
+        """Hold the board's size while the named card animation ("stub" or "stage") runs, with
+        the curtain (a still picture of everything under the card) in front of it."""
         (self._board_pins.add if on else self._board_pins.discard)(who)
         pinned = self.board.winfo_manager() == "place"
+        self.board.freeze(bool(self._board_pins))
         if self._board_pins and not pinned:
+            self.curtain.cover(reuse=reuse)
             h = max(1, self.board.winfo_height())
             self.board.pack_forget()
             self.board.configure(height=h / _scale(self))    # CTk takes sizes on the widget, in logical px
@@ -1886,6 +2132,22 @@ class App(ctk.CTk):
         elif not self._board_pins and pinned:
             self.board.place_forget()
             self.board.pack(in_=self.board_view, fill="both", expand=True)
+            self.curtain.release()
+
+    def _sync_wrap(self):
+        """Outside its own open/close animation the card's frame is exactly the card's height."""
+        if self._stub_anim is None and self.stub_wrap.winfo_manager():
+            h = self.stub.winfo_reqheight()
+            if h > 1 and abs(self.stub_wrap.winfo_reqheight() - h) > 0:
+                self.stub_wrap.configure(height=h)
+
+    def _card_moved(self):
+        """A card animation frame changed the layout: let the curtain follow the card's edge."""
+        if self.curtain.active:
+            self.update_idletasks()
+            self._sync_wrap()
+            self.update_idletasks()
+            self.curtain.follow()
 
     def _quality_items(self, video):
         """(menu label, value) pairs: this link's real qualities once checked, else generic caps."""
@@ -1945,8 +2207,38 @@ class App(ctk.CTk):
             self._auto_preview()
         self.url_entry.focus_set()
 
+    def _clear_link(self):
+        """Empty the link box and put everything back as if nothing had been pasted."""
+        if self._typing_after:
+            self.after_cancel(self._typing_after)
+            self._typing_after = None
+        self.url_entry.delete(0, "end")
+        self._hide_stub()           # stops the preview, resets qualities and the card
+        self._last_urls = []
+        self._sync_clear()
+        self.url_entry.focus_set()
+
+    def _sync_clear(self):
+        """Show the × only while the link box holds something."""
+        want = bool(self.url_entry.get())
+        if want == self._clear_shown:
+            return
+        self._clear_shown = want
+        sc = _scale(self)
+        inner = self.url_entry._entry
+        if want:
+            self.clear_btn.place(relx=1, rely=0.5, x=-round(6 * sc), anchor="e")
+            info = inner.grid_info()
+            left = info.get("padx", 0)
+            left = int(left[0] if isinstance(left, tuple) else str(left).split()[0])
+            inner.grid_configure(padx=(left, round(34 * sc)))
+        else:
+            self.clear_btn.place_forget()
+            self.url_entry._create_grid()      # CTk's own padding back
+
     # ------------------------------------------------------------------ preview
     def _on_link_typed(self, event=None):
+        self._sync_clear()
         if event is not None and event.keysym in ("Return", "Tab", "Shift_L", "Shift_R",
                                                   "Control_L", "Control_R", "Left", "Right"):
             return
@@ -1956,6 +2248,7 @@ class App(ctk.CTk):
 
     def _auto_preview(self):
         self._typing_after = None
+        self._sync_clear()
         urls = URL_RE.findall(self.url_entry.get())
         # preview the link that just arrived, not always the first one in the box
         fresh = [u for u in urls if u not in self._last_urls]
@@ -2061,6 +2354,11 @@ class App(ctk.CTk):
         self._on_format(self.format_btn.get(), save=False)
         self._show_stub(info["title"], "  ·  ".join(p for p in meta if p), img, error=False,
                         details="  ·  ".join(p for p in details if p))
+        if srcs:
+            # get the player ready once the words have faded in, so Watch preview starts at once
+            token = self._preview_token
+            self.after(420, lambda: token == self._preview_token and not self._expanded
+                       and self.player_panel and self.player_panel.prepare(self._play_srcs, self._poster))
 
     def _preview_failed(self):
         self._video_opts, self._audio_opts, self._play_srcs = [], [], []
@@ -2110,7 +2408,7 @@ class App(ctk.CTk):
         def done():
             self._thumb_anim = self._thumb_frame = None
             self.thumb.configure(image=final, fg_color="transparent")
-        self._thumb_anim = Animator(self, 240, step, ease=_ease_out, done=done)
+        self._thumb_anim = Animator(self, 240, step, ease=_ease_out, done=done, name="thumb-in")
 
     def _pulse(self):
         """Loading shimmer on the empty thumbnail."""
@@ -2203,11 +2501,11 @@ class App(ctk.CTk):
             if show:
                 self._badge_frame = None
                 self.thumb.configure(image=final)
-        self._badge_anim = Animator(self, ms, step, ease=_ease_out if show else _ease_in_out, done=done)
+        self._badge_anim = Animator(self, ms, step, ease=_ease_out if show else _ease_in_out, done=done, name="badge")
 
-    def _fade_words(self, show, ms, done=None, error=False):
+    def _fade_words(self, show, ms, done=None, error=False, parts="all"):
         """Fade the card's words and its Watch/Hide button in (show) or out, by mixing their
-        colours with the card's (Tk has no opacity)."""
+        colours with the card's (Tk has no opacity). parts="button": the button alone."""
         if self._reveal_anim:
             self._reveal_anim.cancel()
             self._reveal_anim = None
@@ -2221,9 +2519,10 @@ class App(ctk.CTk):
 
         def step(p):
             v = p if show else 1 - p
-            self.pv_title.configure(text_color=pair(INK, v))
-            self.pv_meta.configure(text_color=pair(meta_c, v))
-            self.pv_details.configure(text_color=pair(STEEL, v))
+            if parts == "all":
+                self.pv_title.configure(text_color=pair(INK, v))
+                self.pv_meta.configure(text_color=pair(meta_c, v))
+                self.pv_details.configure(text_color=pair(STEEL, v))
             if watch:
                 self.watch_btn.configure(fg_color=pair(FIELD, v), border_color=pair(FIELD, v),
                                          text_color=pair(INK, v))
@@ -2236,7 +2535,9 @@ class App(ctk.CTk):
             self._reveal_anim = None
             if done:
                 done()
-        self._reveal_anim = Animator(self, ms, step, ease=_ease_out if show else _ease_in_out, done=finish)
+        self._reveal_anim = Animator(self, ms, step, ease=_ease_out if show else _ease_in_out, done=finish,
+                                     name=("words-in" if show else "words-out") if parts == "all"
+                                     else ("button-in" if show else "button-out"))
 
     def _open_stub(self):
         """Slide the card open (its height grows from nothing) if it isn't showing yet; when it
@@ -2256,25 +2557,34 @@ class App(ctk.CTk):
             self._stub_anim = None
             start = max(1, wrap.winfo_height())
         self._stub_closing = False
-        wrap.pack_propagate(False)
+        gap = round(12 * _scale(self))
+        fresh = not wrap.winfo_manager()
+        if fresh:
+            self._pin_board("stub", True)      # picture the board before anything moves
         wrap.configure(height=start)
-        if not wrap.winfo_manager():
-            wrap.pack(fill="x", pady=(12, 0), before=self.save_anchor)
+        if fresh:
+            wrap.pack(fill="x", pady=(0, 0), before=self.save_anchor)
+        pad0 = wrap.pack_info().get("pady", 0)
+        pad0 = int(pad0[0] if isinstance(pad0, tuple) else str(pad0).split()[0])
         self.update_idletasks()
         if shown and abs(self.stub.winfo_reqheight() - start) <= 2:
-            wrap.pack_propagate(True)
+            self._sync_wrap()
             return
 
         def step(p):
             target = self.stub.winfo_reqheight()
             wrap.configure(height=max(1, round(start + (target - start) * p)))
+            if pad0 != gap:          # the gap above the card opens with it
+                wrap.pack_configure(pady=(round(_lerp(pad0, gap, p)), 0))
+            self._card_moved()
 
         def done():
             self._stub_anim = None
-            wrap.pack_propagate(True)
+            self._sync_wrap()
             self._pin_board("stub", False)
         self._pin_board("stub", True)
-        self._stub_anim = Animator(self, 300 if not shown else 220, step, ease=_ease_out, done=done)
+        self._stub_anim = Animator(self, 300 if not shown else 220, step, ease=_ease_out, done=done,
+                                   name="stub-open", flush=True)
 
     def _hide_stub(self):
         self._preview_token += 1
@@ -2288,18 +2598,24 @@ class App(ctk.CTk):
             return
         if self._stub_anim:
             self._stub_anim.cancel()
-        start = self.stub_wrap.winfo_height()
-        self.stub_wrap.pack_propagate(False)
+        self._pin_board("stub", True)
+        wrap = self.stub_wrap
+        start = wrap.winfo_height()
         self._stub_closing = True
+        pad0 = wrap.pack_info().get("pady", 0)
+        pad0 = int(pad0[0] if isinstance(pad0, tuple) else str(pad0).split()[0])
+
+        def step(p):
+            wrap.configure(height=max(1, round(start * (1 - p))))
+            wrap.pack_configure(pady=(round(pad0 * (1 - p)), 0))
+            self._card_moved()
 
         def done():
             self._stub_anim = None
             self._stub_closing = False
-            self.stub_wrap.pack_forget()
+            wrap.pack_forget()
             self._pin_board("stub", False)
-        self._pin_board("stub", True)
-        self._stub_anim = Animator(self, 200, lambda p: self.stub_wrap.configure(height=max(1, round(start * (1 - p)))),
-                                   ease=_ease_in_out, done=done)
+        self._stub_anim = Animator(self, 200, step, ease=_ease_in_out, done=done, name="stub-close", flush=True)
 
     # ------------------------------------------------------------------ in-window player
     def _toggle_preview(self):
@@ -2334,6 +2650,7 @@ class App(ctk.CTk):
         final size and only slide along (rewrapping them every frame is what's slow)."""
         head = self.stub_head
         head.pack_forget()
+        self._layout_side = side
         if side:
             self.thumb.grid_remove()
             self.stage.pack(side="left", anchor="n", padx=14, pady=14)
@@ -2380,11 +2697,7 @@ class App(ctk.CTk):
             self._stub_anim.cancel()
             self._stub_anim = None
             self._pin_board("stub", False)
-        self.stub_wrap.pack_propagate(True)
-        if self._stage_anim:
-            self._stage_anim.cancel()
-            self._stage_anim = None
-        side = bool(self.stage.winfo_manager())          # turning round mid-collapse
+        self._sync_wrap()
         w1, h1 = self._stage_size()
         panel = self.player_panel
         # the player waits at its final size, hidden underneath, and starts loading now; a light
@@ -2396,46 +2709,20 @@ class App(ctk.CTk):
             self._panel_url = self._probed_url
             panel.load(self._play_srcs, self._poster)
         self._hero_from = None
-        self._hero_key = None
-
-        def grow():
-            if token != self._stage_token:
-                return
-            w0, h0 = (self.stage.winfo_width(), self.stage.winfo_height()) if side else self._thumb_size()
-            p0 = self._hero_p if side else 0.0
-            self.watch_btn.configure(text="Hide preview")
-            self._size_stage(w0, h0)
-            self._layout_preview(side=True, stage_w=w1)
-            self._draw_hero(w0, h0, p0)
-
-            def step(p):
-                w, h = _lerp(w0, w1, p), _lerp(h0, h1, p)
-                self._size_stage(w, h)
-                self._draw_hero(w, h, _lerp(p0, 1.0, p))
-
-            def done():
-                self._stage_anim = None
-                self._size_stage(w1, h1)
-                panel.dock(self.stage)
-                self._hide_hero()
-                self._layout_preview(side=True)      # the words' column takes the room left
-                self._pin_board("stage", False)
-            self._pin_board("stage", True)
-            self._stage_anim = Animator(self, 420, step, ease=ease_out_expo, done=done)
-            # the words come back once the player has nearly settled
-            self.after(200, lambda: token == self._stage_token and self._fade_words(True, 240))
-
-        if side:
-            self.stub_head.pack_configure(fill="none", expand=False, anchor="n")
-        else:
-            self._fade_badge(False, 110)
-        self._fade_words(False, 110, done=grow)
+        if self._morph_state is not None:       # turning round mid-shrink: on from where it is
+            self._morph(True, token)
+            return
+        # the words stay: the morph carries them to their new place (fading them all out first
+        # left the card a big blank white panel while the player grew)
+        self._fade_badge(False, 110)
+        self._fade_words(False, 110, parts="button",
+                         done=lambda: token == self._stage_token and self._morph(True, token))
 
     def _collapse_preview(self, stop=False):
         """The words fade out, the player (from the frame it was showing) shrinks back into the
-        thumbnail, and the words fade in at their row again."""
+        thumbnail, and the words fade in at their row again. stop=True: at once, no animation
+        (a new link, or the card closing)."""
         panel = self.player_panel
-        frame = panel.capture_frame() if panel and not stop and self._expanded else None
         if stop and panel:
             panel.stop()
             self._panel_url = None
@@ -2445,73 +2732,267 @@ class App(ctk.CTk):
         self._stage_token += 1
         token = self._stage_token
         panel.pause()
-        if self._stage_anim:
-            self._stage_anim.cancel()
-            self._stage_anim = None
-        w0, h0 = self.stage.winfo_width(), self.stage.winfo_height()
-        w1, h1 = self._thumb_size()
-
-        def done():
-            self._stage_anim = None
+        if stop:
+            if self._stage_anim:
+                self._stage_anim.cancel()
+                self._stage_anim = None
+            if self._reveal_anim:
+                self._reveal_anim.cancel()
+                self._reveal_anim = None
+            self._morph_state = None
             self._hide_hero()
             panel.undock()
             self._layout_preview(side=False)
             self._pin_board("stage", False)
-            self.watch_btn.configure(text="Watch preview")
-        if stop:
-            if self._reveal_anim:
-                self._reveal_anim.cancel()
-                self._reveal_anim = None
-            done()
-            self.watch_btn.configure(image=ctk_icon("play", 14, INK), fg_color=FIELD, border_color=FIELD,
-                                     text_color=INK)
+            self.watch_btn.configure(text="Watch preview", image=ctk_icon("play", 14, INK), fg_color=FIELD,
+                                     border_color=FIELD, text_color=INK)
             self.pv_title.configure(text_color=INK)
+            self.pv_meta.configure(text_color=STEEL)
             self.pv_details.configure(text_color=STEEL)
             return
+        self._hero_from = None
+        if self._morph_state is not None:       # turning round mid-grow
+            self._morph(False, token)
+            return
+        if not self.stage.winfo_manager():
+            # still fading the words out to expand: the player never opened, fade them back
+            panel.undock()
+            self._fade_words(True, 200, parts="button")
+            self._fade_badge(True, 200)
+            return
+        # the shrink starts from the frame the player shows: fetched off the window's thread
+        # while the button fades, and the shrink starts once both are done
+        ready = {"frame": False, "faded": False, "go": False}
+
+        def go(key):
+            ready[key] = True
+            if ready["frame"] and ready["faded"] and not ready["go"] and token == self._stage_token:
+                ready["go"] = True
+                self._morph(False, token)
+
+        def got(img):
+            if not ready["frame"] and token == self._stage_token:
+                self._hero_from = img
+            go("frame")
+        panel.capture_frame_async(got)
+        self.after(350, lambda: go("frame"))      # mpv busy: shrink from the poster instead
+        self._fade_words(False, 110, parts="button", done=lambda: go("faded"))
+
+    def _rect_in_card(self, w):
+        """Where widget w sits inside the card, in pixels: (x, y, width, height)."""
+        return (w.winfo_rootx() - self.stub.winfo_rootx(), w.winfo_rooty() - self.stub.winfo_rooty(),
+                w.winfo_width(), w.winfo_height())
+
+    def _morph(self, expand, token):
+        """Grow the thumbnail into the player (expand) or shrink it back, on the curtain.
+
+        The real card changes to its new layout once, at the start, hidden behind the curtain
+        (that costs a few ms now the player isn't inside it), so where everything lands is
+        measured, not guessed. The curtain draws the card, the player's stand-in and the words:
+        they fade out where they were and in where they'll be, so the card is never an empty
+        white panel while it moves."""
+        if token != self._stage_token:
+            return
+        panel = self.player_panel
+        stub = self.stub
+        if self._stage_anim:
+            self._stage_anim.cancel()
+            self._stage_anim = None
+        state = self._morph_state
+        self._clear_word_items()
+        if state is None:
+            settle(self)
+            card_y, h0 = self.stub_wrap.winfo_y(), stub.winfo_height()
+            r0 = self._rect_in_card(self.thumb if expand else self.stage)
+            p0 = 0.0 if expand else 1.0
+            words0 = self._word_marks()
+            self._pin_board("stage", True, reuse=not expand)
+            drawn = self.curtain.morph_begin(card_y, h0)
+        else:
+            card_y, h0, r0, p0 = state
+            words0 = []
+            drawn = self.curtain.morphing
+        old_items = []
+        if drawn:
+            self._place_hero(card_y, r0, p0)
+            old_items = self._draw_words(card_y, words0, shown=True)    # before anything paints
+            if not expand:
+                settle(self)             # the stand-in is on screen before the video window goes
+        if not expand:
+            panel.undock()
+            # paint the stand-in now: until Tk does, Windows shows what was last drawn under
+            # the video window (the loading picture, from before the video started)
+            settle(self)
+
+        def relayout():
+            """The real card, straight to its new layout (out of sight behind the curtain)."""
+            if expand:
+                self.watch_btn.configure(text="Hide preview")
+                self._size_stage(*self._stage_size())
+                self._layout_preview(side=True)
+            else:
+                self._layout_preview(side=False)
+                self.watch_btn.configure(text="Watch preview")
+            self._word_colours()
+            self._sync_wrap()
+            settle(self)
+
+        vw = self.views["Download"].winfo_width()
+        geom = self._collapsed_geom
+        if expand and state is None:
+            self._collapsed_geom = (h0, r0, words0, vw)     # where the shrink will land later
+        big_key = (vw, self._stage_size(), self._probed_url)
+        big = self._expanded_geom
+        if not expand and geom is not None and geom[3] == vw:
+            # the small card as measured when the player opened: laying it out again costs
+            # ~70 ms (the thumbnail, the button, the words rewrapping), done at the end instead
+            hc1, r1, words1, _ = geom
+            late = True
+        elif expand and big is not None and big[3] == big_key:
+            hc1, r1, words1, _ = big     # this video was open at this size before: same layout
+            late = True
+        else:
+            relayout()
+            hc1 = stub.winfo_height()
+            r1 = self._rect_in_card(self.stage if expand else self.thumb)
+            words1 = self._word_marks()
+            late = False
+            if expand:
+                self._expanded_geom = (hc1, r1, words1, big_key)
+        p1 = 1.0 if expand else 0.0
+        if drawn:
+            self._word_items = ([(it, c, 0) for it, c in old_items]
+                                + [(it, c, 1) for it, c in self._draw_words(card_y, words1)])
+            if expand and not late:
+                # the video window waits, hidden, exactly where it will show: at the end it only
+                # comes to the front (moving it then flashed old pixels for a frame)
+                panel.dock(self.stage, hidden=True)
 
         def step(p):
-            w, h = _lerp(w0, w1, p), _lerp(h0, h1, p)
-            self._size_stage(w, h)
-            self._draw_hero(w, h, 1 - p)
+            h = _lerp(h0, hc1, p)
+            rect = tuple(_lerp(a, b, p) for a, b in zip(r0, r1))
+            hp = _lerp(p0, p1, p)
+            self._morph_state = (card_y, h, rect, hp)
+            if drawn:
+                self.curtain.morph_draw(h)
+                self._place_hero(card_y, rect, hp)
+                # the old words go quickly (the player grows over them); the new ones come in
+                # over the second half, so they're fully there when the curtain lifts
+                out_v, in_v = 1 - _span(p, 0.0, 0.3), _span(p, 0.4, 1.0)
+                for item, color, phase in self._word_items:
+                    v = in_v if phase else out_v
+                    self.curtain.canvas.itemconfigure(item, fill=_mix(_mode_pick(PASS), color, v))
 
-        def settled():
-            done()
-            if token == self._stage_token:
-                self._fade_words(True, 240)
+        def done():
+            self._stage_anim = None
+            self._morph_state = None
+            if late:
+                relayout()
+                if expand:
+                    panel.dock(self.stage, hidden=True)
+                    settle(self)
+            if expand:
+                panel.dock(self.stage)
+            settle(self)
+            # a beat for the video window to paint at its place before the curtain lifts
+            self.after(40 if drawn else 0, finish)
+
+        def finish():
+            if token != self._stage_token:
+                return                   # turned round meanwhile: the new morph owns the curtain
+            # the curtain goes first, drawn words and all: clearing them before it went showed
+            # the card without its words for a frame or two
+            self._pin_board("stage", False)          # the real card and board come back
+            self._clear_word_items()
+            self._hide_hero()
+            self._fade_words(True, 200, parts="button")
+            if not expand:
                 self._fade_badge(True, 240)
-        if not self.stage.winfo_manager():       # still fading the words out to expand
-            settled()
+        if not drawn:
+            step(1.0)
+            done()
             return
-        self._hero_from = frame
-        self._hero_key = None
-        self._draw_hero(w0, h0, 1.0)             # the stand-in replaces the player, then shrinks
-        panel.undock()
-        self.stub_head.pack_configure(fill="none", expand=False, anchor="n")
-        self._fade_words(False, 110)
-        self._pin_board("stage", True)
-        self._stage_anim = Animator(self, 320, step, ease=_ease_in_out, done=settled)
+        self._stage_anim = Animator(self, 420 if expand else 320, step,
+                                    ease=ease_out_expo if expand else _ease_in_out, done=done,
+                                    name="stage-grow" if expand else "stage-shrink", flush=True)
 
-    def _draw_hero(self, w, h, p):
-        """The player's stand-in while the stage grows or shrinks: the poster above a control
-        bar that slides in with p. Scaling the poster is the costly part, so it's drawn 2% large
-        and kept, centred and cropped, until the stage outgrows it or shrinks well inside it."""
-        from PIL import ImageTk
+    def _word_colours(self):
+        """The card's words at full colour (they may have been faded by an earlier step)."""
+        meta = ERROR_TEXT if self.pv_meta.cget("text_color") == ERROR_TEXT else STEEL
+        self.pv_title.configure(text_color=INK)
+        self.pv_meta.configure(text_color=meta)
+        self.pv_details.configure(text_color=STEEL)
+
+    def _word_marks(self):
+        """The card's visible words as the curtain should draw them: text, font, colour, and
+        where (inside the card), with the same wrap width so lines break the same way."""
+        marks = []
+        sx, sy = self.stub.winfo_rootx(), self.stub.winfo_rooty()
+        meta = self.pv_meta.cget("text_color")
+        meta = ERROR_TEXT if meta == ERROR_TEXT else STEEL
+        for lbl, color in ((self.pv_title, INK), (self.pv_meta, meta), (self.pv_details, STEEL)):
+            inner = lbl._label
+            text = inner.cget("text")
+            if not text or not inner.winfo_ismapped():
+                continue
+            try:
+                inset = int(inner.cget("borderwidth")) + int(inner.cget("highlightthickness")) + int(inner.cget("padx"))
+                wrap = int(float(str(inner.cget("wraplength")) or 0))
+            except (ValueError, tk.TclError):
+                inset, wrap = 0, 0
+            color = color if isinstance(color, str) else _mode_pick(color)
+            marks.append((text, inner.cget("font"), color, inner.winfo_rootx() - sx + inset,
+                          inner.winfo_rooty() - sy + inner.winfo_height() / 2, wrap))
+        return marks
+
+    def _draw_words(self, card_y, marks, shown=False):
+        c = self.curtain.canvas
+        out = []
+        for text, font, color, x, y, wrap in marks:
+            item = c.create_text(round(x), round(card_y - self.curtain.cy0 + y), text=text, font=font,
+                                 anchor="w", justify="left", width=wrap or 0,
+                                 fill=color if shown else _mode_pick(PASS))
+            out.append((item, color))
+        return out
+
+    def _clear_word_items(self):
+        items = getattr(self, "_word_items", None) or []
+        c = self.curtain.canvas
+        if c is not None:
+            for item, _c, _p in items:
+                try:
+                    c.delete(item)
+                except tk.TclError:
+                    pass
+        self._word_items = []
+
+    def _place_hero(self, card_y, rect, p):
+        """Put the player's stand-in at rect (inside the card) on the curtain and draw it."""
+        x, y, w, h = rect
+        w, h = max(1, round(w)), max(1, round(h))
         hero = self._hero
-        if hero is None:
-            hero = self._hero = tk.Canvas(self.stage, bg=STAGE, highlightthickness=0, bd=0)
+        if hero is None or hero.master is not self.curtain.canvas:
+            hero = self._hero = tk.Canvas(self.curtain.canvas, bg=STAGE, highlightthickness=0, bd=0)
             self._hero_img = hero.create_image(0, 0, anchor="center")
             self._hero_bar = hero.create_rectangle(0, 0, 0, 0, fill=CHROME, width=0)
             self._hero_key = None
-        if not hero.winfo_manager():
-            hero.place(x=0, y=0, relwidth=1, relheight=1)
-            self._hero_key = None
+        hero.place(x=round(x), y=round(card_y - self.curtain.cy0 + y), width=w, height=h)
+        tk.Misc.lift(hero)
+        self._draw_hero(w, h, p)
+
+    def _draw_hero(self, w, h, p):
+        """The player's stand-in while it grows or shrinks: the poster above a control bar
+        that slides in with p. Scaling the poster is the costly part, so it's drawn a little
+        large and kept, centred and cropped, until the stand-in outgrows it or shrinks well
+        inside it: at most every third frame pays for a new picture."""
+        from PIL import ImageTk
+        hero = self._hero
         panel = self.player_panel
-        w, h = max(1, round(w)), max(1, round(h))
         bar = panel.bar_height(p)
         vh = max(1, h - bar)
         key = self._hero_key
-        if key is None or not (w <= key[0] <= w * 1.04 and vh <= key[1] <= vh * 1.04) or abs(key[2] - p) > 0.1:
-            img = panel.poster_still(round(w * 1.02), round(vh * 1.02), p, top=self._hero_from)
+        if key is None or not (w <= key[0] <= w * 1.14 and vh <= key[1] <= vh * 1.14) or abs(key[2] - p) > 0.25:
+            img = panel.poster_still(round(w * 1.08), round(vh * 1.08), p, top=self._hero_from)
             self._hero_tk = ImageTk.PhotoImage(img) if img is not None else None
             hero.itemconfigure(self._hero_img, image=self._hero_tk or "")
             key = self._hero_key = (img.width, img.height, p) if img is not None else (w * 2, vh * 2, p)
@@ -2523,6 +3004,7 @@ class App(ctk.CTk):
         if self._hero is not None:
             self._hero.place_forget()
         self._hero_tk = None
+        self._hero_key = None
 
     def _player_keys(self, event):
         if not self._expanded or self._current != "Download" or self.intro:
@@ -2559,6 +3041,7 @@ class App(ctk.CTk):
                                      playlist=self.playlist_var.get(), out_dir=self.settings["download_dir"]))
         self.url_entry.delete(0, "end")
         self._hide_stub()
+        self._sync_clear()
 
     def _add_job(self, job):
         badge = ("MP4" if job.mode == "video" else "MP3")
@@ -2582,6 +3065,7 @@ class App(ctk.CTk):
     def _apply_download_dir(self, d):
         self._set("download_dir", os.path.normpath(d))
         self.dir_lbl.configure(text=_short_path(self.settings["download_dir"]))
+        self.curtain.forget()
         self.set_dir_lbl.configure(text=_short_path(self.settings["download_dir"], 48))
 
     def _open_download_dir(self):
@@ -2761,6 +3245,7 @@ class App(ctk.CTk):
     def _warm_up(self):
         """Background: load the download engine, then fill in the Settings status line."""
         engine.warm_up()
+        player.load()                 # the preview player's DLL, off the window's thread
         engine.clean_work_dir(self.settings["download_dir"])
         js = next((n for n in ("deno", "node", "bun") if shutil.which(n)), None)
         ff = engine.find_ffmpeg()
@@ -2881,28 +3366,61 @@ class App(ctk.CTk):
         self._events.put(("call", fn))
 
     def _poll(self):
-        seen = set()
+        """Apply what the download threads reported. Never lets one failing update stop the
+        loop: if it did, every row would freeze where it was (a finished file still 'downloading')."""
         try:
-            for _ in range(300):
-                kind, payload = self._events.get_nowait()
+            seen = {}
+            deadline = time.perf_counter() + 0.025
+            while time.perf_counter() < deadline:
+                try:
+                    kind, payload = self._events.get_nowait()
+                except queue.Empty:
+                    break
                 if kind == "job":
-                    if payload.id not in seen and payload.id in self.rows:
-                        seen.add(payload.id)
-                        self.rows[payload.id].refresh()
+                    seen[payload.id] = payload        # only the latest state of each job matters
                 else:
-                    payload()
-        except queue.Empty:
-            pass
-        if seen:
-            self.board.resort()
-        try:
-            focused = self.focus_get() is self.url_entry._entry
-        except Exception:     # focus_get raises while a dropdown menu is open
-            focused = False
-        if focused != self._link_focused and not self._link_flash:
-            self._link_focused = focused
-            self._draw_link_line(focused)
-        self.after(100, self._poll)
+                    try:
+                        payload()
+                    except Exception:
+                        log.exception("UI callback failed")
+            for jid in seen:
+                row = self.rows.get(jid)
+                if row is None:
+                    continue
+                try:
+                    row.refresh()
+                except Exception:
+                    log.exception("refreshing row %s failed", jid)
+            if seen:
+                try:
+                    self.board.resort()
+                except Exception:
+                    log.exception("board resort failed")
+            try:
+                focused = self.focus_get() is self.url_entry._entry
+            except Exception:     # focus_get raises while a dropdown menu is open
+                focused = False
+            if focused != self._link_focused and not self._link_flash:
+                self._link_focused = focused
+                self._draw_link_line(focused)
+            self._sync_clear()
+            self._maybe_prewarm()
+        except Exception:
+            log.exception("poll tick failed")
+        finally:
+            # come back sooner while events are still waiting
+            self.after(16 if not self._events.empty() else 100, self._poll)
+
+    def _maybe_prewarm(self):
+        """Once the board has been still for a moment, picture it for the next card animation."""
+        v = getattr(self.board, "version", None)
+        now = time.monotonic()
+        if v != getattr(self, "_seen_version", None):
+            self._seen_version, self._seen_at = v, now
+            return
+        if (now - self._seen_at > 0.8 and self._current == "Download" and not self._board_pins
+                and not self._stub_anim and not self.intro and self.focus_displayof() is not None):
+            self.curtain.prewarm()
 
     def _draw_link_line(self, focused):
         """The link field's edge: ink (yellow in dark mode) while it has focus."""

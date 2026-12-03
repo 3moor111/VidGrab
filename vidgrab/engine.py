@@ -306,7 +306,18 @@ class DownloadManager:
             try:
                 if not job.cancel_event.is_set():
                     self._run(job)
+            except BaseException as e:      # never leave a row "downloading" forever
+                job.status = "cancelled" if job.cancel_event.is_set() else "error"
+                job.detail = "Cancelled" if job.status == "cancelled" else clean_error(str(e))
+                self._emit(job)
             finally:
+                if job.status in ("running", "processing"):
+                    # _run ended without a verdict: the file is there or it isn't
+                    ok = bool(job.filepath) and os.path.isfile(job.filepath)
+                    job.status = "done" if ok else "error"
+                    job.percent = 100.0 if ok else job.percent
+                    job.detail = os.path.basename(job.filepath) if ok else "The download stopped unexpectedly"
+                    self._emit(job)
                 with self._cond:
                     self._active -= 1
                     self._cond.notify_all()
@@ -386,7 +397,7 @@ class DownloadManager:
             if d["status"] == "started" and pp in _PP_LABELS:
                 job.status, job.detail = "processing", _PP_LABELS[pp]
                 self._emit(job)
-            elif d["status"] == "finished" and pp == "MoveFiles":
+            elif d["status"] == "finished" and pp.startswith("MoveFiles"):
                 path = (d.get("info_dict") or {}).get("filepath")
                 if path:
                     job.filepath = path
@@ -519,6 +530,11 @@ class DownloadManager:
                 downloads = info.get("requested_downloads") or []
                 if downloads:
                     job.filepath = downloads[-1].get("filepath", "")
+            if job.filepath and not os.path.isfile(job.filepath):
+                # yt-dlp may still name the file in the work folder it has since moved it out of
+                moved = os.path.join(job.out_dir, os.path.basename(job.filepath))
+                if os.path.isfile(moved):
+                    job.filepath = moved
             if info.get("_type") == "playlist":
                 n = len([e for e in info.get("entries") or [] if e])
                 job.detail = f"{n} item{'s' if n != 1 else ''} saved to {job.out_dir}"

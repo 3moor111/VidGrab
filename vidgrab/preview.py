@@ -169,6 +169,8 @@ class PlayerPanel(tk.Frame):
         self._poster_dim = self._poster_small = self._poster_bright = None
         self.poster.bind("<Configure>", lambda e: self._poster_resized())
         self._poster_items = {}
+        self._prepared = None
+        self._message = None
 
         # seek bar across the top of the controls, buttons in a row beneath it
         self.seek = SeekBar(self.bar, self._seek_to, self._scrub_to)
@@ -217,7 +219,7 @@ class PlayerPanel(tk.Frame):
                 self.vol.pack(side="left", padx=(2, 0), after=self.vol_btn)
 
     # ------------------------------------------------------------------ placement
-    def dock(self, slot, size=None):
+    def dock(self, slot, size=None, hidden=False):
         """Sit exactly over slot (a frame in the preview card) and follow it. With size=(w, h):
         wait at that fixed size underneath everything, out of sight, while the slot animates
         to it (resizing the video window every frame is what made that animation stutter)."""
@@ -228,8 +230,16 @@ class PlayerPanel(tk.Frame):
             self.place(in_=self.app, x=0, y=0, width=size[0], height=size[1], relwidth=0, relheight=0)
             self.lower()
         else:
+            if self.winfo_manager() and self.place_info().get("in") != str(slot):
+                # off and on again, not moved: Windows moves a window by copying its pixels along,
+                # and parked at the corner those were the window's own top left (a ghost copy of
+                # the app flashed in the player's place for a frame)
+                self.place_forget()
             self.place(in_=slot, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
-            self.lift()
+            if hidden:          # in place, behind everything, until dock(slot) brings it up
+                self.lower()
+            else:
+                self.lift()
 
     def poster_still(self, w, h, p, top=None):
         """A still of the player for the grow/shrink animation, w×h: the thumbnail as it is at
@@ -262,6 +272,24 @@ class PlayerPanel(tk.Frame):
         except Exception:
             return None
 
+    def capture_frame_async(self, done):
+        """capture_frame on the player's worker thread (it waits for mpv's core, ~80 ms that
+        froze the window when Hide was pressed); done(image or None) runs on the UI thread."""
+        if self.player is None or self.state != "playing" or self.fullscreen:
+            done(None)
+            return
+        small = self._poster_small
+
+        def work():
+            try:
+                from PIL import ImageOps
+                img = self.player.m.screenshot_raw("window").convert(small.mode if small is not None else "RGB")
+                img = ImageOps.fit(img, small.size if small is not None else (480, 270))
+            except Exception:
+                img = None
+            self.app._call(lambda: done(img))
+        self.player._later(work)
+
     def bar_height(self, p=1.0):
         return round(BAR_H * self.sc * p)
 
@@ -269,19 +297,29 @@ class PlayerPanel(tk.Frame):
         self.place_forget()
 
     # ------------------------------------------------------------------ loading
+    def prepare(self, srcs, poster=None):
+        """Get ready for these sources while nothing is animating: rebuilding the quality menu
+        and starting mpv take ~80 ms, which made the player's first grow stutter."""
+        if not player.available():
+            return
+        if self.player is None:
+            self.player = player.Player(self.video.winfo_id(), self._event)
+        if srcs is not self._prepared:
+            self._prepared = srcs
+            self.quality.set_values([s["label"] for s in srcs])
+        idx = player.default_source(srcs)
+        self.quality.show(srcs[idx]["label"] if srcs else "—")
+        self.speed.show("Normal")
+        if poster is not None and poster is not self._poster_src:
+            self._set_poster_src(poster)
+
     def load(self, srcs, poster=None):
         if not player.available():
             return False
-        if self.player is None:
-            self.update_idletasks()
-            self.player = player.Player(self.video.winfo_id(), self._event)
+        self.prepare(srcs, poster)
         self.srcs = srcs
         self.idx = player.default_source(srcs)
-        self.quality.set_values([s["label"] for s in srcs])
-        self.quality.show(srcs[self.idx]["label"] if srcs else "—")
-        self.speed.show("Normal")
         self.player.set("speed", 1.0)
-        self._set_poster_src(poster)
         self._open(self.srcs[self.idx], 0.0)
         return True
 
@@ -334,7 +372,11 @@ class PlayerPanel(tk.Frame):
         self._message = message
         self.poster.place(in_=self.video, x=0, y=0, relwidth=1, relheight=1)
         tk.Misc.lift(self.poster)
-        self._draw_poster()
+        # quick draw now (this runs as the player starts to grow), the sharp one a bit later
+        self._draw_poster(fast=True)
+        if self._poster_hq_job:
+            self.after_cancel(self._poster_hq_job)
+        self._poster_hq_job = self.after(600, self._draw_poster)
         if message is None and not self._spin_job:
             self._spin()
 
