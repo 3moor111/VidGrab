@@ -7,6 +7,7 @@ being rebuilt (mpv keeps drawing into the same window handle).
 from __future__ import annotations
 
 import math
+import sys
 import time
 import tkinter as tk
 
@@ -20,6 +21,64 @@ from .theme import (BOARD_MUTED, BOARD_TEXT, CHROME, CHROME_HOVER, CHROME_TRACK,
 SPEEDS = [("0.25×", 0.25), ("0.5×", 0.5), ("0.75×", 0.75), ("Normal", 1.0), ("1.25×", 1.25),
           ("1.5×", 1.5), ("1.75×", 1.75), ("2×", 2.0)]
 BAR_H = 84
+
+
+class _WinFullscreen:
+    """Fullscreen done with Windows itself. Tk's own -fullscreen sizes the window from its
+    DPI-scaled idea of the screen (1536×864 on a 1920×1080 screen at 125%), so the player
+    covered only the top-left 80% with the desktop showing round it. Here the frame comes
+    off and the window takes the monitor's real pixel bounds; leaving puts both back."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        class WINDOWPLACEMENT(ctypes.Structure):
+            _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                        ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                        ("rcNormalPosition", wintypes.RECT)]
+        u = ctypes.windll.user32
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        u.MonitorFromWindow.restype = wintypes.HMONITOR
+        u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self.ctypes, self.u = ctypes, u
+        self.MI, self.WP = MONITORINFO, WINDOWPLACEMENT
+        self.saved = None
+
+    def enter(self, app):
+        c, u = self.ctypes, self.u
+        hwnd = u.GetParent(app.winfo_id())
+        mi = self.MI()
+        mi.cbSize = c.sizeof(mi)
+        if not u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), c.byref(mi)):   # MONITOR_DEFAULTTONEAREST
+            raise OSError("GetMonitorInfo failed")
+        wp = self.WP()
+        wp.length = c.sizeof(wp)
+        u.GetWindowPlacement(hwnd, c.byref(wp))
+        style = u.GetWindowLongPtrW(hwnd, -16)                                 # GWL_STYLE
+        self.saved = (hwnd, style, wp)
+        u.SetWindowLongPtrW(hwnd, -16, style & ~(0x00C00000 | 0x00040000))      # no caption, no sizing frame
+        m = mi.rcMonitor
+        # SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW
+        u.SetWindowPos(hwnd, 0, m.left, m.top, m.right - m.left, m.bottom - m.top, 0x0020 | 0x0200 | 0x0040)
+
+    def leave(self, app):
+        if self.saved is None:
+            return
+        c, u = self.ctypes, self.u
+        hwnd, style, wp = self.saved
+        self.saved = None
+        u.SetWindowLongPtrW(hwnd, -16, style)
+        u.SetWindowPlacement(hwnd, c.byref(wp))      # back where it was (maximised included)
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOOWNERZORDER
+        u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0200)
 
 
 def _fmt(t):
@@ -150,6 +209,7 @@ class PlayerPanel(tk.Frame):
         self.state = "idle"          # idle, loading, playing, error
         self.docked_in = None
         self.fullscreen = False
+        self._winfs = None
         self._tick_job = None
         self._spin_job = None
         self._poster_src = None
@@ -491,12 +551,25 @@ class PlayerPanel(tk.Frame):
         self.player.set("mute", muted)
         self.vol_btn.configure(image=ctk_icon("mute" if muted else "volume", 20, BOARD_TEXT))
 
+    def _set_window_fullscreen(self, on):
+        app = self.app
+        if sys.platform == "win32":
+            try:
+                if self._winfs is None:
+                    self._winfs = _WinFullscreen()
+                (self._winfs.enter if on else self._winfs.leave)(app)
+                return
+            except Exception:
+                pass
+        app.attributes("-fullscreen", on)
+
     def toggle_fullscreen(self):
         app = self.app
         self.fullscreen = not self.fullscreen
-        app.attributes("-fullscreen", self.fullscreen)
+        self._set_window_fullscreen(self.fullscreen)
         if self.fullscreen:
-            self.place(in_=app, x=0, y=0, relwidth=1, relheight=1)
+            # width/height 0: dock() may have left a fixed size that would add to the window's
+            self.place(in_=app, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
             self.lift()
             self._motion()
         else:
@@ -505,7 +578,8 @@ class PlayerPanel(tk.Frame):
                 self._hide_job = None
             self._show_bar()
             if self.docked_in is not None:
-                self.place(in_=self.docked_in, x=0, y=0, relwidth=1, relheight=1)
+                self.place(in_=self.docked_in, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
+                self.lift()
         self.fs_btn.configure(image=ctk_icon("shrink" if self.fullscreen else "expand", 20, BOARD_TEXT))
 
     def _motion(self, _=None):
