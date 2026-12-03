@@ -10,7 +10,7 @@ import string
 import time
 
 from yt_dlp.extractor.common import InfoExtractor
-from yt_dlp.utils import ExtractorError, decode_packed_codes, urljoin
+from yt_dlp.utils import ExtractorError, decode_packed_codes, int_or_none, urljoin
 
 _UA_PAGE_HEADERS = {"Accept-Language": "en-US,en;q=0.9"}
 
@@ -198,8 +198,21 @@ class VidaraIE(InfoExtractor):
             raise ExtractorError(
                 (data or {}).get("message") or "Video not found or removed", expected=True)
         play_headers = {"Referer": f"https://{host}/", "Origin": f"https://{host}"}
-        formats = self._extract_m3u8_formats(stream, video_id, "mp4", m3u8_id="hls",
-                                             headers=play_headers, fatal=False)
+        try:
+            formats = self._extract_m3u8_formats(stream, video_id, "mp4", m3u8_id="hls",
+                                                 headers=play_headers)
+        except ExtractorError as e:
+            # Each file sits on one video server. When that server can't be reached at all
+            # (some networks block it), streaming and downloading both fail: say so now instead
+            # of letting the preview spin and the download time out with a vaguer error.
+            from yt_dlp.networking.exceptions import TransportError   # HTTP errors are not
+            if isinstance(e.cause, TransportError):
+                server = re.match(r"https?://([^/]+)", stream).group(1)
+                raise ExtractorError(
+                    f"Vidara's video server ({server}) isn't reachable from your connection. "
+                    "It may be down, or blocked on your network (a VPN usually gets around that).",
+                    expected=True)
+            formats = []
         if not formats:
             formats = [{"url": stream, "ext": "mp4", "protocol": "m3u8_native", "format_id": "hls"}]
         return {
@@ -209,6 +222,149 @@ class VidaraIE(InfoExtractor):
             "formats": formats,
             "http_headers": play_headers,
         }
+
+
+class AbyssIE(InfoExtractor):
+    """abyss.to (Hydrax) players. The video list and each file's start are encrypted:
+    vidgrab.abyss reads, downloads and decrypts them."""
+    IE_NAME = "Abyss"
+    _VALID_URL = (
+        r"https?://(?:www\.)?(?:"
+        r"(?P<host>abysscdn\.com|playhydrax\.com|hydrax\.net|abyss\.to)/?\?(?:.*&)?v=(?P<id>[\w-]{5,})"
+        r"|(?P<host2>(?:player\.)?abyssplayer\.com|short\.(?:icu|ink))/(?:e/)?(?P<id2>[\w-]{5,}))"
+    )
+
+    def _real_extract(self, url):
+        m = self._match_valid_url(url)
+        video_id = m.group("id") or m.group("id2")
+        # abysscdn.com serves the player for every slug, whichever address the link used
+        candidates = [f"https://abysscdn.com/?v={video_id}", f"https://player.abyssplayer.com/{video_id}"]
+        if m.group("host") in ("abysscdn.com", "playhydrax.com") or m.group("host2"):
+            candidates.insert(0, url)
+        webpage = page_url = None
+        for cand in dict.fromkeys(candidates):
+            webpage, urlh = self._download_webpage_handle(
+                cand, video_id, "Opening player", fatal=False,
+                headers={**_UA_PAGE_HEADERS, "Referer": "https://abyss.to/"}) or (None, None)
+            if webpage and "datas" in webpage:
+                page_url = urlh.url
+                break
+        if not page_url:
+            raise ExtractorError("Video not found or removed", expected=True)
+        return self._info_from_player(self, webpage, page_url, video_id, url)
+
+    @staticmethod
+    def is_player(webpage: str) -> bool:
+        """An Abyss player page, on any domain (uploaders can serve it from their own)."""
+        return bool(webpage) and "SoTrym" in webpage and re.search(r"datas\s*=", webpage) is not None
+
+    @classmethod
+    def _info_from_player(cls, ie, webpage, page_url, video_id, url):
+        from . import abyss
+        abyss.register_downloader()
+        try:
+            data = abyss.page_data(webpage)
+        except abyss.AbyssError as e:
+            raise ExtractorError(str(e), expected=True)
+        mp4 = (data.get("media") or {}).get("mp4") or {}
+        domains = mp4.get("domains") or []
+        origin = re.match(r"https?://[^/]+", page_url).group(0)
+        formats = []
+        for s in mp4.get("sources") or []:
+            if not (s.get("url") and s.get("path") and s.get("size")) or s.get("status") is False:
+                continue
+            height = int_or_none(re.sub(r"\D", "", s.get("label") or ""))
+            codec = (s.get("codec") or "").lower()
+            formats.append({
+                "format_id": f"{s.get('label') or s.get('res_id')}-{codec or 'mp4'}",
+                "url": f"{s['url'].rstrip('/')}/{s['path']}",
+                "protocol": "abyss", "ext": "mp4",
+                "height": height,
+                "vcodec": "av01" if codec == "av1" else "avc1" if codec in ("h264", "") else codec,
+                "acodec": "mp4a",
+                "filesize": int(s["size"]),
+                # AV1 decodes slowly without hardware support: rank it below H.264 at the same height
+                "quality": -1 if codec == "av1" else 0,
+                "http_headers": {"Referer": origin + "/"},
+                "abyss_base": f"{s['url'].rstrip('/')}/{s['path']}",
+                "abyss_part": int(s.get("partSize") or 0),
+                "abyss_referer": origin + "/",
+            })
+        if not formats:
+            raise ExtractorError(
+                "No playable file for this video yet (it may still be processing on Abyss)" if domains or
+                mp4 else "Video not found or removed", expected=True)
+        title = (ie._html_extract_title(webpage, default=None) or video_id).strip()
+        title = re.sub(r"\.(?:mp4|mkv|mov|avi|webm|m4v)$", "", title, flags=re.I) or video_id
+        thumbs = []
+        if (data.get("config") or {}).get("poster"):
+            thumbs.append({"url": f"https://img.freeimagecdn.net/image/{data.get('slug') or video_id}.jpg",
+                           "http_headers": {"Referer": origin + "/"}})
+        return {
+            "id": video_id,
+            "title": title,
+            "thumbnails": thumbs,
+            "duration": cls._duration(ie, formats, video_id),
+            "formats": formats,
+            "http_headers": {"Referer": origin + "/"},
+            "webpage_url": url,
+        }
+
+    @staticmethod
+    def _duration(ie, formats, video_id):
+        """The length, from the smallest file's MP4 header (it sits in the file's first bytes)."""
+        from . import abyss
+        try:
+            head = b"".join(abyss.read_range(min(formats, key=lambda f: f["filesize"]), 0, 8191))
+            return abyss.mp4_duration(head)
+        except Exception as e:
+            ie.report_warning(f"Couldn't read the video length: {e}", video_id)
+            return None
+
+
+class MegaIE(InfoExtractor):
+    """mega.nz file and folder links. Files are encrypted: vidgrab.mega downloads and decrypts them."""
+    IE_NAME = "MEGA"
+    _VALID_URL = r"https?://(?:www\.)?mega(?:\.co)?\.nz/.+"
+
+    def _entry(self, handle, raw_key, name, size, page_url, folder=None):
+        from . import mega
+        ext = mega.ext_of(name)
+        audio = ext in mega.AUDIO_EXTS
+        return {
+            "id": handle, "title": name.rsplit(".", 1)[0] if "." in name else name,
+            "url": page_url, "protocol": "mega", "ext": ext or "mp4", "filesize": size or None,
+            "vcodec": "none" if audio else None, "webpage_url": page_url,
+            "mega_handle": handle, "mega_key": raw_key.hex(), "mega_folder": folder,
+        }
+
+    def _real_extract(self, url):
+        from . import mega
+        mega.register_downloader()
+        parsed = mega.parse(url)
+        if not parsed:
+            raise ExtractorError("This MEGA link isn't complete. Copy the whole link, including the part after #.",
+                                 expected=True)
+        handle, raw, is_folder, node = parsed
+        try:
+            if not is_folder:
+                f = mega.file_info(handle, raw)
+                if mega.ext_of(f["name"]) not in mega.MEDIA_EXTS:
+                    raise ExtractorError(f"\"{f['name']}\" isn't a video or audio file.", expected=True)
+                return self._entry(handle, raw, f["name"], f["size"], url)
+            files = [f for f in mega.folder_files(handle, raw) if mega.ext_of(f["name"]) in mega.MEDIA_EXTS]
+            if node:
+                files = [f for f in files if f["node"] == node]
+            if not files:
+                raise ExtractorError("No video or audio files in this MEGA folder.", expected=True)
+            entries = [self._entry(f["node"], f["key"], f["name"], f["size"],
+                                   f"https://mega.nz/folder/{handle}#{url.split('#', 1)[1].split('/')[0]}/file/{f['node']}",
+                                   folder=handle) for f in files]
+            if len(entries) == 1:
+                return entries[0]
+            return self.playlist_result(entries, handle, "MEGA folder")
+        except mega.MegaError as e:
+            raise ExtractorError(str(e), expected=True)
 
 
 class PageScannerIE(_ScannerMixin, InfoExtractor):
@@ -221,6 +377,8 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
         video_id = self._generic_id(url)
         webpage, urlh = self._download_webpage_handle(url, video_id, headers=_UA_PAGE_HEADERS, impersonate=True)
         page_url = urlh.url
+        if AbyssIE.is_player(webpage):
+            return AbyssIE._info_from_player(self, webpage, page_url, video_id, url)
         info = self._info_from_page(webpage, page_url, video_id)
         if info:
             return info
@@ -230,7 +388,7 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
             frame_url = urljoin(page_url, src)
             if not frame_url or not frame_url.startswith("http"):
                 continue
-            for ie in (DoodStreamIE, LuluStreamIE, VidaraIE):
+            for ie in (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE):
                 if ie.suitable(frame_url):
                     return self.url_result(frame_url, ie.ie_key())
             if self._downloader and any(
@@ -240,6 +398,11 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
             frame = self._download_webpage(
                 frame_url, video_id, "Scanning embedded player", fatal=False,
                 headers={**_UA_PAGE_HEADERS, "Referer": page_url})
+            if AbyssIE.is_player(frame):
+                info = AbyssIE._info_from_player(self, frame, frame_url, video_id, url)
+                if info["title"] == video_id:
+                    info["title"] = self._title_from(webpage, video_id)
+                return info
             if frame:
                 info = self._info_from_page(frame, frame_url, video_id)
                 if info:
@@ -248,7 +411,7 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
         raise ExtractorError("No downloadable video found on this page", expected=True)
 
 
-CUSTOM_IES = (DoodStreamIE, LuluStreamIE, VidaraIE, PageScannerIE)
+CUSTOM_IES = (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE, PageScannerIE)
 
 
 def register(ydl):
@@ -258,7 +421,7 @@ def register(ydl):
 
 def match(url: str):
     """ie_key to force for URLs that need one of our extractors, else None."""
-    for ie in (DoodStreamIE, LuluStreamIE, VidaraIE):
+    for ie in (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE):
         if ie.suitable(url):
             return ie.ie_key()
     return None

@@ -2001,9 +2001,12 @@ class App(ctk.CTk):
             if not info.get("is_playlist") and player.available():
                 full = engine.cached_info(url, settings)
                 srcs = player.sources(full) if full else []
-                if extractors.match(url):
-                    # file hosts check the browser's TLS fingerprint on every piece, as for
-                    # downloads: stream them through the local relay that can pass that check
+                # file hosts check the browser's TLS fingerprint on every piece, as for
+                # downloads: stream them through the local relay that can pass that check.
+                # MEGA and Abyss files are encrypted and only the relay decrypts them, also
+                # when the link was a page that embeds their player.
+                if extractors.match(url) or any(
+                        s["video"].get("protocol") in ("mega", "abyss") for s in srcs):
                     for s in srcs:
                         s["relay"] = True
                 if srcs and player.drm_locked(srcs[player.default_source(srcs)]):
@@ -2014,7 +2017,8 @@ class App(ctk.CTk):
             if info.get("thumbnail"):
                 try:
                     from PIL import Image
-                    req = urllib.request.Request(info["thumbnail"], headers={"User-Agent": "Mozilla/5.0"})
+                    req = urllib.request.Request(info["thumbnail"], headers={
+                        "User-Agent": "Mozilla/5.0", **(info.get("thumbnail_headers") or {})})
                     img = Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=10).read())).convert("RGB")
                     img.thumbnail((1280, 720))
                     self._call(lambda: token == self._preview_token and self._set_thumb(img))

@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _lock = threading.Lock()
@@ -64,7 +65,116 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet
         pass
 
+    def _mega(self, src):
+        """Play an encrypted MEGA file: fetch the asked byte range, decrypt it, pass it on."""
+        from . import mega
+        size = int(src.get("filesize") or 0)
+        start, end = 0, size - 1
+        rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if rng and rng.group(1):
+            start = int(rng.group(1))
+            if rng.group(2):
+                end = min(int(rng.group(2)), size - 1)
+        if start >= size:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        key, nonce = mega.file_key(bytes.fromhex(src["mega_key"]))
+        aligned = start - start % 16
+        try:
+            with _lock:
+                url = src.get("_mega_url")
+            if not url:
+                url = mega.fresh_url(src)
+                with _lock:
+                    src["_mega_url"] = url
+            r = urllib.request.urlopen(urllib.request.Request(
+                f"{url}/{aligned}-{end}", headers={"User-Agent": "Mozilla/5.0"}), timeout=25)
+        except Exception:
+            with _lock:
+                src.pop("_mega_url", None)          # maybe expired: the next request asks anew
+            self.send_error(502)
+            return
+        ext = mega.ext_of(src.get("mega_name") or "") or src.get("ext") or "mp4"
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", "audio/" + ext if ext in mega.AUDIO_EXTS else "video/" + ext)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        dec = mega.cipher_at(key, nonce, aligned)
+        skip = start - aligned
+        try:
+            with r:
+                while True:
+                    block = r.read(64 * 1024)
+                    if not block:
+                        break
+                    plain = dec.decrypt(block)
+                    if skip:
+                        plain, skip = plain[skip:], 0
+                    self.wfile.write(plain)
+        except (ConnectionError, OSError):
+            pass
+
+    def _abyss(self, fmt):
+        """Play an Abyss file: its parts as one file, with the encrypted start decrypted."""
+        from . import abyss
+        size = int(fmt["filesize"])
+        start, end = 0, size - 1
+        rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if rng and rng.group(1):
+            start = int(rng.group(1))
+            if rng.group(2):
+                end = min(int(rng.group(2)), size - 1)
+        if start >= size:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = abyss.read_range(fmt, start, end)
+        try:
+            first = next(body, b"")         # fail before the headers if the server refuses
+        except Exception:
+            self.send_error(502)
+            return
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            self.wfile.write(first)
+            for block in body:
+                self.wfile.write(block)
+        except Exception:
+            self.close_connection = True     # the player hung up, or the server dropped us
+        finally:
+            body.close()
+
     def do_GET(self):
+        ma = re.match(r"/a/([A-Za-z0-9_-]+)$", self.path)
+        if ma:
+            fmt = _routes.get("a:" + ma.group(1))
+            if fmt is None:
+                self.send_error(404)
+            else:
+                self._abyss(fmt)
+            return
+        mm = re.match(r"/m/([A-Za-z0-9_-]+)$", self.path)
+        if mm:
+            src = _routes.get("m:" + mm.group(1))
+            if src is None:
+                self.send_error(404)
+            else:
+                self._mega(src)
+            return
         m = re.match(r"/r/([A-Za-z0-9_-]+)\?u=(.+)$", self.path)
         headers = _routes.get(m.group(1)) if m else None
         if headers is None:
@@ -152,3 +262,23 @@ def wrap(url: str, headers: dict) -> str:
     with _lock:
         _routes[key] = clean
     return _relay_url(key, url)
+
+
+def wrap_mega(fmt: dict) -> str:
+    """A 127.0.0.1 URL that plays a MEGA file (a format from the MEGA extractor), decrypted."""
+    _ensure()
+    key = secrets.token_urlsafe(8)
+    with _lock:
+        _routes["m:" + key] = {k: fmt.get(k) for k in
+                               ("mega_handle", "mega_key", "mega_folder", "filesize", "ext")}
+    return f"http://127.0.0.1:{_server.server_address[1]}/m/{key}"
+
+
+def wrap_abyss(fmt: dict) -> str:
+    """A 127.0.0.1 URL that plays an Abyss file (a format from the Abyss extractor), decrypted."""
+    _ensure()
+    key = secrets.token_urlsafe(8)
+    with _lock:
+        _routes["a:" + key] = {k: fmt.get(k) for k in
+                               ("filesize", "abyss_base", "abyss_part", "abyss_referer")}
+    return f"http://127.0.0.1:{_server.server_address[1]}/a/{key}"

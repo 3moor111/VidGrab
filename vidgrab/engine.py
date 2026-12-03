@@ -48,6 +48,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 # yt-dlp needs a JS runtime for YouTube; use whichever is installed.
 JS_RUNTIMES = {"deno": {}, "node": {}, "bun": {}}
+if os.environ.get("VIDGRAB_QJS"):     # Android build: the bundled QuickJS
+    JS_RUNTIMES = {"quickjs": {"path": os.environ["VIDGRAB_QJS"]}}
 # "dashy": YouTube streams come as 10 MB byte-range pieces, so they download over several
 # connections at once (concurrent_fragment_downloads) instead of one slow sequential stream.
 # Probe and download must use the same value: the download reuses the probe's format list.
@@ -64,7 +66,7 @@ _cache_lock = threading.Lock()
 
 
 def _cache_key(url, playlist, settings):
-    return (url.strip(), bool(playlist), settings.get("cookies_browser", "None"))
+    return (url.strip(), bool(playlist), settings.get("cookies_browser", "None"), settings.get("cookie_file", ""))
 
 
 def _cache_get(key):
@@ -95,7 +97,7 @@ def find_ffmpeg() -> str | None:
             if os.path.isfile(path):
                 _ffmpeg = path
                 return path
-    _ffmpeg = shutil.which("ffmpeg")
+    _ffmpeg = os.environ.get("VIDGRAB_FFMPEG") or shutil.which("ffmpeg")
     if not _ffmpeg:
         try:
             import imageio_ffmpeg
@@ -181,13 +183,22 @@ def fmt_eta(s) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+# What to do about a video that needs signing in (the Android app imports a cookies.txt instead).
+COOKIE_HINT = "Try Settings → 'Use cookies from browser'."
+_SIGN_IN = ("sign in to confirm", "authentication is required", "only works when logged-in",
+            "login required", "registered users")
+
+
 def clean_error(msg: str) -> str:
     msg = _ANSI.sub("", str(msg)).replace("ERROR: ", "").strip()
     msg = re.sub(r"^\[[\w:]+\] (?:[\w.-]+: )?", "", msg)
     if "Unsupported URL" in msg:
         return "This site isn't supported (no video found on the page)."
-    if "Sign in to confirm" in msg or "login" in msg.lower() and "cookies" in msg.lower():
-        return msg.split(". Use --cookies")[0] + ". Try Settings → 'Use cookies from browser'."
+    low = msg.lower()
+    if any(m in low for m in _SIGN_IN) or "login" in low and "cookies" in low:
+        # yt-dlp's advice is for its command line ("Use --cookies…"): keep only what happened
+        first = re.split(r"\s*[Uu]se --|\s*See\s+https?://", msg)[0].strip().rstrip(".,")
+        return f"{first}. {COOKIE_HINT}"
     return msg.split("\n")[0][:300]
 
 
@@ -387,7 +398,8 @@ class DownloadManager:
             # pieces, .part and .ytdl files live in a work folder; only the finished file is moved here
             "paths": {"home": job.out_dir, "temp": work_dir(job.out_dir)},
             # Short names: Windows paths break past 260 characters.
-            "outtmpl": "%(playlist_index&{} - |)s%(title).90B.%(ext)s",
+            # pl_thumbnail "": no stray playlist cover ("0 - Playlist.jpg") next to the MP3s
+            "outtmpl": {"default": "%(playlist_index&{} - |)s%(title).90B.%(ext)s", "pl_thumbnail": ""},
             "windowsfilenames": True,
             "trim_file_name": 110,
             "noplaylist": not job.playlist,
@@ -414,16 +426,20 @@ class DownloadManager:
                 # They check the browser's TLS fingerprint on every video segment too.
                 from yt_dlp.networking.impersonate import ImpersonateTarget
                 opts["impersonate"] = ImpersonateTarget()
-        elif job.gentle:
-            opts["concurrent_fragment_downloads"] = 2
+        else:
+            # Plain file links come down in 10 MB ranges: some CDNs (Bilibili's) refuse a request
+            # for the whole file with "403 Forbidden", and others throttle it.
+            opts["http_chunk_size"] = 10 << 20
+            if job.gentle:
+                opts["concurrent_fragment_downloads"] = 2
         browser = s.get("cookies_browser", "None")
         if browser and browser != "None":
             opts["cookiesfrombrowser"] = (browser.lower(),)
+        if s.get("cookie_file") and os.path.isfile(s["cookie_file"]):   # Android: imported cookies.txt
+            opts["cookiefile"] = s["cookie_file"]
 
-        # Facebook titles arrive as "9.9K views · 339 reactions | Real title"
         title_fix = {"key": "MetadataParser", "when": "pre_process", "actions": [
-            (MetadataParserPP.Actions.REPLACE, "title",
-             r"^(?:[\d.,]+[KMB]? (?:views|reactions|comments|shares)(?: · )?)+\s*[|｜]\s*", "")]}
+            (MetadataParserPP.Actions.REPLACE, "title", _COUNTS_PREFIX, "")]}
 
         if job.mode == "audio":
             opts["format"] = "ba/b"
@@ -637,6 +653,10 @@ def cached_info(url: str, settings: dict) -> dict | None:
     return _cache_get(_cache_key(url, settings.get("playlist"), settings))
 
 
+# Facebook titles arrive as "9.9K views · 339 reactions | Real title"
+_COUNTS_PREFIX = r"^(?:[\d.,]+[KMB]? (?:views|reactions|comments|shares)(?: · )?)+\s*[|｜]\s*"
+
+
 def probe(url: str, settings: dict) -> dict:
     """Fetch title/thumbnail/real qualities without downloading; keeps the result for the download."""
     yt_dlp = _ytdlp()
@@ -659,6 +679,8 @@ def probe(url: str, settings: dict) -> dict:
         browser = settings.get("cookies_browser", "None")
         if browser and browser != "None":
             opts["cookiesfrombrowser"] = (browser.lower(),)
+        if settings.get("cookie_file") and os.path.isfile(settings["cookie_file"]):
+            opts["cookiefile"] = settings["cookie_file"]
         if find_ffmpeg():
             opts["ffmpeg_location"] = find_ffmpeg()
         if extractors.match(url) and _can_impersonate():   # as the download does (build_options)
@@ -685,8 +707,15 @@ def probe(url: str, settings: dict) -> dict:
                     except Exception:
                         pass
         if info.get("_type") != "playlist" and (info.get("formats") or info.get("url")):
+            cached = copy.deepcopy(info)
+            if cached.get("formats"):
+                # The check picked yt-dlp's default formats (best video + audio). The download picks
+                # its own, but a leftover "requested_formats" would make it fetch these too: an MP3
+                # of a 4K video downloaded the 4K video stream first.
+                for k in ("requested_formats", "requested_downloads"):
+                    cached.pop(k, None)
             with _cache_lock:
-                _cache[key] = (time.monotonic(), copy.deepcopy(info))
+                _cache[key] = (time.monotonic(), cached)
     finally:
         with _cache_lock:
             _inflight.pop(key, None)
@@ -709,10 +738,13 @@ def probe(url: str, settings: dict) -> dict:
         "vcodec": _codec_name(best.get("vcodec")),
         "best_size": videos[0]["size"] if videos else 0,
         "is_live": bool(info.get("is_live")),
-        "title": info.get("title") or url,
+        "title": re.sub(_COUNTS_PREFIX, "", info.get("title") or "") or url,
         "uploader": info.get("uploader") or info.get("channel") or info.get("extractor_key", ""),
         "duration": info.get("duration"),
         "thumbnail": thumb,
+        # some hosts (Abyss) serve the picture only to their own player's Referer
+        "thumbnail_headers": next((t.get("http_headers") for t in info.get("thumbnails") or []
+                                   if t.get("url") == thumb and t.get("http_headers")), None),
         "heights": [v["res"] for v in videos],
         "video_options": videos,
         "audio_options": audios,

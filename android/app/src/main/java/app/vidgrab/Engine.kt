@@ -1,0 +1,185 @@
+package app.vidgrab
+
+import android.content.Context
+import android.util.Log
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.io.BufferedWriter
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Runs the desktop's Python engine (assets/py) in a long-lived process with the Python, ffmpeg
+ * and QuickJS that youtubedl-android ships, and talks to it in JSON lines.
+ */
+class Engine(private val ctx: Context) {
+    sealed interface State {
+        data object Starting : State
+        data class Ready(val ytdlp: String) : State
+        data class Failed(val message: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Starting)
+    val state: StateFlow<State> = _state
+    private val _events = MutableSharedFlow<JSONObject>(extraBufferCapacity = 512)
+    val events: SharedFlow<JSONObject> = _events
+
+    private var process: Process? = null
+    private var writer: BufferedWriter? = null
+    private val lock = Any()
+    private val reqIds = AtomicInteger()
+    private val pendingProbes = mutableMapOf<Int, CompletableDeferred<JSONObject>>()
+    private var lastSettings: JSONObject? = null
+    val outRoot: File get() = File(ctx.filesDir, "out")
+
+    val nativeDir: File get() = File(ctx.applicationInfo.nativeLibraryDir)
+    private val baseDir: File get() = File(ctx.noBackupFilesDir, YoutubeDL.baseName)
+
+    /** Blocking: unpacks Python/ffmpeg on first run, copies the engine, starts the process. */
+    fun start() {
+        try {
+            YoutubeDL.getInstance().init(ctx)
+            FFmpeg.getInstance().init(ctx)
+            launch()
+        } catch (e: Throwable) {
+            Log.e(TAG, "engine start failed", e)
+            _state.value = State.Failed(e.message ?: e.toString())
+        }
+    }
+
+    /** Re-reads the yt-dlp release on GitHub; true when a newer one was installed. */
+    fun updateYtdlp(): Boolean = try {
+        YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE) == YoutubeDL.UpdateStatus.DONE
+    } catch (e: Throwable) {
+        Log.w(TAG, "yt-dlp update failed", e); false
+    }
+
+    fun restart() {
+        synchronized(lock) {
+            process?.destroy()
+            process = null
+        }
+        _state.value = State.Starting
+        launch()
+    }
+
+    private fun copyEngine(): File {
+        val dir = File(ctx.filesDir, "py")
+        val stamp = File(dir, ".version")
+        val version = "${BuildConfig.VERSION_CODE}-${ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime}"
+        if (stamp.exists() && stamp.readText() == version) return dir
+        dir.deleteRecursively()
+        fun copy(asset: String, to: File) {
+            val children = ctx.assets.list(asset) ?: emptyArray()
+            if (children.isEmpty()) {
+                to.parentFile?.mkdirs()
+                ctx.assets.open(asset).use { i -> to.outputStream().use { i.copyTo(it) } }
+            } else children.forEach { copy("$asset/$it", File(to, it)) }
+        }
+        copy("py", dir)
+        stamp.writeText(version)
+        return dir
+    }
+
+    private fun launch() {
+        val py = copyEngine()
+        val pkgs = File(baseDir, "packages")
+        val pythonUsr = File(pkgs, "python/usr")
+        val pb = ProcessBuilder(File(nativeDir, "libpython.so").absolutePath, "-u", File(py, "vg_server.py").absolutePath)
+        pb.environment().apply {
+            put("LD_LIBRARY_PATH", "$pythonUsr/lib:${File(pkgs, "ffmpeg/usr/lib")}:${File(pkgs, "aria2c/usr/lib")}")
+            put("SSL_CERT_FILE", "$pythonUsr/etc/tls/cert.pem")
+            put("PYTHONHOME", pythonUsr.absolutePath)
+            put("HOME", ctx.filesDir.absolutePath)
+            put("TMPDIR", ctx.cacheDir.absolutePath)
+            put("XDG_CACHE_HOME", File(ctx.cacheDir, "ytdlp").absolutePath)
+            put("PATH", (System.getenv("PATH") ?: "") + ":" + nativeDir.absolutePath)
+            put("LOCALAPPDATA", ctx.filesDir.absolutePath)     // engine.work_dir → files/VidGrab/partial
+            put("APPDATA", ctx.filesDir.absolutePath)
+            put("VIDGRAB_FFMPEG", File(nativeDir, "libffmpeg.so").absolutePath)
+            put("VIDGRAB_QJS", File(nativeDir, "libqjs.so").absolutePath)
+            put("VIDGRAB_YTDLP", File(baseDir, "yt-dlp/yt-dlp").absolutePath)
+            put("PYTHONIOENCODING", "utf-8")
+            put("PYTHONUNBUFFERED", "1")
+        }
+        val p = pb.start()
+        synchronized(lock) {
+            process = p
+            writer = p.outputStream.bufferedWriter()
+        }
+        lastSettings?.let { send(JSONObject().put("cmd", "settings").put("settings", it)) }
+        Thread({
+            runCatching { p.inputStream.bufferedReader().forEachLine { line ->
+                if (!line.contains("\"ev\": \"job\"")) Log.i(TAG, "ev " + line.take(400))
+                val ev = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
+                when (ev.optString("ev")) {
+                    "ready" -> _state.value = State.Ready(ev.optString("ytdlp"))
+                    "probe" -> synchronized(lock) { pendingProbes.remove(ev.optInt("req")) }?.complete(ev)
+                }
+                _events.tryEmit(ev)
+            } }       // a restart closes the old process's pipes mid-read
+            val code = runCatching { p.waitFor() }.getOrDefault(-1)
+            synchronized(lock) {
+                if (process === p) {
+                    process = null
+                    _state.value = State.Failed("The download engine stopped (code $code)")
+                }
+                pendingProbes.values.forEach { it.complete(JSONObject().put("ok", false).put("error", "The download engine stopped")) }
+                pendingProbes.clear()
+            }
+        }, "engine-out").apply { isDaemon = true }.start()
+        Thread({
+            runCatching { p.errorStream.bufferedReader().forEachLine { Log.w(TAG, it) } }
+        }, "engine-err").apply { isDaemon = true }.start()
+    }
+
+    fun send(msg: JSONObject) {
+        synchronized(lock) {
+            try {
+                writer?.apply { write(msg.toString()); newLine(); flush() }
+            } catch (e: Exception) {
+                Log.w(TAG, "send failed", e)
+            }
+        }
+    }
+
+    fun settings(s: JSONObject) {
+        lastSettings = s
+        send(JSONObject().put("cmd", "settings").put("settings", s))
+    }
+
+    suspend fun probe(url: String, playlist: Boolean): JSONObject {
+        val req = reqIds.incrementAndGet()
+        val d = CompletableDeferred<JSONObject>()
+        synchronized(lock) { pendingProbes[req] = d }
+        send(JSONObject().put("cmd", "probe").put("req", req).put("url", url).put("playlist", playlist))
+        return d.await()
+    }
+
+    fun download(id: String, url: String, mode: String, quality: String, playlist: Boolean): File {
+        val out = File(outRoot, id).apply { mkdirs() }
+        send(JSONObject().put("cmd", "download").put("job", JSONObject()
+            .put("id", id).put("url", url).put("mode", mode).put("quality", quality)
+            .put("playlist", playlist).put("out_dir", out.absolutePath)))
+        return out
+    }
+
+    fun convert(id: String, src: File, fmt: String, bitrate: Int): File {
+        val out = File(outRoot, id).apply { mkdirs() }
+        send(JSONObject().put("cmd", "convert").put("id", id).put("src", src.absolutePath)
+            .put("fmt", fmt).put("bitrate", bitrate).put("out_dir", out.absolutePath))
+        return out
+    }
+
+    fun cancel(id: String) = send(JSONObject().put("cmd", "cancel").put("id", id))
+
+    fun clean() = send(JSONObject().put("cmd", "clean").put("out_dir", outRoot.absolutePath))
+
+    companion object { const val TAG = "VidGrabEngine" }
+}

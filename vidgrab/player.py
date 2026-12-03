@@ -197,7 +197,12 @@ class Player:
         if src.get("relay"):
             # file hosts: the relay sends the headers and passes their browser check
             from . import streamrelay
-            video = streamrelay.wrap(video, src["headers"])
+            if src["video"].get("mega_key"):   # encrypted: the relay decrypts it while playing
+                video = streamrelay.wrap_mega(src["video"])
+            elif src["video"].get("abyss_base"):   # its start is encrypted, and it may come in parts
+                video = streamrelay.wrap_abyss(src["video"])
+            else:
+                video = streamrelay.wrap(video, src["headers"])
             audio = audio and streamrelay.wrap(audio, src["headers"])
             m["referrer"] = ""
             m["http-header-fields"] = []
