@@ -25,7 +25,9 @@ def _ytdlp():
         from yt_dlp.postprocessor.metadataparser import MetadataParserPP  # noqa: F401
         from yt_dlp.utils import DownloadCancelled  # noqa: F401
         from . import extractors  # noqa: F401  (imports yt-dlp's extractor base)
+        from . import parallel
         _resend_dropped_requests(yt_dlp)
+        parallel.register_downloader()   # single-file links: several connections at once
     return yt_dlp
 
 
