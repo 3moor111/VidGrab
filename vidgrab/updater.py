@@ -6,12 +6,15 @@ new files over the install folder and starts the new version.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -40,11 +43,176 @@ def is_newer(remote: str, local: str = APP_VERSION) -> bool:
     return _parse(remote) > _parse(local)
 
 
+# --- download resilience -------------------------------------------------
+# The update download used to be a single urlopen() with no retry: any Wi-Fi
+# blip mid-download failed the whole update and threw the partial file away
+# (the next "Try again" started from byte 0). The helpers below give it the
+# same treatment the main engine already has (engine._backoff / .part files).
+
+_MAX_DOWNLOAD_ATTEMPTS = 5
+_MAX_LATEST_ATTEMPTS = 3
+_CHUNK = 256 * 1024
+
+
+def _backoff(n: int) -> float:
+    """Seconds to wait before retry n (1, 2, 4, 8... up to 30).
+
+    Deliberately duplicated from engine._backoff instead of importing it:
+    updater must stay importable on its own (it runs before the engine's
+    yt-dlp warm-up), and this one-liner is not worth coupling the two.
+    """
+    return min(2 ** max(0, n - 1), 30)
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """True for failures worth retrying: network errors and 5xx/408/429.
+
+    HTTPError is a URLError subclass, so check it first: 404/403 (bad asset
+    URL, GitHub API rate limit) are permanent and must fail at once.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 429)
+    return isinstance(exc, (urllib.error.URLError, OSError, TimeoutError))
+
+
+def _accepts_waiting(progress) -> bool:
+    """True if a progress callback accepts a ``waiting`` keyword argument.
+
+    Lets download() report a "waiting for connection" state to new callers
+    without breaking old ones (see _emit in download()).
+    """
+    if progress is None:
+        return False
+    try:
+        params = inspect.signature(progress).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "waiting"
+               for p in params)
+
+
+def _resolve_final_url(url: str, timeout: float = 10) -> str:
+    """Follow redirects once (no Range) and return the final download URL.
+
+    GitHub release assets redirect (github.com -> objects.githubusercontent.com).
+    urllib's redirect handler rebuilds the request on a 30x and, while CPython
+    currently copies most headers, that is not guaranteed across versions or
+    handlers -- a Range header stripped on the redirect would silently turn a
+    resume into a from-scratch download. A HEAD request follows the same
+    redirect chain and ``geturl()`` is the final URL, which the download then
+    GETs with Range set directly, so no redirect hop is left to lose it.
+    Any failure here is non-fatal: the original URL is returned and the
+    200-vs-206 handling in _fetch_once() copes (a lost Range just restarts).
+    """
+    try:
+        req = urllib.request.Request(
+            url, method="HEAD", headers={"User-Agent": _HEADERS["User-Agent"]})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.geturl() or url
+    except Exception:  # noqa: BLE001 - HEAD unsupported/rejected: fall back
+        return url
+
+
+def _part_size(part: str, total: int) -> int:
+    """Bytes of a usable .part file, or 0 (deleting it if it is unusable).
+
+    A part larger than the known total can only be stale -- from a different,
+    smaller release with the same version string -- so it is discarded rather
+    than resumed. With an unknown total (0) any size is kept; the server's
+    206/416 answer then decides.
+    """
+    try:
+        size = os.path.getsize(part)
+    except OSError:
+        return 0
+    if total and size > total:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return 0
+    return size
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int]:
+    """(start, total) from a ``Content-Range: bytes <start>-<end>/<total>``."""
+    m = re.match(r"bytes (\d+)-\d+/(\d+)", value or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _fetch_once(url: str, part: str, done: int, total: int, emit) -> tuple[int, int]:
+    """One download attempt: resume/restart, read to EOF, return (done, total).
+
+    Raises URLError/OSError/HTTPError on failure; the .part file is left on
+    disk with everything written so far, so the next attempt resumes from it.
+    Raises ConnectionError if the response ends before ``total`` bytes when
+    the total is known -- an incomplete file must never reach the extractor.
+    """
+    headers = {"User-Agent": _HEADERS["User-Agent"]}
+    if done:
+        headers["Range"] = f"bytes={done}-"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        status = getattr(r, "status", 200)
+        if done and status == 200:
+            # Server ignored Range (or a redirect stripped it): the only safe
+            # move is to restart from byte 0, truncating the partial file.
+            done = 0
+            mode = "wb"
+        elif done and status == 206:
+            ranged = r.headers.get("Content-Range")
+            start, ranged_total = _parse_content_range(ranged)
+            if ranged_total:
+                total = ranged_total
+            elif r.headers.get("Content-Length"):
+                total = done + int(r.headers["Content-Length"])
+            if ranged and start != done:
+                # Server resumed from somewhere else than where we asked;
+                # a 0 start is a restart, anything else is not trustworthy.
+                if start == 0:
+                    done, mode = 0, "wb"
+                else:
+                    raise urllib.error.URLError(
+                        f"server resumed at byte {start}, expected {done}")
+            else:
+                # No Content-Range to check: a 206 means the server honoured
+                # our Range, so append.
+                mode = "ab"
+        else:
+            mode = "wb"
+            if r.headers.get("Content-Length"):
+                total = int(r.headers["Content-Length"])
+        with open(part, mode) as f:
+            while chunk := r.read(_CHUNK):
+                f.write(chunk)
+                done += len(chunk)
+                if total:
+                    emit(done / total)
+    if total and done < total:
+        raise ConnectionError(f"download incomplete: {done} of {total} bytes")
+    return done, total
+
+
 def latest(timeout: float = 10) -> Release:
-    """The newest published release. Raises on network or API errors."""
-    req = urllib.request.Request(API, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.load(r)
+    """The newest published release. Raises on network or API errors.
+
+    Retries transient failures (network errors, 5xx, 408/429) up to 3 times
+    with a short backoff; a 404/403 (e.g. GitHub API rate limit) fails at once.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, _MAX_LATEST_ATTEMPTS + 1):
+        try:
+            req = urllib.request.Request(API, headers=_HEADERS)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.load(r)
+            break
+        except Exception as e:  # noqa: BLE001 - classified below, then re-raised
+            if not _is_transient(e) or attempt == _MAX_LATEST_ATTEMPTS:
+                raise
+            last_exc = e
+            time.sleep(_backoff(attempt))
+    else:  # pragma: no cover - only reached if the loop never breaks/raises
+        raise last_exc  # type: ignore[misc]
     asset = next((a for a in data.get("assets", []) if a["name"].lower().endswith("-win64.zip")), None)
     return Release(
         version=data.get("tag_name", "").lstrip("vV"),
@@ -81,19 +249,86 @@ def can_self_update() -> bool:
 
 
 def download(rel: Release, progress=None) -> str:
-    """Download and unpack the release; returns the folder holding the new VidGrab.exe."""
+    """Download and unpack the release; returns the folder holding the new VidGrab.exe.
+
+    Resumable: bytes land in ``<name>-<version>.zip.part`` in %TEMP%\\VidGrab-update
+    and the file is kept between attempts and between runs -- a failed download
+    (or a quit mid-download) resumes from where it stopped on the next try
+    instead of starting from byte 0. On success the .part is renamed to the
+    .zip, unpacked, and the .zip deleted exactly as before; on final failure
+    the .part is left on disk for the next attempt.
+
+    Progress contract: ``progress(frac)`` is called exactly as before (frac
+    0..1), plus ``progress(frac, waiting=True)`` while backing off between
+    retries -- but only if the callback accepts a ``waiting`` keyword argument
+    (checked once via inspect.signature); old one-argument callbacks keep
+    receiving plain ``progress(frac)`` calls and simply hold the last
+    percentage while waiting. The UI side should therefore define
+    ``def progress(frac, waiting=False)`` and show "Waiting for
+    connection..." when waiting is True.
+    """
     work = os.path.join(tempfile.gettempdir(), f"{APP_NAME}-update")
     os.makedirs(work, exist_ok=True)
     zpath = os.path.join(work, f"{APP_NAME}-{rel.version}.zip")
-    req = urllib.request.Request(rel.asset_url, headers={"User-Agent": _HEADERS["User-Agent"]})
-    with urllib.request.urlopen(req, timeout=30) as r, open(zpath, "wb") as f:
-        total = int(r.headers.get("Content-Length") or rel.asset_size or 0)
-        done = 0
-        while chunk := r.read(256 * 1024):
-            f.write(chunk)
-            done += len(chunk)
-            if progress and total:
-                progress(done / total)
+    part = zpath + ".part"
+    total = int(rel.asset_size or 0)
+    done = _part_size(part, total)
+
+    supports_waiting = _accepts_waiting(progress)
+
+    def emit(frac: float, waiting: bool = False) -> None:
+        if not progress:
+            return
+        if supports_waiting:
+            progress(frac, waiting=waiting)
+        else:
+            progress(frac)
+
+    if total and done:
+        # Resuming: show the already-downloaded share at once, before the
+        # first new chunk arrives.
+        emit(done / total)
+    if not (total and done == total):
+        # A previous run finished the bytes but died before unpacking:
+        # skip the fetch and go straight to validation/extraction below.
+        last_exc: Exception | None = None
+        for attempt in range(1, _MAX_DOWNLOAD_ATTEMPTS + 1):
+            try:
+                # Re-resolved per attempt: the redirect target is a signed
+                # URL that can expire during a long backoff.
+                url = _resolve_final_url(rel.asset_url)
+                done, total = _fetch_once(url, part, done, total, emit)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and done:
+                    # Our .part is past the end of the file on the server
+                    # (e.g. the release was republished smaller): discard it
+                    # and retry from 0, without a backoff sleep.
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+                    done = 0
+                    continue
+                if not _is_transient(e) or attempt == _MAX_DOWNLOAD_ATTEMPTS:
+                    raise
+                last_exc = e
+            except Exception as e:  # noqa: BLE001 - URLError/OSError/etc.
+                if not _is_transient(e) or attempt == _MAX_DOWNLOAD_ATTEMPTS:
+                    raise
+                last_exc = e
+            emit(done / total if total else 0.0, waiting=True)
+            time.sleep(_backoff(attempt))
+        else:  # pragma: no cover - the last attempt re-raises above
+            raise last_exc or ConnectionError("download failed")
+
+    # _fetch_once already refuses to return short of total; this is the
+    # last gate before extraction, so a short file is an incomplete
+    # download to resume -- never a corrupt-zip error -- and the .part
+    # stays on disk for the next attempt.
+    if total and done != total:
+        raise ConnectionError(f"download incomplete: {done} of {total} bytes")
+    os.replace(part, zpath)
     out = os.path.join(work, rel.version)
     if os.path.isdir(out):
         subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", out], creationflags=0x08000000)

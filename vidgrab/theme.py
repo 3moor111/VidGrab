@@ -149,12 +149,16 @@ class Animator:
     """Time-based tween on Tk's event loop: step(p) gets eased progress 0..1.
     With Windows animations off it jumps straight to the end.
 
-    flush=True settles each frame's layout and drawing before the next tick (use it for
-    animations that move or resize widgets)."""
+    flush=True settles the layout and drawing at the first and last frames only (use it
+    for animations that move or resize widgets): the opening frame lands whole and the
+    closing frame is settled before done() runs, while intermediate frames are left for
+    the normal event loop to paint. Settling every frame pumped up to 200 window events
+    per frame and stalled the loop it was meant to keep smooth."""
 
     def __init__(self, widget, ms, step, ease=ease_out, done=None, flush=False, name=""):
         self.widget, self.ms, self.step, self.ease, self.done = widget, ms * _SLOWMO, step, ease, done
         self.flush, self.name = flush, name
+        self._flush_first_done = False
         self.job = None
         self.cancelled = False
         self.t0 = time.perf_counter()
@@ -173,7 +177,15 @@ class Animator:
             self.step(self.ease(p))
             t1 = time.perf_counter()
             if self.flush and not self.cancelled:
-                settle(self.widget)
+                # Settle only at the animation boundaries: the first frame (so the move
+                # starts from a whole, painted frame) and the last (so done() sees the
+                # final layout settled). Intermediate frames are painted by the normal
+                # event loop between the 16 ms ticks; geometry is likewise applied by
+                # its idle callbacks, so a mid-animation cancel still reads the live
+                # size (e.g. _open_stub turning a closing card around from winfo_height()).
+                if p >= 1.0 or not self._flush_first_done:
+                    settle(self.widget)
+                    self._flush_first_done = True
             if _PROFILE:
                 self._cost = getattr(self, "_cost", [])
                 self._cost.append(((t1 - now) * 1000, (time.perf_counter() - t1) * 1000))

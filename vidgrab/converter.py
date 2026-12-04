@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import time
 
 from .engine import find_ffmpeg
 
@@ -48,6 +49,11 @@ def convert(src, fmt_label, bitrate, out_dir, on_progress, cancel_event):
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
     errors = []
+    # Throttle progress callbacks to ~5 Hz: ffmpeg emits a progress line per frame-ish
+    # interval, and each callback makes the UI do a full row.refresh() + board resort
+    # (ui.py _add_convert). Coalesce lines into one UI update per 0.2 s, as engine.py
+    # does for download progress; the final 100% below is always emitted.
+    last_emit = 0.0
     for line in proc.stdout:
         if cancel_event.is_set():
             proc.kill()
@@ -55,9 +61,13 @@ def convert(src, fmt_label, bitrate, out_dir, on_progress, cancel_event):
         line = line.strip()
         if line.startswith("out_time_us=") and duration:
             try:
-                on_progress(min(99.0, int(line.split("=")[1]) / 1e6 / duration * 100))
+                pct = min(99.0, int(line.split("=")[1]) / 1e6 / duration * 100)
             except ValueError:
-                pass
+                continue
+            now = time.monotonic()
+            if now - last_emit >= 0.2:
+                last_emit = now
+                on_progress(pct)
         elif "=" not in line and line:
             errors.append(line)
     proc.wait()

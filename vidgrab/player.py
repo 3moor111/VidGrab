@@ -132,9 +132,9 @@ def drm_locked(src: dict) -> bool:
         h = {k: val for k, val in src["headers"].items() if k.lower() in ("user-agent", "referer", "origin", "cookie")}
         if src.get("relay"):
             from curl_cffi import requests as creq
-            text = creq.get(v["url"], headers=h, impersonate="chrome", timeout=10).text[:65536]
+            text = creq.get(v["url"], headers=h, impersonate="chrome", timeout=3).text[:65536]
         else:
-            with urllib.request.urlopen(urllib.request.Request(v["url"], headers=h), timeout=10) as r:
+            with urllib.request.urlopen(urllib.request.Request(v["url"], headers=h), timeout=3) as r:
                 text = r.read(65536).decode("utf-8", "replace")
     except Exception:
         return False                   # can't tell: let the player try
@@ -162,7 +162,8 @@ class Player:
         self.m = mpv.MPV(
             wid=str(wid), vo="gpu-next", hwdec="auto-safe",
             input_default_bindings=False, input_vo_keyboard=False, osc=False,
-            input_cursor_passthrough=True,          # clicks and motion reach the Tk frame
+            input_cursor_passthrough=True,          # clicks reach the Tk frame
+            cursor_autohide="no",                   # the player panel hides it (fullscreen only)
             keep_open="yes", idle="yes", force_window="no", cache="yes",
             demuxer_max_bytes="200MiB", demuxer_readahead_secs=30,
             audio_pitch_correction=True, ytdl=False, background_color="#0B0C0E",

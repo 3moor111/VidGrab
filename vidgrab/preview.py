@@ -1,8 +1,9 @@
 """The in-window video player: video, poster with spinner, and a dark control bar.
 
 It is a child of the main window placed *over* a slot in the preview card (place in_=slot),
-so it follows the card as it grows, and can cover the whole window for fullscreen without
-being rebuilt (mpv keeps drawing into the same window handle).
+so it follows the card as it grows. For fullscreen the same panel becomes a borderless
+window of its own over the monitor, without being rebuilt (mpv keeps drawing into the same
+window handle) and without touching the main window.
 """
 from __future__ import annotations
 
@@ -79,6 +80,30 @@ class _WinFullscreen:
         u.SetWindowPlacement(hwnd, c.byref(wp))      # back where it was (maximised included)
         # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOOWNERZORDER
         u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0200)
+
+
+def _monitor_rect(app):
+    """(x, y, width, height) of the monitor the window is on, in real pixels (what Tk's
+    window geometry takes; winfo_screenwidth reports DPI-scaled ones)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+            u = ctypes.windll.user32
+            u.MonitorFromWindow.restype = wintypes.HMONITOR
+            u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(mi)
+            if u.GetMonitorInfoW(u.MonitorFromWindow(u.GetParent(app.winfo_id()), 2), ctypes.byref(mi)):
+                r = mi.rcMonitor
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+    return 0, 0, app.winfo_screenwidth(), app.winfo_screenheight()
 
 
 def _fmt(t):
@@ -166,6 +191,16 @@ class SeekBar(tk.Canvas):
         self.coords(self.knob, xp - r, cy - r, xp + r, cy + r)
 
 
+def _panel_for(widget):
+    """Walk up the master chain to the enclosing PlayerPanel, if any."""
+    w = widget
+    while w is not None:
+        if isinstance(w, PlayerPanel):
+            return w
+        w = getattr(w, "master", None)
+    return None
+
+
 class Chip(ctk.CTkButton):
     """Small dark dropdown on the control bar (speed, quality)."""
 
@@ -183,10 +218,18 @@ class Chip(ctk.CTkButton):
 
     def _open(self):
         self.menu.open(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + 2)
+        panel = _panel_for(self)
+        if panel is not None:
+            panel._chip_menu_open = True
 
     def _pick(self, value):
         self.configure(text=value + " ")
         self.cmd(value)
+        panel = _panel_for(self)
+        if panel is not None:
+            panel._chip_menu_open = False
+            if panel.fullscreen:
+                panel._motion()      # menu closed without moving the mouse: re-arm the hide timer
 
     def show(self, value):
         self.configure(text=value + " ")
@@ -202,6 +245,10 @@ class PlayerPanel(tk.Frame):
     def __init__(self, app, fonts, on_close_fullscreen=None):
         super().__init__(app, bg=STAGE, bd=0, highlightthickness=0)
         self.app, self.f = app, fonts
+        # on_close_fullscreen was previously accepted and never used; it is now
+        # wired up: exit_fullscreen() calls it after the window is restored, so
+        # the app can re-fit the stage to its (restored) size.
+        self.on_close_fullscreen = on_close_fullscreen
         self.sc = scale(app)
         self.srcs: list[dict] = []
         self.idx = 0
@@ -209,7 +256,11 @@ class PlayerPanel(tk.Frame):
         self.state = "idle"          # idle, loading, playing, error
         self.docked_in = None
         self.fullscreen = False
-        self._winfs = None
+        self._fs_mode = None         # "window" (a window of its own) or "cover" (fallback) while fullscreen
+        self._winfs = None           # _WinFullscreen, made on first use (fallback only)
+        self._pointer_job = None     # fullscreen pointer watch (see _watch_pointer)
+        self._fs_pointer = None
+        self._cursor_hidden = False
         self._tick_job = None
         self._spin_job = None
         self._poster_src = None
@@ -217,6 +268,9 @@ class PlayerPanel(tk.Frame):
         self._hide_job = None
         self._scrub = None
         self._last_motion = 0
+        self._click_job = None       # pending single-click play/pause (cancelled by double-click)
+        self._fs_resize_job = None   # debounced resize-while-fullscreen redraw
+        self._chip_menu_open = False # a speed/quality Chip menu is open (see Chip._open/_pick)
 
         self.video = tk.Frame(self, bg=STAGE, bd=0, highlightthickness=0)
         self.bar = tk.Frame(self, bg=CHROME, bd=0, highlightthickness=0, height=round(BAR_H * self.sc))
@@ -262,11 +316,77 @@ class PlayerPanel(tk.Frame):
         inner.bind("<Configure>", self._fit_controls, add="+")
         self._slim = False
 
+        # Single click toggles play/pause, double click goes fullscreen. Tk
+        # fires Button-1 twice before Double-Button-1, so an immediate toggle
+        # would pause and then resume (a flicker) on every double-click. The
+        # single click is therefore delayed 250 ms and cancelled by a double.
         for w in (self.video, self.poster):
-            w.bind("<Button-1>", lambda e: self.toggle())
-            w.bind("<Double-Button-1>", lambda e: self.toggle_fullscreen())
+            w.bind("<Button-1>", self._on_click)
+            w.bind("<Double-Button-1>", self._on_double_click)
+        # <Motion> on a parent does not fire when the pointer is over a child,
+        # so the bar's children (seek bar, buttons, chips, slider) never woke
+        # the auto-hide timer. Bind motion on the panel and on every bar
+        # descendant instead; _motion itself is a no-op outside fullscreen.
+        self.bind("<Motion>", self._motion, add="+")
         for w in (self.video, self.poster, self.bar):
             w.bind("<Motion>", self._motion, add="+")
+        self._bind_motion_recursive(self.bar)
+        self.bind("<Configure>", self._on_panel_configure, add="+")
+
+    def _bind_motion_recursive(self, widget):
+        """Bind <Motion> on widget and every descendant, so moving the pointer
+        over any control in the bar still wakes the fullscreen auto-hide."""
+        for child in widget.winfo_children():
+            try:
+                child.bind("<Motion>", self._motion, add="+")
+            except tk.TclError:
+                pass
+            self._bind_motion_recursive(child)
+
+    def _cancel_click(self):
+        if self._click_job is not None:
+            try:
+                self.after_cancel(self._click_job)
+            except tk.TclError:
+                pass
+            self._click_job = None
+
+    def _on_click(self, _event=None):
+        # First click of a possible double-click: wait 250 ms before toggling,
+        # so a double-click does not also pause/resume. A second Button-1
+        # while one is pending is the double-click's first half, not a new click.
+        if self._click_job is not None:
+            return
+        self._click_job = self.after(250, self._fire_click)
+
+    def _fire_click(self):
+        self._click_job = None
+        self.toggle()
+
+    def _on_double_click(self, _event=None):
+        self._cancel_click()
+        self.toggle_fullscreen()
+
+    def _on_panel_configure(self, _event=None):
+        """Resize while fullscreen: redraw the poster at the new size (debounced,
+        so a drag-resize does not pay for a LANCZOS draw on every event)."""
+        if not self.fullscreen:
+            return
+        if self._fs_resize_job is not None:
+            try:
+                self.after_cancel(self._fs_resize_job)
+            except tk.TclError:
+                pass
+        self._fs_resize_job = self.after(80, self._fs_resized)
+
+    def _fs_resized(self):
+        self._fs_resize_job = None
+        if not self.fullscreen:
+            return
+        self._draw_poster(fast=True)
+        if self._poster_hq_job:
+            self.after_cancel(self._poster_hq_job)
+        self._poster_hq_job = self.after(140, self._draw_poster)
 
     def _fit_controls(self, e):
         """Narrow player: drop the volume slider (the mute button stays)."""
@@ -499,6 +619,11 @@ class PlayerPanel(tk.Frame):
             self._sync()
 
     def stop(self):
+        # Exit fullscreen first, while the player still exists: exit restores
+        # the window geometry and re-docks the panel, and must not be skipped
+        # just because the state below is about to become idle.
+        if self.fullscreen:
+            self.exit_fullscreen()
         self._hide_poster()
         if self._tick_job:
             self.after_cancel(self._tick_job)
@@ -506,8 +631,6 @@ class PlayerPanel(tk.Frame):
         if self.player:
             self.player.stop()
         self.state = "idle"
-        if self.fullscreen:
-            self.toggle_fullscreen()
 
     def nudge(self, seconds):
         if self.player and self.player.get("duration"):
@@ -551,7 +674,82 @@ class PlayerPanel(tk.Frame):
         self.player.set("mute", muted)
         self.vol_btn.configure(image=ctk_icon("mute" if muted else "volume", 20, BOARD_TEXT))
 
-    def _set_window_fullscreen(self, on):
+    # ------------------------------------------------------------------ fullscreen
+    def _can_fullscreen(self):
+        """True when entering fullscreen makes sense: the preview is actually
+        open (docked), a player exists, it is not idle/error, and no morph is
+        running. Loading is allowed — the player exists and the poster is up."""
+        app = self.app
+        if self.fullscreen:
+            return True
+        if self.player is None or self.state in ("idle", "error"):
+            return False
+        if self.docked_in is None:
+            return False
+        if getattr(app, "_stage_anim", None) is not None:
+            return False
+        if getattr(app, "_reveal_anim", None) is not None:
+            return False
+        if getattr(app, "_expanded", True) is not True:
+            return False
+        return True
+
+    def toggle_fullscreen(self):
+        if self.fullscreen:
+            self.exit_fullscreen()
+        else:
+            self.enter_fullscreen()
+
+    def enter_fullscreen(self):
+        """The player in a window of its own, covering the monitor.
+
+        The panel itself becomes a borderless top-level window the monitor's size (Tk's
+        `wm manage`), keeping its native window, so mpv goes on drawing without a pause.
+        The main window isn't touched at all. Making the main window fullscreen instead
+        laid out and repainted every widget in it twice (300 ms to a second of stutter,
+        and a half-drawn window for a moment on the way out), and Tk's -fullscreen sized
+        it from the DPI-scaled screen: at 125% it covered only the top-left 80%.
+        """
+        if self.fullscreen or not self._can_fullscreen():
+            return
+        self._cancel_click()
+        app = self.app
+        self.fullscreen = True
+        self._fs_mode = None
+        try:
+            x, y, w, h = _monitor_rect(app)
+            self.place_forget()
+            self.tk.call("wm", "manage", self._w)
+            self.tk.call("wm", "overrideredirect", self._w, 1)
+            self.tk.call("wm", "geometry", self._w, f"{w}x{h}+{x}+{y}")
+            self._fs_mode = "window"
+        except Exception:
+            # no `wm manage`: the main window goes fullscreen and the player covers it
+            try:
+                self.tk.call("wm", "forget", self._w)
+            except tk.TclError:
+                pass
+            self._cover_window(True)
+            self._fs_mode = "cover"
+            self.place(in_=app, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
+        self.fs_btn.configure(image=ctk_icon("shrink", 20, BOARD_TEXT))
+        try:
+            app.update_idletasks()
+            tk.Misc.lift(self)
+            self.focus_force()          # keys (Esc, Space, F) come to the player's window
+        except tk.TclError:
+            pass
+        if self.state == "playing":
+            self._hide_poster()
+        self._draw_poster(fast=True)
+        self._show_bar()
+        self._motion()
+        self._fs_pointer = None
+        self._watch_pointer()
+
+    def _cover_window(self, on):
+        """Fallback fullscreen: the main window itself, done with Windows where possible (Tk's
+        -fullscreen gets the size wrong under display scaling)."""
         app = self.app
         if sys.platform == "win32":
             try:
@@ -561,26 +759,121 @@ class PlayerPanel(tk.Frame):
                 return
             except Exception:
                 pass
-        app.attributes("-fullscreen", on)
+        try:
+            app.attributes("-fullscreen", on)
+        except tk.TclError:
+            pass
 
-    def toggle_fullscreen(self):
+    def exit_fullscreen(self):
+        """Back into the card, exactly where it was.
+
+        The flag is cleared first, so every exit path (button, F, Esc, stop(),
+        close(), collapse) ends up restored even if a later step fails.
+        """
+        if not self.fullscreen:
+            return
+        self.fullscreen = False
+        self._cancel_click()
+        for job in ("_fs_resize_job", "_hide_job", "_pointer_job"):
+            if getattr(self, job) is not None:
+                try:
+                    self.after_cancel(getattr(self, job))
+                except tk.TclError:
+                    pass
+                setattr(self, job, None)
         app = self.app
-        self.fullscreen = not self.fullscreen
-        self._set_window_fullscreen(self.fullscreen)
-        if self.fullscreen:
-            # width/height 0: dock() may have left a fixed size that would add to the window's
-            self.place(in_=app, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
-            self.lift()
-            self._motion()
-        else:
-            if self._hide_job:
-                self.after_cancel(self._hide_job)
-                self._hide_job = None
-            self._show_bar()
+        mode, self._fs_mode = self._fs_mode, None
+        if not app.winfo_exists():
+            # Window is already gone (WM close): nothing left to restore or
+            # re-dock, and touching the widgets would raise TclError.
+            return
+        self._show_bar()
+        self.fs_btn.configure(image=ctk_icon("expand", 20, BOARD_TEXT))
+        if mode == "window":
+            try:
+                self.tk.call("wm", "forget", self._w)
+            except tk.TclError:
+                pass
+        elif mode == "cover":
+            self._cover_window(False)
+        try:
             if self.docked_in is not None:
-                self.place(in_=self.docked_in, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
-                self.lift()
-        self.fs_btn.configure(image=ctk_icon("shrink" if self.fullscreen else "expand", 20, BOARD_TEXT))
+                self.place_forget()
+                self.dock(self.docked_in)
+            else:
+                self.place_forget()
+            app.update_idletasks()
+            if mode == "window":
+                app.focus_force()       # the main window is the active one again
+        except tk.TclError:
+            pass
+        self._draw_poster(fast=True)
+        if self.on_close_fullscreen is not None:
+            try:
+                self.on_close_fullscreen()
+            except Exception:
+                pass
+
+    def _any_menu_open(self):
+        """True when a speed/quality Chip dropdown is open. The viewable check
+        catches a menu closed by an outside click; the flag (set in Chip._open
+        and cleared in Chip._pick) covers menus whose toplevel does not report
+        itself as viewable."""
+        for chip in (getattr(self, "speed", None), getattr(self, "quality", None)):
+            if chip is None:
+                continue
+            menu = getattr(chip, "menu", None)
+            if menu is None:
+                continue
+            try:
+                if menu.winfo_viewable():
+                    return True
+            except Exception:
+                pass
+            try:
+                if menu.winfo_ismapped():
+                    return True
+            except Exception:
+                pass
+        return bool(getattr(self, "_chip_menu_open", False))
+
+    def _pointer_over_bar(self):
+        """True when the pointer is over the control bar or one of its children."""
+        try:
+            x, y = self.app.winfo_pointerx(), self.app.winfo_pointery()
+            w = self.app.winfo_containing(x, y)
+        except Exception:
+            return False
+        while w is not None:
+            if w is self.bar:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def _watch_pointer(self):
+        """Fullscreen: wake the bar when the pointer moves. Over the video the pointer is on
+        mpv's window, which passes clicks through to Tk but not motion, so <Motion> never
+        fires there and a hidden bar could never come back: the pointer is read instead."""
+        self._pointer_job = None
+        if not self.fullscreen:
+            return
+        try:
+            p = self.winfo_pointerxy()
+        except tk.TclError:
+            return
+        if p != self._fs_pointer:
+            if self._fs_pointer is not None:
+                self._motion()
+            self._fs_pointer = p
+        self._pointer_job = self.after(80, self._watch_pointer)
+
+    def _set_cursor_hidden(self, hidden):
+        """The pointer over the video is mpv's to draw: Tk's cursor="none" doesn't reach it."""
+        if hidden == self._cursor_hidden:
+            return
+        self._cursor_hidden = hidden
+        if self.player:
+            self.player.set("cursor_autohide", "always" if hidden else "no")
 
     def _motion(self, _=None):
         """Fullscreen: the bar and pointer show on movement, hide after a quiet moment."""
@@ -592,21 +885,84 @@ class PlayerPanel(tk.Frame):
         self._hide_job = self.after(2600, self._hide_bar)
 
     def _show_bar(self):
-        if not self.bar.winfo_ismapped():
+        """In the card the bar sits under the video; fullscreen it floats over the video's
+        bottom edge, so showing and hiding it never resizes the video (each resize made mpv
+        redraw at a new size: the picture jumped every time the bar came and went)."""
+        manager = self.bar.winfo_manager()
+        if self.fullscreen:
+            if manager == "pack":
+                self.bar.pack_forget()
+            if manager != "place":
+                self.bar.place(in_=self, x=0, rely=1, y=0, anchor="sw", relwidth=1,
+                               height=round(BAR_H * self.sc))
+            tk.Misc.lift(self.bar)
+        elif manager != "pack":
+            if manager == "place":
+                self.bar.place_forget()
             self.bar.pack(side="bottom", fill="x", before=self.video)
-        self.video.configure(cursor="")
-        self.poster.configure(cursor="")
+        for w in (self, self.video, self.poster, self.bar):
+            try:
+                w.configure(cursor="")
+            except tk.TclError:
+                pass
+        self._set_cursor_hidden(False)
 
     def _hide_bar(self):
         self._hide_job = None
-        if self.fullscreen and self.player and not self.player.get("pause", True):
-            self.bar.pack_forget()
-            self.video.configure(cursor="none")
-            self.poster.configure(cursor="none")
+        if not self.fullscreen:
+            return
+        # Never strand the user: stay visible while paused, while still
+        # loading/error/idle, while scrubbing, while the pointer is over the
+        # bar, or while a speed/quality dropdown is open.
+        if self.state != "playing":
+            return
+        if not self.player or self.player.get("pause", True):
+            return
+        if getattr(self.seek, "drag", False):
+            return
+        if self._pointer_over_bar():
+            return
+        if self._any_menu_open():
+            return
+        self.bar.place_forget()
+        for w in (self, self.video, self.poster):
+            try:
+                w.configure(cursor="none")
+            except tk.TclError:
+                pass
+        self._set_cursor_hidden(True)
+
+    def _focus_is_textual(self):
+        """True when keyboard focus is in a text field / dropdown, where F,
+        Space and M are typing, not player shortcuts. Escape is exempt: it is
+        checked before this, so it always exits fullscreen."""
+        try:
+            w = self.app.focus_get()
+        except Exception:
+            return False
+        while w is not None:
+            if isinstance(w, (tk.Entry, tk.Text)):
+                return True
+            try:
+                cls = w.winfo_class()
+            except Exception:
+                cls = ""
+            if cls in ("Entry", "Text", "CTkEntry", "CTkTextbox", "CTkComboBox",
+                       "CTkOptionMenu", "TCombobox"):
+                return True
+            w = getattr(w, "master", None)
+        return False
 
     def handle_key(self, event):
         """Keys while the player is open; returns True when used."""
         k = event.keysym
+        # Escape always exits fullscreen, even from an entry, a dropdown or
+        # any other widget — it is checked before the textual-focus guard.
+        if k == "Escape" and self.fullscreen:
+            self.exit_fullscreen()
+            return True
+        if self._focus_is_textual() or self._any_menu_open():
+            return False
         if k == "space":
             self.toggle()
         elif k == "Left":
@@ -614,9 +970,12 @@ class PlayerPanel(tk.Frame):
         elif k == "Right":
             self.nudge(5)
         elif k in ("f", "F"):
-            self.toggle_fullscreen()
-        elif k == "Escape" and self.fullscreen:
-            self.toggle_fullscreen()
+            # F is a toggle, but only when the preview is actually open;
+            # _can_fullscreen() blocks it on idle/error/not-docked/morphing.
+            if self.fullscreen or self._can_fullscreen():
+                self.toggle_fullscreen()
+            else:
+                return False
         elif k in ("m", "M"):
             self._toggle_mute()
         else:

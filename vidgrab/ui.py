@@ -251,7 +251,19 @@ class FlapLabel(ctk.CTkLabel):
             return
         self._frame(0)
 
+    def destroy(self):
+        if self._after:
+            try:
+                self.after_cancel(self._after)
+            except tk.TclError:
+                pass
+            self._after = None
+        super().destroy()
+
     def _frame(self, k, frames=7):
+        if not self.winfo_exists():
+            self._after = None
+            return
         text = self._target
         settled = int(len(text) * k / frames)
         shown = text[:settled] + "".join(random.choice(_FLAP_CHARS) for _ in text[settled:])
@@ -746,6 +758,15 @@ class BoardRow(ctk.CTkFrame):
         self.refresh()
         self.after(60, lambda: self._fill.to(self._base()))
 
+    def destroy(self):
+        if self._bar_job:
+            try:
+                self.after_cancel(self._bar_job)
+            except tk.TclError:
+                pass
+            self._bar_job = None
+        super().destroy()
+
     def _fit_texts(self):
         """Cut title and meta to the column's real width, ending in an ellipsis."""
         width = self.mid.winfo_width()
@@ -790,6 +811,8 @@ class BoardRow(ctk.CTkFrame):
     def _ease_bar(self):
         """Progress glides toward the latest value instead of jumping at each update."""
         self._bar_job = None
+        if not self.winfo_exists():
+            return
         gap = self._bar_target - self._bar_now
         if abs(gap) < 0.002:
             self._bar_now = self._bar_target
@@ -1336,6 +1359,7 @@ class UpdateCard(ctk.CTkFrame):
         self.confirmed = False
         self._anim = None
         self._shown_frac = 0.0
+        self._waiting = False      # the downloader is between retries: bar stays, no failure
         f = self.f
 
         top = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
@@ -1406,7 +1430,10 @@ class UpdateCard(ctk.CTkFrame):
         self._clear()
         self._buttons("Update anyway", "Not now", self._go_anyway, self._later)
 
-    def progress(self, frac):
+    def progress(self, frac, waiting=False):
+        """Download progress. waiting=True is a transient wait (the downloader is between
+        retries): the bar stays where it is and the card does NOT fail — only a final
+        failure (an exception from the download) calls failed()."""
         if not getattr(self, "_bar", None):
             self.title.configure(text=f"Updating to {self.rel.version}")
             self.sub.configure(text="Downloading… keep VidGrab open.", text_color=STEEL)
@@ -1414,10 +1441,19 @@ class UpdateCard(ctk.CTkFrame):
             self._clear()
             self._bar = ctk.CTkProgressBar(self.body, height=6, corner_radius=3, border_width=0,
                                            fg_color=FIELD_HOVER, progress_color=YELLOW)
-            self._bar.set(0)
+            self._bar.set(self._shown_frac)
             self._bar.pack(fill="x", pady=(6, 0))
-            self._pct = ctk.CTkLabel(self.body, text="0%", font=f_status(self), text_color=INK, anchor="w")
+            self._pct = ctk.CTkLabel(self.body, text=f"{self._shown_frac:.0%}", font=f_status(self),
+                                     text_color=INK, anchor="w")
             self._pct.pack(fill="x", pady=(6, 0))
+        if waiting:
+            self._waiting = True
+            self.sub.configure(text="Connection lost — retrying…", text_color=STEEL)
+            return
+        if self._waiting:
+            self._waiting = False
+            self.title.configure(text=f"Updating to {self.rel.version}")
+            self.sub.configure(text="Downloading… keep VidGrab open.", text_color=STEEL)
         self._target = frac
         if not getattr(self, "_ease_job", None):
             self._ease()
@@ -1435,12 +1471,14 @@ class UpdateCard(ctk.CTkFrame):
             self._ease_job = self.after(16, self._ease)
 
     def installing(self):
+        self._waiting = False
         self._target = 1.0
         self._ease()
         self.title.configure(text="Installing")
         self.sub.configure(text="VidGrab restarts in a moment.", text_color=STEEL)
 
     def failed(self, msg):
+        self._waiting = False
         self._bar = None
         self.title.configure(text="The update didn't finish")
         self.sub.configure(text=msg, text_color=ERROR_TEXT)
@@ -1463,12 +1501,23 @@ class UpdateCard(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ motion
     def _slide_in(self):
-        self.update_idletasks()
-        h = self.winfo_reqheight() + 40
+        if self._anim:
+            self._anim.cancel()
+            self._anim = None
+        # Park below the window at once, so the first paint doesn't show the card at rest;
+        # the slide starts from after_idle, once pending geometry has settled, instead of
+        # forcing the whole window through update_idletasks() here.
+        self.place_configure(y=10000)
 
-        def step(p):
-            self.place_configure(y=round(-24 + h * (1 - p)))
-        self._anim = Animator(self, 420, step, ease=ease_out_expo)
+        def start():
+            if not self.winfo_exists():
+                return
+            h = self.winfo_reqheight() + 40
+
+            def step(p):
+                self.place_configure(y=round(-24 + h * (1 - p)))
+            self._anim = Animator(self, 420, step, ease=_ease_out, flush=True)
+        self.after_idle(start)
 
     def _slide_out(self):
         if self._anim:
@@ -1780,6 +1829,12 @@ class App(ctk.CTk):
         self._thumb_anim = self._thumb_frame = self._reveal_anim = None
         self._stub_loading = False
         self._stub_anim = None
+        self._stub_pending = False    # _preview_ok landed mid-slide: ease to the new height once it ends
+        self._opening_stub = False    # between pack and Animator: _sync_wrap must not snap the card
+        self._frame_fallback_job = None   # _collapse_preview's after(350) fallback, if one is pending
+        self._prewarm_iconic_until = 0.0  # don't prewarm until a beat after a restore
+        self._ind_pending = False     # a _move_indicator resync is already queued
+        self._fit_stage_pending = False   # a _fit_stage resync is already queued
         self._last_urls = []          # links in the box at the last look (to spot a new paste)
         self._stub_closing = False
         self._blank_thumb = None
@@ -1844,7 +1899,8 @@ class App(ctk.CTk):
         self.show("Download")
         if not self.settings.get("welcomed"):
             self.welcome = Welcome(self)
-        self.player_panel = PlayerPanel(self, self.f)
+        self.player_panel = PlayerPanel(self, self.f,
+                                        on_close_fullscreen=self._player_fs_exited)
         self.bind_all("<KeyPress>", self._player_keys, add="+")
         self.after(100, self._poll)
 
@@ -1893,7 +1949,11 @@ class App(ctk.CTk):
         if sys.platform != "win32":
             return
         try:
-            dark = ctypes.c_int(1 if ctk.get_appearance_mode() == "Dark" else 0)
+            dark_mode = ctk.get_appearance_mode() == "Dark"
+            if getattr(self, "_titlebar_dark", None) == dark_mode:
+                return      # same mode: no DwmSetWindowAttribute, no FRAMECHANGED taskbar flash
+            self._titlebar_dark = dark_mode
+            dark = ctypes.c_int(1 if dark_mode else 0)
             hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
             for attr in (20, 19):          # DWMWA_USE_IMMERSIVE_DARK_MODE (and its pre-20H1 id)
                 if ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -1937,7 +1997,20 @@ class App(ctk.CTk):
         self.indicator = tk.Frame(bar, bg=YELLOW, bd=0, highlightthickness=0)
         self._ind_pos = None
         self._ind_anim = None
-        bar.bind("<Configure>", lambda e: self.after_idle(self._move_indicator, False), add="+")
+        bar.bind("<Configure>", lambda e: self._move_indicator_soon(), add="+")
+
+    def _move_indicator_soon(self):
+        """One resync per <Configure> storm: after_idle would queue one callback per event."""
+        if self._ind_pending:
+            return
+        self._ind_pending = True
+        self.after_idle(self._move_indicator_idle)
+
+    def _move_indicator_idle(self):
+        self._ind_pending = False
+        if not self.winfo_ismapped() or self.winfo_width() <= 1:
+            return
+        self._move_indicator(False)
 
     def _tab_spot(self, name):
         holder = self.tabs[name][1]
@@ -1998,6 +2071,10 @@ class App(ctk.CTk):
         for n, (btn, _holder) in self.tabs.items():
             btn.configure(text_color="#F2F2F0" if n == name else "#A4A9AE")
         if name != "Download" and self._expanded:
+            # Leaving the Download tab while fullscreen would leave the panel
+            # covering a tab it no longer belongs to: exit first, then pause.
+            if self.player_panel.fullscreen:
+                self.player_panel.exit_fullscreen()
             self.player_panel.pause()
         self._move_indicator(animate=prev is not None)
         if name == "Download":
@@ -2089,8 +2166,7 @@ class App(ctk.CTk):
         self.stage = tk.Frame(self.stub, bg=_mode_pick(PASS), bd=0, highlightthickness=0, height=1)
         self.stage.pack_propagate(False)
         ctk.AppearanceModeTracker.add(lambda m: self.stage.configure(bg=_mode_pick(PASS)), self.stage)
-        v.bind("<Configure>", lambda e: self._expanded and not self._stage_anim and self.after_idle(self._fit_stage),
-               add="+")
+        v.bind("<Configure>", lambda e: self._fit_stage_soon(), add="+")
 
         save = ctk.CTkFrame(v, fg_color="transparent", corner_radius=0)
         save.pack(fill="x", pady=(12, 16))
@@ -2136,7 +2212,7 @@ class App(ctk.CTk):
 
     def _sync_wrap(self):
         """Outside its own open/close animation the card's frame is exactly the card's height."""
-        if self._stub_anim is None and self.stub_wrap.winfo_manager():
+        if self._stub_anim is None and not self._opening_stub and self.stub_wrap.winfo_manager():
             h = self.stub.winfo_reqheight()
             if h > 1 and abs(self.stub_wrap.winfo_reqheight() - h) > 0:
                 self.stub_wrap.configure(height=h)
@@ -2433,6 +2509,7 @@ class App(ctk.CTk):
             self._pulse_job = None
 
     def _show_stub(self, title, meta, img, error, details="", loading=False):
+        self._collapsed_geom = self._expanded_geom = None   # new words: cached card layouts are stale
         title = _short(title, 120)
         if _RTL.search(title):
             self.pv_title.configure(text=_wrap_visual(title, self.f.heading, 550),
@@ -2546,7 +2623,11 @@ class App(ctk.CTk):
         closing = self._stub_anim is not None and self._stub_closing
         shown = wrap.winfo_manager() and not closing
         if shown and self._stub_anim:
-            return                    # already on its way: it aims at the card's live height
+            # Already on its way: the slide aims at a frozen target now, so a height
+            # change landing mid-slide waits and eases once, at the end, instead of
+            # jumping the endpoint under the running animation.
+            self._stub_pending = True
+            return
         start = 1
         if shown:
             start = wrap.winfo_height()
@@ -2555,8 +2636,13 @@ class App(ctk.CTk):
             # otherwise the close would finish and take the new preview with it
             self._stub_anim.cancel()
             self._stub_anim = None
+            self._stub_pending = False
             start = max(1, wrap.winfo_height())
         self._stub_closing = False
+        # Set before any pack/configure below: the pack fires a <Configure> which used to
+        # reach _sync_wrap (via update_idletasks) and snap the card to full height before
+        # the Animator existed, then the animator snapped it back to 1 px.
+        self._opening_stub = True
         gap = round(12 * _scale(self))
         fresh = not wrap.winfo_manager()
         if fresh:
@@ -2567,12 +2653,15 @@ class App(ctk.CTk):
         pad0 = wrap.pack_info().get("pady", 0)
         pad0 = int(pad0[0] if isinstance(pad0, tuple) else str(pad0).split()[0])
         self.update_idletasks()
-        if shown and abs(self.stub.winfo_reqheight() - start) <= 2:
+        # Freeze the slide's target once: re-reading reqheight every frame let a preview
+        # landing mid-slide move the endpoint under the animation.
+        target = self.stub.winfo_reqheight()
+        if shown and abs(target - start) <= 2:
+            self._opening_stub = False
             self._sync_wrap()
             return
 
         def step(p):
-            target = self.stub.winfo_reqheight()
             wrap.configure(height=max(1, round(start + (target - start) * p)))
             if pad0 != gap:          # the gap above the card opens with it
                 wrap.pack_configure(pady=(round(_lerp(pad0, gap, p)), 0))
@@ -2580,14 +2669,21 @@ class App(ctk.CTk):
 
         def done():
             self._stub_anim = None
+            self._opening_stub = False
             self._sync_wrap()
-            self._pin_board("stub", False)
+            settle(self)             # the slide's only settle (no per-frame flush: _card_moved
+            self._pin_board("stub", False)   # already settles geometry each frame for the curtain)
+            if self._stub_pending:
+                self._stub_pending = False
+                self._open_stub()
         self._pin_board("stub", True)
         self._stub_anim = Animator(self, 300 if not shown else 220, step, ease=_ease_out, done=done,
-                                   name="stub-open", flush=True)
+                                   name="stub-open")
 
     def _hide_stub(self):
         self._preview_token += 1
+        self._stub_pending = False
+        self._opening_stub = False
         self._collapse_preview(stop=True)
         self._stop_pulse()
         self._video_opts, self._audio_opts, self._play_srcs = [], [], []
@@ -2619,6 +2715,14 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------------ in-window player
     def _toggle_preview(self):
+        if self._stage_anim or self._reveal_anim:
+            return          # a morph or the 110 ms button fade owns the card right now
+        if self.player_panel.fullscreen:
+            # First click exits fullscreen; a second click then collapses.
+            # Starting a morph while the panel covers the whole window would
+            # undock it mid-fullscreen and strand the curtain/board state.
+            self.player_panel.exit_fullscreen()
+            return
         if self._expanded:
             self._collapse_preview()
         else:
@@ -2663,8 +2767,6 @@ class App(ctk.CTk):
             self._stub_spacer.grid(row=4, column=1)
             # rowspan=1: Tk keeps the collapsed layout's rowspan=3 otherwise and centres it in the spacer
             self.watch_btn.grid(row=3, column=1, rowspan=1, sticky="nw", padx=0, pady=(16, 0))
-            width = max(200, int((self.stub.winfo_width() - (stage_w or self.stage.winfo_reqwidth()) - 70)
-                                 / _scale(self)))
         else:
             self.stage.pack_forget()
             head.pack(fill="x", padx=14, pady=14)
@@ -2674,6 +2776,13 @@ class App(ctk.CTk):
             self.thumb.grid(row=0, column=0, rowspan=3, padx=(0, 18))
             if self._play_srcs:
                 self.watch_btn.grid(row=0, column=2, rowspan=3, padx=(12, 0), pady=0, sticky="")
+        # Settle the packs above first: stub/stage widths are only real after this, and the
+        # wraplength below must be computed from the laid-out widths, not stale ones.
+        settle(self)
+        if side:
+            width = max(200, int((self.stub.winfo_width() - (stage_w or self.stage.winfo_reqwidth()) - 70)
+                                 / _scale(self)))
+        else:
             width = 560
         for lbl in (self.pv_title, self.pv_meta, self.pv_details):
             lbl.configure(wraplength=width)
@@ -2681,21 +2790,56 @@ class App(ctk.CTk):
     def _size_stage(self, w, h):
         self.stage.configure(width=max(1, round(w)), height=max(1, round(h)))
 
+    def _fit_stage_soon(self):
+        """One resync per <Configure> storm, while the player is open and not morphing."""
+        if self.player_panel is not None and self.player_panel.fullscreen:
+            return
+        if not self._expanded or self._stage_anim or self._fit_stage_pending:
+            return
+        self._fit_stage_pending = True
+        self.after_idle(self._fit_stage_idle)
+
+    def _fit_stage_idle(self):
+        self._fit_stage_pending = False
+        self._fit_stage()
+
     def _fit_stage(self):
-        if self._expanded and not self._stage_anim:
+        view = self.views["Download"]
+        # Never resize the stage while fullscreen: the panel is covering the
+        # whole window, not the stage, and _stage_size() (based on the view
+        # height) would be wrong for it.
+        if self.player_panel is not None and self.player_panel.fullscreen:
+            return
+        if (self._expanded and not self._stage_anim and view.winfo_ismapped()
+                and view.winfo_width() > 1):
             self._size_stage(*self._stage_size())
+
+    def _player_fs_exited(self):
+        """PlayerPanel's on_close_fullscreen callback: the window is back to
+        its saved size, so re-fit the stage to that size."""
+        if self._expanded and not self._stage_anim:
+            self._fit_stage()
 
     def _expand_preview(self):
         """The words fade out where they are, the thumbnail grows into the player, and the
         words fade back in beside it: nothing jumps from one layout to the other."""
+        if self._stage_anim or self._reveal_anim:
+            return          # a morph or the 110 ms button fade owns the card right now
         if self._expanded or not self._play_srcs:
             return
         self._expanded = True
         self._stage_token += 1
         token = self._stage_token
+        if self._frame_fallback_job:     # a collapse's shrink fallback is still pending
+            try:
+                self.after_cancel(self._frame_fallback_job)
+            except tk.TclError:
+                pass
+            self._frame_fallback_job = None
         if self._stub_anim:          # still opening: finish it now
             self._stub_anim.cancel()
             self._stub_anim = None
+            self._opening_stub = False
             self._pin_board("stub", False)
         self._sync_wrap()
         w1, h1 = self._stage_size()
@@ -2723,9 +2867,20 @@ class App(ctk.CTk):
         thumbnail, and the words fade in at their row again. stop=True: at once, no animation
         (a new link, or the card closing)."""
         panel = self.player_panel
+        if panel.fullscreen and not stop:
+            # Exit fullscreen first (which re-docks the panel); a second Hide
+            # click then collapses. panel.stop() below already exits for stop=True.
+            panel.exit_fullscreen()
+            return
         if stop and panel:
             panel.stop()
             self._panel_url = None
+        if self._frame_fallback_job:
+            try:
+                self.after_cancel(self._frame_fallback_job)
+            except tk.TclError:
+                pass
+            self._frame_fallback_job = None
         if not self._expanded:
             return
         self._expanded = False
@@ -2757,6 +2912,7 @@ class App(ctk.CTk):
         if not self.stage.winfo_manager():
             # still fading the words out to expand: the player never opened, fade them back
             panel.undock()
+            self._panel_url = None      # it never played: the next expand loads it fresh
             self._fade_words(True, 200, parts="button")
             self._fade_badge(True, 200)
             return
@@ -2775,7 +2931,11 @@ class App(ctk.CTk):
                 self._hero_from = img
             go("frame")
         panel.capture_frame_async(got)
-        self.after(350, lambda: go("frame"))      # mpv busy: shrink from the poster instead
+
+        def _fallback():
+            self._frame_fallback_job = None
+            go("frame")
+        self._frame_fallback_job = self.after(350, _fallback)   # mpv busy: shrink from the poster instead
         self._fade_words(False, 110, parts="button", done=lambda: go("faded"))
 
     def _rect_in_card(self, w):
@@ -2828,8 +2988,9 @@ class App(ctk.CTk):
             """The real card, straight to its new layout (out of sight behind the curtain)."""
             if expand:
                 self.watch_btn.configure(text="Hide preview")
-                self._size_stage(*self._stage_size())
-                self._layout_preview(side=True)
+                w1, h1 = self._stage_size()
+                self._size_stage(w1, h1)
+                self._layout_preview(side=True, stage_w=w1)
             else:
                 self._layout_preview(side=False)
                 self.watch_btn.configure(text="Watch preview")
@@ -2843,15 +3004,17 @@ class App(ctk.CTk):
             self._collapsed_geom = (h0, r0, words0, vw)     # where the shrink will land later
         big_key = (vw, self._stage_size(), self._probed_url)
         big = self._expanded_geom
-        if not expand and geom is not None and geom[3] == vw:
+        if not expand and geom is not None and geom[3] == vw and state is None:
             # the small card as measured when the player opened: laying it out again costs
             # ~70 ms (the thumbnail, the button, the words rewrapping), done at the end instead
             hc1, r1, words1, _ = geom
             late = True
-        elif expand and big is not None and big[3] == big_key:
+        elif expand and big is not None and big[3] == big_key and state is None:
             hc1, r1, words1, _ = big     # this video was open at this size before: same layout
             late = True
         else:
+            # a turn-around (state is not None) never trusts the cache: relayout and measure
+            # once, after the settle, before the Animator, and freeze that target
             relayout()
             hc1 = stub.winfo_height()
             r1 = self._rect_in_card(self.stage if expand else self.thumb)
@@ -2894,8 +3057,21 @@ class App(ctk.CTk):
             if expand:
                 panel.dock(self.stage)
             settle(self)
-            # a beat for the video window to paint at its place before the curtain lifts
-            self.after(40 if drawn else 0, finish)
+            if not drawn:
+                finish()
+                return
+            # Paint-synced lift (was: a fixed 40 ms beat, which either cut the first frame
+            # short or waited past it). The poster is drawn at its final size now, and the
+            # curtain lifts only once the event loop has painted it; the video window gets
+            # the same beat to repaint in place. No true "first playing frame" hook reaches
+            # ui.py — preview.py owns the playing event — so poster-drawn-at-final-size
+            # plus an after_idle paint flush is the condition used here.
+            if expand and panel.poster.winfo_ismapped():
+                try:
+                    panel._draw_poster()
+                except Exception:
+                    pass
+            self.after_idle(finish)
 
         def finish():
             if token != self._stage_token:
@@ -2903,6 +3079,7 @@ class App(ctk.CTk):
             # the curtain goes first, drawn words and all: clearing them before it went showed
             # the card without its words for a frame or two
             self._pin_board("stage", False)          # the real card and board come back
+            self._fit_stage()            # the stage is exactly its final size before the words return
             self._clear_word_items()
             self._hide_hero()
             self._fade_words(True, 200, parts="button")
@@ -3316,12 +3493,21 @@ class App(ctk.CTk):
             return
         self._updating = True
         self.update_btn.configure(state="disabled")
-        card.progress(0.0)
+        # Try again resumes from the .part file (updater.download's job): keep the bar where
+        # the last attempt left it instead of easing it back to zero first.
+        card.progress(getattr(card, "_shown_frac", 0.0))
 
-        def progress(frac):
+        def progress(frac, *args, **kwargs):
+            # Tolerates both the current updater (progress(frac)) and a resumable one
+            # (progress(frac, waiting=True) or progress(frac, waiting=...)).
+            waiting = bool(kwargs.get("waiting", args[0] if args else False))
+
             def show():
-                self.update_lbl.configure(text=f"Downloading {rel.version}… {frac:.0%}", text_color=INK)
-                card.progress(frac)
+                if waiting:
+                    self.update_lbl.configure(text=f"Waiting to retry {rel.version}…", text_color=INK)
+                else:
+                    self.update_lbl.configure(text=f"Downloading {rel.version}… {frac:.0%}", text_color=INK)
+                card.progress(frac, waiting=waiting)
             self._call(show)
 
         def work():
@@ -3419,7 +3605,27 @@ class App(ctk.CTk):
             self._seen_version, self._seen_at = v, now
             return
         if (now - self._seen_at > 0.8 and self._current == "Download" and not self._board_pins
-                and not self._stub_anim and not self.intro and self.focus_displayof() is not None):
+                and not self._stub_anim and not self.intro and self.focus_displayof() is not None
+                and not (self.update_card and getattr(self.update_card, "_anim", None))):
+            if sys.platform == "win32":
+                # snapshot() takes the slow PrintWindow path when we aren't the foreground
+                # window (theme.snapshot's own test), so only prewarm while foreground and
+                # not iconic; after a restore, give the window a beat to repaint first
+                try:
+                    user32 = ctypes.windll.user32
+                    user32.GetParent.restype = ctypes.c_void_p
+                    user32.GetForegroundWindow.restype = ctypes.c_void_p
+                    user32.IsIconic.argtypes = [ctypes.c_void_p]
+                    hwnd = user32.GetParent(self.winfo_id())
+                    if user32.IsIconic(hwnd):
+                        self._prewarm_iconic_until = now + 1.0
+                        return
+                    if now < self._prewarm_iconic_until:
+                        return
+                    if user32.GetForegroundWindow() != hwnd:
+                        return
+                except Exception:
+                    pass
             self.curtain.prewarm()
 
     def _draw_link_line(self, focused):
