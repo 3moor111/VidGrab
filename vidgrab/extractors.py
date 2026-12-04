@@ -228,6 +228,88 @@ class VidaraIE(InfoExtractor):
         }
 
 
+class StreamtapeIE(InfoExtractor):
+    """streamtape.com and its mirrors. The page builds the video link in JS from string pieces
+    (`'//streamtape.com/get_vid' + ('xcdeo?id=...').substring(1).substring(2)`), with decoy
+    copies next to the real one, so neither yt-dlp nor the page scanner finds it."""
+    IE_NAME = "Streamtape"
+    _MIRRORS = ("streamtape.com", "streamtape.net", "streamtape.to")
+    _VALID_URL = (
+        r"https?://(?:www\.)?(?P<host>(?:streamtape|strtape|strcloud|streamta|stape|tapecontent|scloud"
+        r"|streamadblock(?:plus|er)?|shavetape|adblocktape|antiadtape|tapeblocker|tapewithadblock"
+        r"|tapeadvertisement|watchadsontape|streamtapeadblock)[a-z]*\.[a-z]{2,6})"
+        r"/(?:e|v)/(?P<id>[a-zA-Z0-9]{8,20})"
+    )
+
+    _ASSIGN = re.compile(r"""getElementById\(\s*['"](?P<el>[\w-]+)['"]\s*\)\.innerHTML\s*=\s*(?P<expr>[^;\n]+)""")
+    _PIECE = re.compile(r"""\(?\s*(['"])(?P<s>.*?)\1\s*\)?(?P<subs>(?:\s*\.\s*substring\(\s*\d+\s*\))*)""")
+
+    @classmethod
+    def _eval(cls, expr):
+        """Evaluate a concatenation of quoted strings with chained .substring(n) calls."""
+        out = []
+        for m in cls._PIECE.finditer(expr):
+            s = m.group("s")
+            for n in re.findall(r"substring\(\s*(\d+)", m.group("subs")):
+                s = s[int(n):]
+            out.append(s)
+        return "".join(out)
+
+    def _real_extract(self, url):
+        host, video_id = self._match_valid_url(url).group("host", "id")
+        webpage = urlh = None
+        for i, h in enumerate(dict.fromkeys([host, *self._MIRRORS])):
+            webpage, urlh = self._download_webpage_handle(
+                f"https://{h}/e/{video_id}", video_id, f"Opening player on {h}",
+                headers={**_UA_PAGE_HEADERS, "Referer": f"https://{h}/"}, impersonate=True,
+                fatal=False, expected_status=404) or (None, None)
+            if webpage and "robotlink" in webpage:
+                host = h
+                break
+        if not webpage or "robotlink" not in webpage:
+            raise ExtractorError("Video not found or removed from Streamtape", expected=True)
+        page_url = urlh.url
+        # The real link is the last 'robotlink' assignment; the others are decoys.
+        links = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
+                 if "get_video" in self._eval(m.group("expr"))]
+        robot = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
+                 if m.group("el") == "robotlink"]
+        link = next((x for x in reversed(robot) if "get_video" in x), None) or (links[-1] if links else None)
+        if not link:
+            raise ExtractorError("Streamtape changed its player page; VidGrab needs an update to read it",
+                                 expected=True)
+        link = urljoin("https://", link.strip())
+        if "&stream=" not in link:
+            link += "&stream=1"
+        headers = {**_UA_PAGE_HEADERS, "Referer": page_url}
+        # get_video redirects to the file on a tapecontent server; resolve it now so a dead link
+        # fails here with a clear message instead of a stalled download.
+        final, size = link, None
+        resp = self._request_webpage(
+            link, video_id, "Resolving video link", fatal=False, headers=headers, impersonate=True,
+            expected_status=lambda s: s < 500)
+        if resp:
+            if resp.status >= 400:
+                raise ExtractorError(f"Streamtape refused the video link (HTTP {resp.status})", expected=True)
+            final = resp.url
+            size = int_or_none(resp.headers.get("Content-Length"))
+            resp.close()
+        title = (self._html_search_meta(("og:title", "twitter:title"), webpage, default=None)
+                 or self._html_search_regex(r"""<h2[^>]*>([^<]+)</h2>""", webpage, "title", default=None)
+                 or video_id).strip()
+        title = re.sub(r"\.(?:mp4|mkv|mov|avi|webm|m4v)$", "", title, flags=re.I) or video_id
+        return {
+            "id": video_id,
+            "title": title,
+            "url": final,
+            "ext": "mp4",
+            "filesize": size,
+            "thumbnail": self._html_search_meta(("og:image", "twitter:image"), webpage, default=None),
+            "http_headers": headers,
+            "webpage_url": f"https://{host}/v/{video_id}",
+        }
+
+
 class AbyssIE(InfoExtractor):
     """abyss.to (Hydrax) players. The video list and each file's start are encrypted:
     vidgrab.abyss reads, downloads and decrypts them."""
@@ -392,7 +474,7 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
             frame_url = urljoin(page_url, src)
             if not frame_url or not frame_url.startswith("http"):
                 continue
-            for ie in (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE):
+            for ie in (DoodStreamIE, LuluStreamIE, StreamtapeIE, VidaraIE, AbyssIE):
                 if ie.suitable(frame_url):
                     return self.url_result(frame_url, ie.ie_key())
             if self._downloader and any(
@@ -524,7 +606,7 @@ class TwitterRelayIE(_TwitterIE):
         return formats
 
 
-CUSTOM_IES = (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE, TwitterRelayIE, PageScannerIE)
+CUSTOM_IES = (DoodStreamIE, LuluStreamIE, StreamtapeIE, VidaraIE, AbyssIE, MegaIE, TwitterRelayIE, PageScannerIE)
 
 
 def register(ydl):
@@ -534,7 +616,7 @@ def register(ydl):
 
 def match(url: str):
     """ie_key of the file-host extractor for this URL (they get gentler, browser-like downloads), else None."""
-    for ie in (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE):
+    for ie in (DoodStreamIE, LuluStreamIE, StreamtapeIE, VidaraIE, AbyssIE, MegaIE):
         if ie.suitable(url):
             return ie.ie_key()
     return None
