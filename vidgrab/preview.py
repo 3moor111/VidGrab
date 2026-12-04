@@ -689,6 +689,18 @@ class PlayerPanel(tk.Frame):
             if v > 0 and self.player.get("mute", False):
                 self._toggle_mute()
 
+    def nudge_volume(self, step):
+        """Arrow keys: raise or lower the volume by step (0-100), moving the slider with it.
+        In fullscreen the bar shows for a moment so the change is visible."""
+        if not self.player:
+            return
+        v = max(0, min(100, round(self.vol.get()) + step))
+        self.vol.set(v)
+        self.player.set("volume", float(v))
+        if step > 0 and self.player.get("mute", False):
+            self._toggle_mute()
+        self._motion()
+
     def _toggle_mute(self):
         if not self.player:
             return
@@ -991,6 +1003,16 @@ class PlayerPanel(tk.Frame):
             self.nudge(-5)
         elif k == "Right":
             self.nudge(5)
+        elif k in ("Up", "Down"):
+            # only with a video open, and not when a focused control (a dropdown opens on Down)
+            # wants the arrow itself
+            try:
+                focused_control = str(event.widget.cget("takefocus")) == "1"
+            except Exception:
+                focused_control = False
+            if not self.player or self.state == "idle" or focused_control:
+                return False
+            self.nudge_volume(5 if k == "Up" else -5)
         elif k in ("f", "F"):
             # F is a toggle, but only when the preview is actually open;
             # _can_fullscreen() blocks it on idle/error/not-docked/morphing.
