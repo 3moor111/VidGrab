@@ -185,12 +185,28 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
 
 
 class VidaraIE(InfoExtractor):
-    """vidara.to: the player page fetches the stream from a JSON API, so no link is in the HTML."""
+    """vidara.to: the player page fetches the stream from a JSON API, so no link is in the HTML.
+
+    Vidara also serves its player under unbranded mirror domains (oafsuwb.com, ...). Known ones
+    are listed here; any other is recognised by PageScannerIE from the player page itself.
+    """
     IE_NAME = "Vidara"
-    _VALID_URL = r"https?://(?:www\.)?(?P<host>vidara\.[a-z]{2,6})/(?:e|v|d|embed)/(?P<id>[a-zA-Z0-9]+)"
+    _VALID_URL = (r"https?://(?:www\.)?(?P<host>vidara\.[a-z]{2,6}|oafsuwb\.com)"
+                  r"/(?:e|v|d|embed)/(?P<id>[a-zA-Z0-9]+)")
+    _PAGE_URL = re.compile(r"https?://(?P<host>[^/?#]+)/(?:e|v|d|embed)/(?P<id>[a-zA-Z0-9]+)")
+
+    @staticmethod
+    def is_player(webpage):
+        return bool(webpage) and '"/api/stream"' in webpage and (
+            'abouttext:"Vidara"' in webpage or "vidara." in webpage)
 
     def _real_extract(self, url):
         host, video_id = self._match_valid_url(url).group("host", "id")
+        return VidaraIE._info_for(self, host, video_id)
+
+    @staticmethod
+    def _info_for(self, host, video_id):
+        """Stream info from the player's API on `host`; `self` is the extractor doing the work."""
         page_url = f"https://{host}/e/{video_id}"
         headers = {**_UA_PAGE_HEADERS, "Referer": page_url, "Origin": f"https://{host}"}
         data = self._download_json(
@@ -465,6 +481,9 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
         page_url = urlh.url
         if AbyssIE.is_player(webpage):
             return AbyssIE._info_from_player(self, webpage, page_url, video_id, url)
+        vidara = VidaraIE._PAGE_URL.match(page_url)
+        if vidara and VidaraIE.is_player(webpage):
+            return VidaraIE._info_for(self, *vidara.group("host", "id"))
         info = self._info_from_page(webpage, page_url, video_id)
         if info:
             return info
@@ -489,6 +508,9 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
                 if info["title"] == video_id:
                     info["title"] = self._title_from(webpage, video_id)
                 return info
+            vidara = VidaraIE._PAGE_URL.match(frame_url)
+            if vidara and VidaraIE.is_player(frame):
+                return VidaraIE._info_for(self, *vidara.group("host", "id"))
             if frame:
                 info = self._info_from_page(frame, frame_url, video_id)
                 if info:
