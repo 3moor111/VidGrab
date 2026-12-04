@@ -23,7 +23,30 @@ def _ytdlp():
         from yt_dlp.postprocessor.metadataparser import MetadataParserPP  # noqa: F401
         from yt_dlp.utils import DownloadCancelled  # noqa: F401
         from . import extractors  # noqa: F401  (imports yt-dlp's extractor base)
+        _resend_dropped_requests(yt_dlp)
     return yt_dlp
+
+
+def _resend_dropped_requests(yt_dlp):
+    """Some networks reset one request in several. A site check makes many requests, so one
+    usually fails: send a dropped request again instead of failing the whole check."""
+    ydl_cls = yt_dlp.YoutubeDL
+    if getattr(ydl_cls, "_vg_resend", False):
+        return
+    from yt_dlp.networking.exceptions import HTTPError, TransportError
+    plain = ydl_cls.urlopen
+
+    def urlopen(self, req):
+        for n in range(3):
+            try:
+                return plain(self, req)
+            except TransportError as e:
+                if n == 2 or isinstance(e, HTTPError) or not dropped_connection(e):
+                    raise
+                time.sleep(0.5 * (n + 1))
+
+    ydl_cls.urlopen = urlopen
+    ydl_cls._vg_resend = True
 
 
 def warm_up():
@@ -189,8 +212,31 @@ _SIGN_IN = ("sign in to confirm", "authentication is required", "only works when
             "login required", "registered users")
 
 
+# A connection the network dropped mid-request (resets are common on some mobile and ISP
+# networks): worth asking again, since the next try usually gets through.
+# (Not timeouts: each one already waited socket_timeout, so retrying them only stretches a failure.)
+_DROPPED = ("connection reset", "connection aborted", "errno 104", "10054", "remote end closed",
+            "eof occurred in violation", "unexpected_eof")
+NET_RETRIES = 2
+
+
+def dropped_connection(msg) -> bool:
+    low = str(msg).lower()
+    return any(m in low for m in _DROPPED)
+
+
+def worth_retrying(msg) -> bool:
+    # Dailymotion answers a dropped request by retrying with browser impersonation, which fails
+    # where curl_cffi is missing (Android): the plain request usually works on the next try.
+    return dropped_connection(msg) or "impersonate targets are available" in str(msg)
+
+
 def clean_error(msg: str) -> str:
     msg = _ANSI.sub("", str(msg)).replace("ERROR: ", "").strip()
+    if dropped_connection(msg):
+        return "The connection to the site kept dropping. Check your internet and try again."
+    if "impersonate targets are available" in msg:
+        return "This site only answers connections that look like a web browser, which this version can't make."
     msg = re.sub(r"^\[[\w:]+\] (?:[\w.-]+: )?", "", msg)
     if "Unsupported URL" in msg:
         return "This site isn't supported (no video found on the page)."
@@ -220,6 +266,7 @@ class Job:
     size_text: str = ""
     reencode: bool = False   # set after a failed remux: convert the video to H.264 instead
     gentle: bool = False     # set after the host sent bad data: one piece at a time, fresh files
+    net_retries: int = 0     # times tried again after the network dropped the connection
     downloaded: list = field(default_factory=list)   # files written so far, for a clean retry
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
@@ -567,6 +614,18 @@ class DownloadManager:
                 job.detail = "Converting to MP4 (this one needs re-encoding)…"
                 self._emit(job)
                 return self._run(job)
+            if (job.net_retries < NET_RETRIES and not job.cancel_event.is_set()
+                    and worth_retrying(msg)):
+                # The network dropped the connection: try again (a started file resumes).
+                job.net_retries += 1
+                job.detail = "Connection dropped. Trying again…"
+                self._emit(job)
+                if job.cancel_event.wait(_backoff(job.net_retries)):
+                    job.status, job.detail = "cancelled", "Cancelled"
+                    self._emit(job)
+                    return
+                logger.last_error = ""
+                return self._run(job)
             if job.cancel_event.is_set():
                 job.status, job.detail = "cancelled", "Cancelled"
             else:
@@ -702,26 +761,34 @@ def probe(url: str, settings: dict) -> dict:
         if extractors.match(url) and _can_impersonate():   # as the download does (build_options)
             from yt_dlp.networking.impersonate import ImpersonateTarget
             opts["impersonate"] = ImpersonateTarget()
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            extractors.register(ydl)
-            ie_key = extractors.match(url)
+        for attempt in range(NET_RETRIES + 1):
             try:
-                info = ydl.extract_info(url, download=False, ie_key=ie_key)
-            except yt_dlp.utils.DownloadError as e:
-                if ie_key or "Unsupported URL" not in str(e):
-                    raise
-                info = ydl.extract_info(url, download=False, ie_key="PageScanner")
-            info = ydl.sanitize_info(info)
-            # The preview player streams these URLs itself. Sites like TikTok only serve them with
-            # every cookie the session collected, including ones set after the format list was
-            # built (so the formats' own "cookies" field lacks them): keep the full header.
-            # (single-link results such as DoodStream have no format list: the result is the format)
-            for f in info.get("formats") or ([info] if info.get("url") else []):
-                if f.get("url"):
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    extractors.register(ydl)
+                    ie_key = extractors.match(url)
                     try:
-                        f["preview_cookie"] = ydl.cookiejar.get_cookie_header(f["url"]) or None
-                    except Exception:
-                        pass
+                        info = ydl.extract_info(url, download=False, ie_key=ie_key)
+                    except yt_dlp.utils.DownloadError as e:
+                        if ie_key or "Unsupported URL" not in str(e):
+                            raise
+                        info = ydl.extract_info(url, download=False, ie_key="PageScanner")
+                    info = ydl.sanitize_info(info)
+                    # The preview player streams these URLs itself. Sites like TikTok only serve them with
+                    # every cookie the session collected, including ones set after the format list was
+                    # built (so the formats' own "cookies" field lacks them): keep the full header.
+                    # (single-link results such as DoodStream have no format list: the result is the format)
+                    for f in info.get("formats") or ([info] if info.get("url") else []):
+                        if f.get("url"):
+                            try:
+                                f["preview_cookie"] = ydl.cookiejar.get_cookie_header(f["url"]) or None
+                            except Exception:
+                                pass
+                break
+            except yt_dlp.utils.DownloadError as e:
+                # the network dropped the connection: ask the site again
+                if attempt == NET_RETRIES or not worth_retrying(e):
+                    raise
+                time.sleep(_backoff(attempt + 1))
         if info.get("_type") != "playlist" and (info.get("formats") or info.get("url")):
             cached = copy.deepcopy(info)
             if cached.get("formats"):
