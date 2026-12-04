@@ -241,6 +241,12 @@ def clean_error(msg: str) -> str:
     if "Unsupported URL" in msg:
         return "This site isn't supported (no video found on the page)."
     low = msg.lower()
+    # X/Twitter hides some posts from logged-out visitors (an empty "tombstone"), which yt-dlp
+    # reports as a missing video. Hidden posts are usually rescued by the relay fallback
+    # (extractors.TwitterRelayIE), so reaching here mostly means deleted, private or no video.
+    if re.match(r"video #\d+ is unavailable", low) or "no video could be found in this tweet" in low:
+        return ("X wouldn't show this video: the post may be deleted, from a private account, "
+                f"or have no video. If you can watch it in the X app: {COOKIE_HINT}")
     if any(m in low for m in _SIGN_IN) or "login" in low and "cookies" in low:
         # yt-dlp's advice is for its command line ("Use --cookies…"): keep only what happened
         first = re.split(r"\s*[Uu]se --|\s*See\s+https?://", msg)[0].strip().rstrip(".,")
@@ -574,7 +580,7 @@ class DownloadManager:
                 extractors.register(ydl)
                 if job.mode == "video" and self.settings.get("prefer_h264", True):
                     ydl.add_post_processor(_playable_pp(yt_dlp, job), when="post_process")
-                ie_key = extractors.match(job.url)
+                ie_key = extractors.ie_for(job.url)
                 info, cached = None, _cache_get(key)
                 if cached is not None:
                     try:
@@ -794,7 +800,7 @@ def probe(url: str, settings: dict) -> dict:
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     extractors.register(ydl)
-                    ie_key = extractors.match(url)
+                    ie_key = extractors.ie_for(url)
                     try:
                         info = ydl.extract_info(url, download=False, ie_key=ie_key)
                     except yt_dlp.utils.DownloadError as e:

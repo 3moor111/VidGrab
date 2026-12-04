@@ -415,7 +415,116 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
         raise ExtractorError("No downloadable video found on this page", expected=True)
 
 
-CUSTOM_IES = (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE, PageScannerIE)
+from yt_dlp.extractor.twitter import TwitterIE as _TwitterIE  # noqa: E402
+
+
+class TwitterRelayIE(_TwitterIE):
+    """X/Twitter posts, with a fallback for posts X hides from visitors who aren't signed in.
+
+    X answers a logged-out request for many posts (sensitive accounts, borrowed media, guest-token
+    limits) with an empty "tombstone", and its API changes often enough that yt-dlp's own
+    extractor breaks between releases. So: ask X first, exactly as yt-dlp does (with the user's
+    cookies when they imported some); only when that fails, ask public embed relays (FxTwitter),
+    which read X with signed-in accounts of their own. The video itself still comes from X's CDN.
+    """
+    IE_NAME = "twitter"
+    _VALID_URL = _TwitterIE._VALID_URL
+    _TESTS = []
+    # FxTwitter's API, under its two domains: if one is blocked or down, the other usually works.
+    # A relay that changes or dies only needs its entry here replaced.
+    _RELAYS = ("https://api.fxtwitter.com/status/{id}", "https://api.fixupx.com/status/{id}")
+
+    def _real_extract(self, url):
+        try:
+            return self._label(super()._real_extract(url))
+        except ExtractorError:
+            # if the relay can't help either, the user sees X's own answer
+            twid, index = self._match_valid_url(url).group("id", "index")
+            info = self._from_relay(twid, int_or_none(index), url)
+            if info is None:
+                raise
+            return self._label(info)
+
+    @staticmethod
+    def _label(info):
+        # show and log it as Twitter, whichever path found it
+        if isinstance(info, dict):
+            info.setdefault("extractor", "twitter")
+            info.setdefault("extractor_key", "Twitter")
+        return info
+
+    def _from_relay(self, twid, index, url):
+        for template in self._RELAYS:
+            data = self._download_json(
+                template.format(id=twid), twid, "Asking a relay for the hidden post", fatal=False,
+                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+                expected_status=lambda s: s < 500)
+            tweet = (data or {}).get("tweet") if isinstance(data, dict) else None
+            if not tweet:
+                continue
+            videos = [m for m in ((tweet.get("media") or {}).get("all") or [])
+                      if m.get("type") in ("video", "gif")]
+            if not videos:
+                return None   # the post really has no video
+            author = tweet.get("author") or {}
+            uploader = author.get("name") or author.get("screen_name")
+            text = re.sub(r"\s*https?://t\.co/\S+", "", tweet.get("text") or "").strip()
+            base = {
+                "uploader": uploader,
+                "uploader_id": author.get("screen_name"),
+                "timestamp": int_or_none(tweet.get("created_timestamp")),
+                "like_count": int_or_none(tweet.get("likes")),
+                "repost_count": int_or_none(tweet.get("retweets")),
+                "view_count": int_or_none(tweet.get("views")),
+                "description": tweet.get("text"),
+                "webpage_url": url,
+                "age_limit": 18 if tweet.get("possibly_sensitive") else 0,
+            }
+            title = f"{uploader} - {text}" if uploader and text else (uploader or text or twid)
+            entries = []
+            for n, m in enumerate(videos, 1):
+                formats = self._relay_formats(m, twid)
+                if not formats:
+                    continue
+                entries.append({
+                    **base, "id": f"{twid}_{n}" if len(videos) > 1 else twid,
+                    "display_id": twid, "title": title[:200], "formats": formats,
+                    "thumbnail": m.get("thumbnail_url"), "duration": m.get("duration"),
+                })
+            if not entries:
+                return None
+            if index:
+                if index > len(entries):
+                    return None
+                return entries[index - 1]
+            if len(entries) == 1 or not self._yes_playlist(twid, entries[0]["id"]):
+                return entries[0]
+            return self.playlist_result(entries, twid, title[:200])
+        return None
+
+    def _relay_formats(self, media, twid):
+        formats = []
+        for f in media.get("formats") or [{"url": media.get("url"), "container": media.get("format")}]:
+            furl = f.get("url")
+            if not furl:
+                continue
+            if f.get("container") == "m3u8" or ".m3u8" in furl:
+                formats.extend(self._extract_m3u8_formats(
+                    furl, twid, "mp4", m3u8_id="hls", fatal=False, note=False, errnote=False))
+                continue
+            size = re.search(r"/(\d+)x(\d+)/", furl)
+            formats.append({
+                "url": furl, "ext": "mp4", "format_id": f"http-{int_or_none(f.get('bitrate'), 1000) or len(formats)}",
+                "tbr": int_or_none(f.get("bitrate"), 1000),
+                "width": int(size.group(1)) if size else media.get("width"),
+                "height": int(size.group(2)) if size else media.get("height"),
+                "vcodec": "h264" if f.get("codec") == "h264" else None,
+                "acodec": "aac" if f.get("codec") == "h264" else None,
+            })
+        return formats
+
+
+CUSTOM_IES = (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE, TwitterRelayIE, PageScannerIE)
 
 
 def register(ydl):
@@ -424,8 +533,15 @@ def register(ydl):
 
 
 def match(url: str):
-    """ie_key to force for URLs that need one of our extractors, else None."""
+    """ie_key of the file-host extractor for this URL (they get gentler, browser-like downloads), else None."""
     for ie in (DoodStreamIE, LuluStreamIE, VidaraIE, AbyssIE, MegaIE):
         if ie.suitable(url):
             return ie.ie_key()
     return None
+
+
+def ie_for(url: str):
+    """ie_key to force when extracting this URL: a file host's, or ours in place of yt-dlp's own."""
+    if TwitterRelayIE.suitable(url):
+        return TwitterRelayIE.ie_key()
+    return match(url)

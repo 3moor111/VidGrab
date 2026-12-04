@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -185,6 +186,7 @@ fun statusWord(i: Item): Pair<String, (Palette) -> Color> = when (i.status) {
     "running" -> (if (i.kind == Item.Kind.Convert) "CONVERTING" else "DOWNLOADING") to { p -> p.yellow }
     "processing" -> "PROCESSING" to { p -> p.yellow }
     "saving" -> "SAVING" to { p -> p.yellow }
+    "paused" -> "PAUSED" to { p -> p.boardText }
     "done" -> "READY" to { p -> p.green }
     "error" -> "FAILED" to { p -> p.red }
     else -> "CANCELLED" to { p -> p.boardMuted }
@@ -207,6 +209,8 @@ fun Board(
             if (items.isNotEmpty()) Text(
                 buildString {
                     if (active > 0) append("$active active")
+                    val paused = items.count { it.paused }
+                    if (paused > 0) { if (isNotEmpty()) append(" · "); append("$paused paused") }
                     if (ready > 0) { if (isNotEmpty()) append(" · "); append("$ready ready") }
                     if (failed > 0) { if (isNotEmpty()) append(" · "); append("$failed failed") }
                 }, style = Type.small, color = p.boardText)
@@ -222,7 +226,7 @@ fun Board(
             }
         } else {
             // newest first, like the desktop's departures board
-            items.sortedWith(compareBy<Item> { if (it.active) 0 else 1 }.thenByDescending { it.seq }).forEach { item ->
+            items.sortedWith(compareBy<Item> { if (it.active || it.paused) 0 else 1 }.thenByDescending { it.seq }).forEach { item ->
                 BoardRow(item)
                 Hairline(p.boardLine)
             }
@@ -262,14 +266,16 @@ fun BoardRow(item: Item) {
                 Text(item.sizeText, style = Type.number.copy(fontSize = Type.status.fontSize), color = p.boardText)
             }
         }
-        if (item.active) {
+        if (item.active || item.paused) {
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.boardTrack)) {
                 Box(Modifier.fillMaxWidth(pct.coerceIn(0f, 1f)).fillMaxHeight().background(p.yellow))
             }
         }
         Row(Modifier.padding(top = 4.dp).offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (item.active) {
+            if (item.active || item.paused) {
+                if (item.pausable) BoardAction(Icons.Default.Pause, "Pause") { app.pause(item) }
+                if (item.paused) BoardAction(Icons.Default.PlayArrow, "Resume") { app.resume(item) }
                 BoardAction(Icons.Default.Close, "Cancel") { app.cancel(item) }
             } else {
                 if (item.uris.isNotEmpty()) {

@@ -28,6 +28,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -137,7 +145,10 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
                     this.player = player
                 }
             }, Modifier.fillMaxSize(), update = { it.player = player })
-            Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // full screen: clear of the camera cutout, and of the bars when swiped into view
+            Row(Modifier.align(Alignment.TopEnd)
+                .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)
+                .padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (sources.size > 1) Select(sources[index].optString("label"), sources.map { it.optString("label") },
                     { l -> index = sources.indexOfFirst { it.optString("label") == l } }, width = 110.dp, description = "Preview quality")
@@ -155,6 +166,19 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
 
     if (fullscreen) {
         Dialog({ fullscreen = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            // hide the status and navigation bars, as video players do; a swipe from the edge shows them
+            val view = LocalView.current
+            DisposableEffect(view) {
+                val window = (view.parent as? DialogWindowProvider)?.window
+                val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+                window?.attributes = window?.attributes?.apply {
+                    if (android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                bars?.hide(WindowInsetsCompat.Type.systemBars())
+                onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+            }
             body(Modifier.fillMaxSize())
         }
     } else body(Modifier.fillMaxSize())

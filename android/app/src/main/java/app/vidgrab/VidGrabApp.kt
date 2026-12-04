@@ -10,7 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +45,11 @@ data class Item(
 ) {
     enum class Kind { Download, Convert }
     val finished get() = status in setOf("done", "error", "cancelled")
-    val active get() = !finished
+    val paused get() = status == "paused"
+    /** working or waiting to: a paused download is neither active nor finished */
+    val active get() = !finished && !paused
+    /** downloads can stop and later continue their partial file; not once they're converting or saving */
+    val pausable get() = kind == Kind.Download && status in setOf("queued", "running")
 }
 
 data class Preview(
@@ -105,8 +111,10 @@ class VidGrabApp : Application() {
             settings.flow.collect { engine.settings(it.engineJson()) }
         }
         scope.launch {
-            board.collect { list ->
-                if (list.any { it.active }) {
+            // Start the service when work begins, not on every progress tick: each start request
+            // made it redraw its notification, so it flickered between progress and a placeholder.
+            board.map { list -> list.any { it.active } }.distinctUntilChanged().collect { busy ->
+                if (busy) {
                     val i = Intent(this@VidGrabApp, DownloadService::class.java)
                     runCatching { ContextCompat.startForegroundService(this@VidGrabApp, i) }
                 }
@@ -157,13 +165,55 @@ class VidGrabApp : Application() {
         }
     }
 
+    // Paused downloads whose engine job hasn't confirmed it stopped yet → resume as soon as it has.
+    // (Starting the same id again before that would have two jobs writing one partial file.)
+    private val stopping = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** Stop the download but keep its partial file: [resume] continues from there. */
+    fun pause(item: Item) {
+        if (!item.pausable) return
+        stopping[item.id] = false
+        engine.cancel(item.id)
+        patch(item.id) { it.copy(status = "paused", detail = "Paused at ${it.percent.toInt()}%") }
+        // the engine answers within a second or two; if it never does (it restarted, or never had
+        // the job), don't leave a resume waiting forever
+        scope.launch {
+            kotlinx.coroutines.delay(20_000)
+            if (stopping.remove(item.id) == true) restart(item.id)
+        }
+    }
+
+    fun resume(item: Item) {
+        if (!item.paused) return
+        patch(item.id) { it.copy(status = "queued", detail = "Resuming…") }
+        if (stopping.replace(item.id, true) == null) restart(item.id)   // else: once the old job ends
+    }
+
+    private fun restart(id: String) {
+        val item = _items.value.firstOrNull { it.id == id } ?: return
+        outDirs[id] = engine.download(id, item.url, item.mode, item.quality, item.playlist)
+    }
+
+    fun pauseAll() = board.value.filter { it.pausable }.forEach(::pause)
+    fun resumeAll() = board.value.filter { it.paused }.forEach(::resume)
+    fun cancelAll() = board.value.filter { it.active || it.paused }.forEach(::cancel)
+
     fun cancel(item: Item) {
+        if (item.paused || stopping.containsKey(item.id)) {
+            // nothing running (or about to stop anyway): just close it, keeping what a playlist finished
+            stopping.remove(item.id)
+            engine.cancel(item.id)
+            patch(item.id) { it.copy(status = "cancelled", detail = "Cancelled") }
+            salvage(item.id)
+            return
+        }
         engine.cancel(item.id)
         if (item.status == "queued") patch(item.id) { it.copy(status = "cancelled", detail = "Cancelled") }
     }
 
     fun remove(item: Item) {
         if (item.active) engine.cancel(item.id)
+        stopping.remove(item.id)
         _items.update { l -> l.filterNot { it.id == item.id } }
     }
 
@@ -198,6 +248,12 @@ class VidGrabApp : Application() {
             "job" -> {
                 val id = ev.optString("id")
                 val status = ev.optString("status")
+                if (stopping.containsKey(id) && status != "done") {
+                    // the paused job winding down: its "cancelled" means it has let go of the file
+                    if (status in setOf("cancelled", "error") && stopping.remove(id) == true) restart(id)
+                    return
+                }
+                stopping.remove(id)   // it finished before the pause reached it
                 patch(id) {
                     if (it.status == "saving" || it.status == "done") it else it.copy(
                         status = if (status == "done") "saving" else status,
