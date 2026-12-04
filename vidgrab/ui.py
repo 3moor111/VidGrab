@@ -172,10 +172,39 @@ _nice_date = i18n.nice_date       # "20261130" -> "30 Nov 2026"
 _count = i18n.count               # 12345 -> "12K views"
 
 
-def _set_text(label, text):
-    """Configure only on change: every CTkLabel configure redraws it."""
+def _set_text(label, text, font=None):
+    """Configure only on change: every CTkLabel configure redraws it. font: the label's own font
+    (the one it shows when the text has no Arabic in it), when it may need its Arabic twin."""
+    changes = {}
+    if font is not None:
+        want = _font_for(font, text)
+        if label.cget("font") is not want:
+            changes["font"] = want
     if label.cget("text") != text:
-        label.configure(text=text)
+        changes["text"] = text
+    if changes:
+        label.configure(**changes)
+
+
+# Barlow has no Arabic letters. Tk then draws them in a borrowed font, and the borrowed stretch
+# loses its right-to-left layout: the words come out in reverse order. So in the English
+# interface a line with Arabic in it is drawn in Segoe UI, at the same size, instead.
+_ARABIC_FAMILY = {"Barlow": "Segoe UI", "Barlow Medium": "Segoe UI",
+                  "Barlow SemiBold": "Segoe UI Semibold", "Barlow Condensed SemiBold": "Segoe UI Semibold"}
+_twins = {}
+
+
+def _font_for(font, text):
+    """font, or its Arabic-capable twin when text has Arabic letters that font lacks."""
+    if not isinstance(font, ctk.CTkFont) or not _RTL.search(text or ""):
+        return font
+    family = _ARABIC_FAMILY.get(font.cget("family"))
+    if not family:
+        return font
+    key = (family, font.cget("size"), font.cget("underline"))
+    if key not in _twins:
+        _twins[key] = ctk.CTkFont(family, key[1], underline=key[2])
+    return _twins[key]
 
 
 def _short_path(path, limit=60):
@@ -745,7 +774,8 @@ class BoardRow(ctk.CTkFrame):
         self._fitted = (self._texts, width)
         f = self.board.fonts
         for label, text, font in ((self.title, self._texts[0], f.row_title), (self.meta, self._texts[1], f.small)):
-            _set_text(label, _fit(text, font, width, _scale(self)))
+            font = _font_for(font, text)
+            _set_text(label, _fit(text, font, width, _scale(self)), font)
 
     def _base(self):
         if self.hovered:
@@ -2167,6 +2197,17 @@ class App(ctk.CTk):
         self.dir_lbl.pack(side=_L, padx=8)
         text_button(save, T("Change"), self._choose_dir, self.f).pack(side=_L)
         text_button(save, T("Open folder"), self._open_download_dir, self.f).pack(side=_L, padx=4)
+        # The file's name: shown while the box holds one link. It fills in with the video's title
+        # once the link is read; whatever the user makes of it is the name the file is saved under.
+        self.name_box = ctk.CTkFrame(save, fg_color="transparent", corner_radius=0)
+        ctk.CTkLabel(self.name_box, text=T("File name"), font=self.f.small, text_color=STEEL).pack(side=_L)
+        self.name_entry = ctk.CTkEntry(self.name_box, width=300, height=30, border_width=1, corner_radius=R_SMALL,
+                                       fg_color=FIELD, border_color=FIELD, text_color=INK, font=self.f.small,
+                                       placeholder_text_color=STEEL, placeholder_text=T("Named after the video"))
+        self.name_entry.pack(side=_L, padx=_px(8, 0))
+        self.name_entry.bind("<Return>", lambda e: self._start_downloads())
+        self.name_entry.bind("<KeyRelease>", lambda e: self._sync_name_dir(), add="+")
+        self._name_auto = ""          # the title put in the field for the user (not typed by them)
 
         # The board sits in a plain frame. While the preview card animates above it, the board
         # is pinned at its size and slides down (clipped by the window) instead of being resized
@@ -2286,8 +2327,41 @@ class App(ctk.CTk):
         self._sync_clear()
         self.url_entry.focus_set()
 
+    def _sync_name(self):
+        """The file name field is there for one link at a time; with none or several it goes away
+        (and forgets what was in it)."""
+        one = len(dict.fromkeys(URL_RE.findall(self.url_entry.get()))) == 1
+        if one and not self.name_box.winfo_manager():
+            self.name_box.pack(side=_R)
+        elif not one and self.name_box.winfo_manager():
+            self.name_box.pack_forget()
+            self._set_name("")
+
+    def _set_name(self, text, auto=True):
+        self.name_entry.delete(0, "end")
+        if text:
+            self.name_entry.insert(0, text)
+        self._name_auto = text if auto else ""
+        self._sync_name_dir()
+
+    def _sync_name_dir(self):
+        """An Arabic name sits at the field's right edge, where it starts."""
+        text = self.name_entry.get()
+        justify = "right" if _is_rtl(text) or (RTL and not text) else "left"
+        if self.name_entry._entry.cget("justify") != justify:
+            self.name_entry._entry.configure(justify=justify)
+        font = _font_for(self.f.small, text)
+        if self.name_entry.cget("font") is not font:
+            self.name_entry.configure(font=font)
+
+    def _chosen_name(self):
+        """What the user chose to call the file, or "" to name it after the video."""
+        name = self.name_entry.get().strip()
+        return "" if name == self._name_auto.strip() else engine.clean_filename(name)
+
     def _sync_clear(self):
         """Show the × only while the link box holds something."""
+        self._sync_name()
         want = bool(self.url_entry.get())
         if RTL:
             # empty, the field reads right to left (its hint is Arabic); a link reads left to right
@@ -2428,6 +2502,9 @@ class App(ctk.CTk):
         self._on_format(self.format_btn.get(), save=False)
         self._show_stub(info["title"], "  ·  ".join(p for p in meta if p), img, error=False,
                         details="  ·  ".join(p for p in details if p))
+        # offer the title as the name, unless the user already typed one of their own
+        if self.name_box.winfo_manager() and self.name_entry.get().strip() in ("", self._name_auto.strip()):
+            self._set_name(engine.clean_filename(info.get("title") or ""))
         if srcs:
             # get the player ready once the words have faded in, so Watch preview starts at once
             token = self._preview_token
@@ -2549,8 +2626,13 @@ class App(ctk.CTk):
         order; the text is kept so a new width (the player opening beside it) can rewrap it."""
         lbl._vg_text = text = text or ""
         width = width or self._pv_wrap
+        if not hasattr(lbl, "_vg_font"):
+            lbl._vg_font = lbl.cget("font")
+        font = _font_for(lbl._vg_font, text)
+        if lbl.cget("font") is not font:
+            lbl.configure(font=font)
         if _RTL.search(text):
-            lbl.configure(text=_wrap_visual(text, lbl.cget("font"), width - 10),
+            lbl.configure(text=_wrap_visual(text, font, width - 10),
                           justify="right" if RTL or _is_rtl(text) else "left")
         else:
             lbl.configure(text=text, justify=_JL)
@@ -3223,10 +3305,14 @@ class App(ctk.CTk):
             return
         video = self.format_btn.get() == FORMATS[0]
         quality = self._selected_quality(video)
-        for url in dict.fromkeys(urls):
+        urls = list(dict.fromkeys(urls))
+        name = self._chosen_name() if len(urls) == 1 else ""
+        for url in urls:
             self._add_job(engine.Job(url=url, mode="video" if video else "audio", quality=quality,
-                                     playlist=self.playlist_var.get(), out_dir=self.settings["download_dir"]))
+                                     playlist=self.playlist_var.get(), out_dir=self.settings["download_dir"],
+                                     filename=name, title=name))
         self.url_entry.delete(0, "end")
+        self._set_name("")
         self._hide_stub()
         self._sync_clear()
 
@@ -3268,6 +3354,7 @@ class App(ctk.CTk):
         old = row.job
         job = engine.Job(url=old.url, mode=old.mode, quality=old.quality, playlist=old.playlist,
                          out_dir=old.out_dir, id=old.id, title=old.title, percent=old.percent,
+                         filename=old.filename,
                          size_text=old.size_text, detail=tr("Resuming…"))
         row.job = job
         self.rows[job.id] = row
@@ -3279,7 +3366,7 @@ class App(ctk.CTk):
         old = row.job
         self.board.remove(row)
         self._add_job(engine.Job(url=old.url, mode=old.mode, quality=old.quality,
-                                 playlist=old.playlist, out_dir=old.out_dir))
+                                 playlist=old.playlist, out_dir=old.out_dir, filename=old.filename))
 
     def _choose_dir(self):
         d = filedialog.askdirectory(initialdir=self.settings["download_dir"], title=tr("Choose where downloads go"))

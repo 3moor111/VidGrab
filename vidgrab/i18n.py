@@ -105,6 +105,9 @@ def count(n, noun) -> str:
 _RTL = re.compile(r"[֐-ࣿיִ-﷿ﹰ-﻿]")
 _LTR = re.compile(r"[A-Za-z0-9À-ɏЀ-ӿ٠-٩۰-۹]")
 RLE, PDF, LRM, RLM = "\u202b", "\u202c", "\u200e", "\u200f"
+# An Arabic stretch inside a left-to-right line: from its first to its last Arabic letter, taking
+# in the spaces, digits and punctuation between, but stopping at Latin or Cyrillic letters.
+_RTL_RUN = re.compile(rf"{_RTL.pattern}(?:[^A-Za-zÀ-ɏЀ-ӿ\n]*{_RTL.pattern})?")
 _NUMBER = re.compile(r"(?<![\w.,:~])(?=~?\d)")
 
 
@@ -125,12 +128,15 @@ def visual(text, rtl=None):
     """A line as Tk should be given it. rtl: the line's base direction; by default its first
     strong letter decides, and in the Arabic interface any line with Arabic in it reads right
     to left."""
-    if not text or not _RTL.search(text) or text.startswith(RLE):
+    if not text or not _RTL.search(text) or RLE in text:   # already laid out
         return text
     if rtl is None:
         rtl = starts_rtl(text) or _lang == "ar"
     if not rtl:
-        return text
+        # Inside a left-to-right line Tk keeps each Arabic word whole but puts the words left
+        # to right, so an Arabic file name after "MP4 · " read backwards. Each Arabic stretch
+        # gets its own right-to-left embedding.
+        return _RTL_RUN.sub(lambda m: f"{RLE}{m.group(0)}{PDF}", text)
     # Windows draws digits after Arabic letters as Arabic-Indic ones, so one line could mix
     # "٤K" with "1080p": a left-to-right mark before each number keeps them all Western, as in
     # the sizes and qualities. A right-to-left mark around each " · " keeps every item of a
@@ -177,6 +183,8 @@ AR = {
     "Saving to": "الحفظ في",
     "Change": "تغيير",
     "Open folder": "فتح المجلد",
+    "File name": "اسم الملف",
+    "Named after the video": "باسم الفيديو",
     "PASTE A LINK  ·  GET THE FILE": "الصق الرابط  ·  واحصل على الملف",
 
     # ---- preview card

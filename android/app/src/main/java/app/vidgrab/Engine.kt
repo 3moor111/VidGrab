@@ -221,11 +221,12 @@ class Engine(private val ctx: Context) {
         return d.await()
     }
 
-    fun download(id: String, url: String, mode: String, quality: String, playlist: Boolean): File {
+    /** filename: the name the user chose (the engine makes it safe); "" names the file after the video. */
+    fun download(id: String, url: String, mode: String, quality: String, playlist: Boolean, filename: String = ""): File {
         val out = File(outRoot, id).apply { mkdirs() }
         send(JSONObject().put("cmd", "download").put("job", JSONObject()
             .put("id", id).put("url", url).put("mode", mode).put("quality", quality)
-            .put("playlist", playlist).put("out_dir", out.absolutePath)))
+            .put("playlist", playlist).put("out_dir", out.absolutePath).put("filename", filename)))
         return out
     }
 

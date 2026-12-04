@@ -30,6 +30,7 @@ data class Item(
     val playlist: Boolean = false,
     val badge: String = "MP4",
     val title: String = "",
+    val filename: String = "",        // the name the user chose; "" = the video's title
     val status: String = "queued",    // queued running processing saving done error cancelled
     val percent: Float = 0f,
     val detail: String = "Waiting…",
@@ -47,6 +48,7 @@ data class Item(
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("seq", seq).put("url", url).put("mode", mode)
         .put("quality", quality).put("playlist", playlist).put("badge", badge).put("title", title)
+        .put("filename", filename)
         .put("status", status).put("percent", percent.toDouble()).put("detail", detail).put("sizeText", sizeText)
         .put("uris", org.json.JSONArray(uris)).put("names", org.json.JSONArray(names))
 
@@ -56,6 +58,7 @@ data class Item(
             return Item(id = o.getString("id"), seq = o.optInt("seq"), url = o.optString("url"),
                 mode = o.optString("mode", "video"), quality = o.optString("quality", "best"),
                 playlist = o.optBoolean("playlist"), badge = o.optString("badge", "MP4"), title = o.optString("title"),
+                filename = o.optString("filename"),
                 status = o.optString("status", "cancelled"), percent = o.optDouble("percent", 0.0).toFloat(),
                 detail = o.optString("detail"), sizeText = o.optString("sizeText"),
                 uris = list("uris"), names = list("names"))
@@ -219,21 +222,23 @@ class VidGrabApp : Application() {
     fun clearPreview() { _preview.value = null }
 
     // ------------------------------------------------------------------ downloads
-    fun startDownloads(links: List<String>, audio: Boolean, quality: String, playlist: Boolean) {
+    /** filename: the name the user chose for a single link ("" = the video's title). */
+    fun startDownloads(links: List<String>, audio: Boolean, quality: String, playlist: Boolean, filename: String = "") {
+        val name = if (links.size == 1) filename.trim() else ""
         for (link in links) {
             val id = UUID.randomUUID().toString().take(8)
-            val title = _preview.value?.takeIf { it.url == link }?.info?.optString("title").orEmpty()
+            val title = name.ifEmpty { _preview.value?.takeIf { it.url == link }?.info?.optString("title").orEmpty() }
             val item = Item(id = id, seq = ++seq, url = link,
                 mode = if (audio) "audio" else "video", quality = quality, playlist = playlist,
-                badge = if (audio) "MP3" else "MP4", title = title)
+                badge = if (audio) "MP3" else "MP4", title = title, filename = name)
             _items.update { it + item }
-            outDirs[id] = engine.download(id, link, item.mode, quality, playlist)
+            outDirs[id] = engine.download(id, link, item.mode, quality, playlist, name)
         }
     }
 
     fun retry(item: Item) {
         remove(item)
-        startDownloads(listOf(item.url), item.mode == "audio", item.quality, item.playlist)
+        startDownloads(listOf(item.url), item.mode == "audio", item.quality, item.playlist, item.filename)
     }
 
     // Paused downloads whose engine job hasn't confirmed it stopped yet → resume as soon as it has.
@@ -268,7 +273,7 @@ class VidGrabApp : Application() {
         scope.launch {
             engine.state.first { it !is Engine.State.Starting }
             if (_items.value.firstOrNull { it.id == id }?.status != "queued") return@launch
-            outDirs[id] = engine.download(id, item.url, item.mode, item.quality, item.playlist)
+            outDirs[id] = engine.download(id, item.url, item.mode, item.quality, item.playlist, item.filename)
         }
     }
 

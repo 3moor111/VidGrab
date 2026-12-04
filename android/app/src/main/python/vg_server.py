@@ -157,7 +157,7 @@ def handle(msg):
     elif cmd == "download":
         j = msg["job"]
         job = engine.Job(url=j["url"], mode=j["mode"], quality=str(j["quality"]), playlist=bool(j["playlist"]),
-                         out_dir=j["out_dir"], id=j["id"])
+                         out_dir=j["out_dir"], id=j["id"], filename=str(j.get("filename") or ""))
         jobs[job.id] = job
         manager.submit(job)
     elif cmd == "cancel":

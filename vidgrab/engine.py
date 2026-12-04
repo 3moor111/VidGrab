@@ -258,6 +258,33 @@ def clean_error(msg: str) -> str:
     return msg.split("\n")[0][:300]
 
 
+# --------------------------------------------------------------------------- file names
+_BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]')
+_RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$")
+_MEDIA_EXT = re.compile(r"(?i)\.(mp4|mkv|webm|mov|avi|m4a|mp3|opus|ogg|wav|flac)$")
+
+
+def clean_filename(name: str) -> str:
+    """A name the user typed, made safe to save under on Windows and Android: no characters
+    those refuse, no extension (the download picks its own), short enough for a full path.
+    "" when nothing usable is left, which means: name the file after the video."""
+    name = _MEDIA_EXT.sub("", (name or "").strip())
+    # what people mean by these: "Part 1: Intro" -> "Part 1 - Intro", "a/b" -> "a-b"
+    name = name.replace(":", " - ").translate(str.maketrans("/\\|", "---"))
+    name = _BAD_CHARS.sub("", re.sub(r"\s+", " ", name)).strip().rstrip(". ")
+    name = name[:100].rstrip(". ")
+    if not name.strip("-_ ") or _RESERVED.match(name):
+        return ""
+    return name
+
+
+def _name_template(filename: str) -> str:
+    name = clean_filename(filename)
+    if not name:
+        return "%(title).90B.%(ext)s"
+    return name.replace("%", "%%") + ".%(ext)s"   # a typed % is text, not a template field
+
+
 # --------------------------------------------------------------------------- jobs
 @dataclass
 class Job:
@@ -268,6 +295,7 @@ class Job:
     out_dir: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     title: str = ""
+    filename: str = ""       # the name the user chose (no extension); "" = the video's title
     status: str = "queued"   # queued, running, processing, done, error, cancelled
     percent: float = 0.0
     detail: str = field(default_factory=lambda: tr("Waiting…"))
@@ -494,7 +522,8 @@ class DownloadManager:
             "paths": {"home": job.out_dir, "temp": work_dir(job.out_dir)},
             # Short names: Windows paths break past 260 characters.
             # pl_thumbnail "": no stray playlist cover ("0 - Playlist.jpg") next to the MP3s
-            "outtmpl": {"default": "%(playlist_index&{} - |)s%(title).90B.%(ext)s", "pl_thumbnail": ""},
+            "outtmpl": {"default": "%(playlist_index&{} - |)s" + _name_template(job.filename),
+                        "pl_thumbnail": ""},
             "windowsfilenames": True,
             "trim_file_name": 110,
             "noplaylist": not job.playlist,

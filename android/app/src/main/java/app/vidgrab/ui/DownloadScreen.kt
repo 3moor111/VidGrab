@@ -117,6 +117,10 @@ fun DownloadScreen(wide: Boolean) {
     var link by app.link      // kept by the app, so it survives a trip to another tab
     var flash by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
+    // the file's name: filled with the video's title once the link is read, editable; "auto" is
+    // the title put there for the user, so leaving it as it is keeps the usual naming
+    var name by remember { mutableStateOf("") }
+    var nameAuto by remember { mutableStateOf("") }
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     val video = settings.mode.startsWith("Video")
@@ -141,13 +145,21 @@ fun DownloadScreen(wide: Boolean) {
         if (urls.isEmpty()) { app.clearPreview(); playing = false } else if (preview?.url != urls.last()) { playing = false; app.probe(urls.last()) }
     }
     LaunchedEffect(flash) { if (flash) { delay(900); flash = false } }
+    val oneLink = URL_RE.findAll(link).map { it.value }.distinct().count() == 1
+    LaunchedEffect(oneLink) { if (!oneLink) { name = ""; nameAuto = "" } }
+    LaunchedEffect(info) {
+        val title = info?.optString("title")?.takeIf { it != "null" }?.trim().orEmpty()
+        if (title.isNotEmpty() && name.trim() in setOf("", nameAuto.trim())) { name = title; nameAuto = title }
+    }
 
     fun start() {
         val urls = URL_RE.findAll(link).map { it.value }.distinct().toList()
         if (urls.isEmpty()) { flash = true; return }
         val v = items.firstOrNull { it.first == quality }?.second ?: 0
         val q = if (video) (if (v == 0 || quality == items.first().first) "best" else v.toString()) else (if (v == 0) "320" else v.toString())
-        app.startDownloads(urls, !video, q, settings.playlist)
+        val chosen = if (urls.size == 1 && name.trim() != nameAuto.trim()) name.trim() else ""
+        app.startDownloads(urls, !video, q, settings.playlist, chosen)
+        name = ""; nameAuto = ""
         link = ""
         playing = false
         app.clearPreview()
@@ -176,7 +188,8 @@ fun DownloadScreen(wide: Boolean) {
     }
     val previewCard = @Composable {
         AnimatedVisibility(preview != null) {
-            preview?.let { PreviewCard(it, playing, { playing = it }, onRetry = { app.clearPreview(); app.probe(it.url) }, onClose = { link = ""; app.clearPreview(); playing = false }) }
+            preview?.let { PreviewCard(it, playing, { playing = it }, onRetry = { app.clearPreview(); app.probe(it.url) }, onClose = { link = ""; app.clearPreview(); playing = false },
+                name = if (oneLink) name else null, onName = { name = it }, onStart = ::start) }
         }
     }
     val boardView = @Composable { m: Modifier ->
@@ -280,7 +293,8 @@ private fun LinkPass(
 }
 
 @Composable
-private fun PreviewCard(pv: Preview, playing: Boolean, onPlaying: (Boolean) -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
+private fun PreviewCard(pv: Preview, playing: Boolean, onPlaying: (Boolean) -> Unit, onRetry: () -> Unit, onClose: () -> Unit,
+                        name: String? = null, onName: (String) -> Unit = {}, onStart: () -> Unit = {}) {
     val p = LocalPalette.current
     val info = pv.info
     PassCard(Modifier.fillMaxWidth()) {
@@ -357,6 +371,33 @@ private fun PreviewCard(pv: Preview, playing: Boolean, onPlaying: (Boolean) -> U
                 }
                 SmallIconButton(Icons.Default.Close, tr("Close preview"), p.steel, onClose)
             }
+            if (name != null && !pv.loading) NameField(name, onName, onStart)
+        }
+    }
+}
+
+/** The name the file is saved under: the video's title to start with, the user's to change. */
+@Composable
+private fun NameField(name: String, onName: (String) -> Unit, onStart: () -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
+        Text(tr("FILE NAME"), style = Type.label, color = p.steel)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RControl).background(p.field).border(1.dp, p.line, RControl),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                if (name.isEmpty()) Text(tr("Named after the video"), style = Type.body, color = p.steel, maxLines = 1)
+                BasicTextField(
+                    name, onName, singleLine = true, textStyle = Type.body.copy(color = p.ink),
+                    cursorBrush = SolidColor(p.ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { onStart() }),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = tr("File name") },
+                )
+            }
+            if (name.isNotEmpty()) SmallIconButton(Icons.Default.Close, tr("Clear file name"), p.steel) { onName("") }
         }
     }
 }
