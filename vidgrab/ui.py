@@ -19,13 +19,13 @@ import tkinter as tk
 import tkinter.font
 import urllib.request
 import webbrowser
-from dataclasses import dataclass, field
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
-from . import APP_NAME, APP_VERSION, config, converter, engine, extractors, player, updater
+from . import APP_NAME, APP_VERSION, config, engine, extractors, history, i18n, player, updater
+from .i18n import tr
 from .preview import PlayerPanel
 from .theme import (BOARD, BOARD_HOVER, CHROME, BOARD_LINE, BOARD_MUTED, BOARD_TEXT, ERROR_TEXT, FIELD, FIELD_HOVER,
                     FOCUS, GREEN, HEADER, HOVER_PAPER, INK, LINE, LINE_STRONG, LIT, ON_YELLOW, PAPER, PASS,
@@ -78,6 +78,10 @@ class Fonts:
 
         body, medium, semi = fam("Barlow"), fam("Barlow Medium"), fam("Barlow SemiBold")
         cond = fam("Barlow Condensed SemiBold")
+        lab, lab_px, stat_px = cond, 13, 18
+        if RTL:   # Barlow has no Arabic letters; Segoe UI has them and sits well beside it
+            body, medium, semi = fam("Segoe UI"), fam("Segoe UI Semibold"), fam("Segoe UI Semibold")
+            lab, lab_px, stat_px = semi, 12, 15
         self.body = ctk.CTkFont(body, 15)
         self.entry = ctk.CTkFont(body, 17)
         self.small = ctk.CTkFont(body, 13)
@@ -85,8 +89,8 @@ class Fonts:
         self.row_title = ctk.CTkFont(medium, 16)
         self.link = ctk.CTkFont(medium, 14, underline=True)
         self.button = ctk.CTkFont(semi, 17)
-        self.label = ctk.CTkFont(cond, 13)
-        self.status = ctk.CTkFont(cond, 18)
+        self.label = ctk.CTkFont(lab, lab_px)
+        self.status = ctk.CTkFont(lab, stat_px)
         self.number = ctk.CTkFont(cond, 22)
         self.wordmark = ctk.CTkFont(cond, 28)
         self.tab = ctk.CTkFont(medium, 16)
@@ -104,72 +108,50 @@ def _short(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-# Tk draws each Arabic word correctly but lays the words out left to right, so an
-# Arabic title reads backwards. _visual puts the words in display order itself.
-_RTL = re.compile(r"[֐-ࣿיִ-﷿ﹰ-﻿]")
-_LTR = re.compile(r"[A-Za-z0-9À-ɏЀ-ӿ٠-٩۰-۹]")
-_TOKENS = re.compile(r"\s+|[()\[\]{}<>«»|\"“”!?¡¿،؛؟…:;,]|[^\s()\[\]{}<>«»|\"“”!?¡¿،؛؟…:;,]+")
-_MIRROR = str.maketrans("()[]{}<>«»", ")(][}{><»«")
+# Right-to-left text: every Arabic line Tk shows goes through _visual, which makes Tk lay it out
+# right to left (see i18n.visual). Native dialogs take plain text.
+_RTL = i18n._RTL
+_is_rtl = i18n.starts_rtl
+_visual = i18n.visual
+_wrap_visual = i18n.wrap_visual
+
+# Layout direction, set once from the chosen language before the window is built (App.__init__).
+# In Arabic the window is mirrored: what sits on the left in English sits on the right.
+RTL = False
+_L, _R, _W, _E, _JL = "left", "right", "w", "e", "left"
 
 
-def _is_rtl(text):
-    for ch in text:
-        if _RTL.match(ch):
-            return True
-        if _LTR.match(ch):
-            return False
-    return False
+def _apply_direction():
+    global RTL, _L, _R, _W, _E, _JL
+    RTL = i18n.is_rtl()
+    _L, _R = ("right", "left") if RTL else ("left", "right")
+    _W, _E = ("e", "w") if RTL else ("w", "e")
+    _JL = "right" if RTL else "left"
 
 
-def _visual(text):
-    """Word order for an Arabic/Hebrew line as it should appear on screen (left to right)."""
-    if not text or not _RTL.search(text):
-        return text
-    tail = ""
-    if text.endswith("…"):
-        text, tail = text[:-1].rstrip(), "…"
-    toks = _TOKENS.findall(text)
-    kinds = ["r" if _RTL.search(t) else "l" if _LTR.search(t) else "n" for t in toks]
-    rtl = _is_rtl(text)
-    other = "l" if rtl else "r"
-    # group runs of the non-base direction (with the neutrals between them) into one unit
-    units, i = [], 0
-    while i < len(toks):
-        if kinds[i] == other:
-            j = last = i
-            while j < len(toks) and kinds[j] in (other, "n"):
-                if kinds[j] == other:
-                    last = j
-                j += 1
-            units.append((other, toks[i:last + 1]))
-            i = last + 1
-        else:
-            units.append((kinds[i], [toks[i]]))
-            i += 1
-    if rtl:
-        out = []
-        for kind, ts in reversed(units):
-            out.append("".join(ts) if kind == "l" else ts[0].translate(_MIRROR))
-        return tail + "".join(out).strip()
-    out = []
-    for kind, ts in units:
-        out.append("".join(t.translate(_MIRROR) for t in reversed(ts)) if kind == "r" else ts[0])
-    return "".join(out) + tail
+def _px(a, b):
+    """(left, right) padding, mirrored in Arabic."""
+    return (b, a) if RTL else (a, b)
 
 
-def _wrap_visual(text, font, px):
-    """Wrap a right-to-left text into lines no wider than px, each in display order."""
-    lines, line = [], ""
-    for word in text.split():
-        trial = f"{line} {word}" if line else word
-        if line and font.measure(trial) > px:
-            lines.append(line)
-            line = word
-        else:
-            line = trial
-    if line:
-        lines.append(line)
-    return "\n".join(_visual(l) for l in lines)
+def _gc(col):
+    """Grid column, mirrored in Arabic (Tk skips the empty columns in between)."""
+    return 40 - col if RTL else col
+
+
+def _st(sticky):
+    return sticky.translate(str.maketrans("we", "ew")) if RTL else sticky
+
+
+def T(text, **fields):
+    """Translated text, ready for a single line Tk draws."""
+    return _visual(tr(text, **fields))
+
+
+def _wrapped(text, font, px):
+    """Text for a label that wraps at px: Arabic is wrapped here (Tk would order its lines
+    wrongly), anything else is left to the label's own wraplength."""
+    return _wrap_visual(text, font, px) if _RTL.search(text or "") else text
 
 
 def _fit(text, font, px, scale):
@@ -186,25 +168,8 @@ def _fit(text, font, px, scale):
     return _visual(text[:lo].rstrip() + "…")
 
 
-def _nice_date(yyyymmdd):
-    """"20261130" -> "30 Nov 2026"."""
-    try:
-        y, m, d = int(yyyymmdd[:4]), int(yyyymmdd[4:6]), int(yyyymmdd[6:8])
-        return f"{d} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[m - 1]} {y}"
-    except (TypeError, ValueError, IndexError):
-        return ""
-
-
-def _count(n, noun):
-    """12345 -> "12K views"."""
-    if not n:
-        return ""
-    for div, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if n >= div:
-            v = n / div
-            num = f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}"
-            return f"{num}{suffix} {noun}s"
-    return f"{n} {noun}{'s' if n != 1 else ''}"
+_nice_date = i18n.nice_date       # "20261130" -> "30 Nov 2026"
+_count = i18n.count               # 12345 -> "12K views"
 
 
 def _set_text(label, text):
@@ -241,7 +206,7 @@ class FlapLabel(ctk.CTkLabel):
             self.configure(text_color=color)
         if text == self._target:
             return
-        animate = bool(self._target) and text.isalpha() and _animations_on()
+        animate = bool(self._target) and text.isalpha() and text.isascii() and _animations_on()
         self._target = text
         if self._after:
             self.after_cancel(self._after)
@@ -336,7 +301,7 @@ class Toggle(_CanvasControl):
         self.thumb = self.create_image(0, 0, anchor="nw")
         # canvas text isn't DPI-scaled like CTk widgets: size the font in real pixels
         self._font = tkinter.font.Font(family=fonts.medium.cget("family"), size=-round(15 * self.sc))
-        self.texts = [self.create_text(0, 0, text=v, font=self._font) for v in values]
+        self.texts = [self.create_text(0, 0, text=T(v), font=self._font) for v in values]
         self.bind("<Button-1>", self._click)
         for key, d in (("<Left>", -1), ("<Right>", 1)):
             self.bind(key, lambda e, d=d: self._step(d))
@@ -528,6 +493,20 @@ def _focusable(widget, activate, ring=None):
         canvas.bind(key, lambda e: (activate(), "break")[1], add="+")
     return widget
 
+class ProgressBar(ctk.CTkProgressBar):
+    """CTk's bar always fills from the left. In Arabic it should fill from the right: there the
+    colours swap and the value turns round (a yellow track with 1-p of it dark reads exactly as
+    a yellow bar growing from the right)."""
+
+    def __init__(self, master, track, fill, **kw):
+        if RTL:
+            track, fill = fill, track
+        super().__init__(master, fg_color=track, progress_color=fill, **kw)
+
+    def set(self, value):
+        super().set(1 - value if RTL else value)
+
+
 def text_button(master, text, command, fonts, on_board=False):
     btn = ctk.CTkButton(
         master, text=text, command=command, width=20, height=30, corner_radius=R_SMALL,
@@ -565,20 +544,22 @@ class Mark(tk.Canvas):
 class Select(ctk.CTkFrame):
     """Dropdown: a soft field with the current value and a drawn chevron."""
 
-    def __init__(self, master, values, fonts, command=None, width=130):
+    def __init__(self, master, values, fonts, command=None, width=130, labels=None):
         super().__init__(master, fg_color=FIELD, corner_radius=R_CTL, width=width, height=36,
                          border_width=0)
         self.pack_propagate(False)
         self.values, self.command, self.enabled = list(values), command, True
+        self.labels = labels or {}       # value -> what the menu shows (translated names)
         self.value = self.values[0]
-        self.label = ctk.CTkLabel(self, text=self.value, font=fonts.medium, text_color=INK, anchor="w",
-                                  cursor="hand2")
-        self.label.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        self.label = ctk.CTkLabel(self, text=self._shown(self.value), font=fonts.medium, text_color=INK,
+                                  anchor=_W, cursor="hand2")
+        self.label.pack(side=_L, fill="both", expand=True, padx=_px(12, 0))
         self._chev_on = ctk_icon("chevron-down", 16, INK)
         self._chev_off = ctk_icon("chevron-down", 16, STEEL)
         self.chev = ctk.CTkLabel(self, text="", image=self._chev_on, width=16, cursor="hand2")
-        self.chev.pack(side="right", padx=(6, 10))
-        self.menu = DropdownMenu(self, values=self.values, command=self._pick, fg_color=PASS,
+        self.chev.pack(side=_R, padx=_px(6, 10))
+        self.menu = DropdownMenu(self, values=[self._shown(v) for v in self.values], command=self._pick,
+                                 fg_color=PASS,
                                  hover_color=SELECT, text_color=INK, font=fonts.body)
         for w in (self, self.label, self.chev):
             w.bind("<Button-1>", self._open, add="+")
@@ -597,7 +578,11 @@ class Select(ctk.CTkFrame):
         if self.enabled:
             self.menu.open(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + 4)
 
-    def _pick(self, value):
+    def _shown(self, value):
+        return _visual(self.labels.get(value, value))
+
+    def _pick(self, shown):
+        value = next((v for v in self.values if self._shown(v) == shown), shown)
         self.set(value)
         if self.command:
             self.command(value)
@@ -607,11 +592,11 @@ class Select(ctk.CTkFrame):
 
     def set(self, value):
         self.value = value
-        self.label.configure(text=value)
+        self.label.configure(text=self._shown(value))
 
     def set_values(self, values):
         self.values = list(values)
-        self.menu.configure(values=self.values)
+        self.menu.configure(values=[self._shown(v) for v in self.values])
 
     def set_enabled(self, on):
         self.enabled = on
@@ -619,8 +604,8 @@ class Select(ctk.CTkFrame):
         self.chev.configure(image=self._chev_on if on else self._chev_off)
 
 
-def option_menu(master, values, fonts, command=None, width=130):
-    return Select(master, values, fonts, command=command, width=width)
+def option_menu(master, values, fonts, command=None, width=130, labels=None):
+    return Select(master, values, fonts, command=command, width=width, labels=labels)
 
 
 # Board columns: one spec for heads and rows (logical px, scaled like every CTk size).
@@ -629,9 +614,9 @@ _COLS = {0: 80, 2: 140, 3: 90, 4: 250}
 
 def _board_columns(frame):
     sc = _scale(frame)
-    frame.grid_columnconfigure(1, weight=1)
+    frame.grid_columnconfigure(_gc(1), weight=1)
     for col, w in _COLS.items():
-        frame.grid_columnconfigure(col, minsize=int(w * sc))
+        frame.grid_columnconfigure(_gc(col), minsize=int(w * sc))
 
 
 def checkbox(master, text, variable, fonts, command=None):
@@ -652,64 +637,47 @@ class Pass(ctk.CTkFrame):
 
     def segment(self, label, weight=0, minsize=0):
         if self._col:
-            Hairline(self).grid(row=0, column=self._col, sticky="ns", pady=16)
+            Hairline(self).grid(row=0, column=_gc(self._col), sticky="ns", pady=16)
             self._col += 1
         seg = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
-        seg.grid(row=0, column=self._col, sticky="nsew", padx=(18 if self._col == 0 else 16, 16), pady=(12, 14))
-        self.grid_columnconfigure(self._col, weight=weight, minsize=minsize)
-        ctk.CTkLabel(seg, text=label.upper(), font=self.fonts.label, text_color=STEEL,
-                     height=16, anchor="w").pack(anchor="w", pady=(0, 4))
+        seg.grid(row=0, column=_gc(self._col), sticky="nsew", padx=_px(18 if self._col == 0 else 16, 16),
+                 pady=(12, 14))
+        self.grid_columnconfigure(_gc(self._col), weight=weight, minsize=minsize)
+        ctk.CTkLabel(seg, text=T(label).upper(), font=self.fonts.label, text_color=STEEL,
+                     height=16, anchor=_W).pack(anchor=_W, pady=(0, 4))
         self._col += 1
         return seg
 
     def action(self, text, command):
-        btn = ctk.CTkButton(self, text=text, command=command, corner_radius=R_CTL, width=160,
+        btn = ctk.CTkButton(self, text=T(text), command=command, corner_radius=R_CTL, width=160,
                             fg_color=YELLOW, hover_color=YELLOW_HOVER, text_color=ON_YELLOW,
                             font=self.fonts.button, border_color=YELLOW)
         _focusable(btn, btn.invoke, ON_YELLOW)
-        btn.grid(row=0, column=self._col, sticky="nsew", padx=(4, 10), pady=10)
+        btn.grid(row=0, column=_gc(self._col), sticky="nsew", padx=_px(4, 10), pady=10)
         return btn
 
 
 # --------------------------------------------------------------------------- board
-_ORDER = {"error": 0, "active": 1, "wait": 2, "done": 3, "cancelled": 4}
+_ORDER = {"error": 0, "active": 1, "wait": 2, "paused": 3, "done": 4, "cancelled": 5}
 
 
 def _status(job):
     s = job.status
     if s == "queued":
-        return "WAITING", BOARD_MUTED, "wait"
+        return T("WAITING"), BOARD_MUTED, "wait"
     if s == "running":
         if job.percent >= 99.95:      # every byte is in; the file is being put together
-            return "FINISHING", YELLOW, "active"
-        return (f"{job.percent:.0f}%" if job.percent > 0 else "BOARDING"), YELLOW, "active"
+            return T("FINISHING"), YELLOW, "active"
+        return (f"{job.percent:.0f}%" if job.percent > 0 else T("BOARDING")), YELLOW, "active"
     if s == "processing":
-        return "FINISHING", YELLOW, "active"
+        return T("FINISHING"), YELLOW, "active"
     if s == "done":
-        return "READY", GREEN, "done"
+        return T("READY"), GREEN, "done"
     if s == "error":
-        return "FAILED", RED, "error"
-    return "CANCELLED", BOARD_MUTED, "cancelled"
-
-
-@dataclass
-class ConvertJob:
-    url: str                 # source file path
-    fmt: str
-    bitrate: str
-    out_dir: str | None
-    title: str = ""
-    status: str = "queued"
-    percent: float = 0.0
-    detail: str = "Waiting for the converter"
-    filepath: str = ""
-    item: str = ""
-    size_text: str = ""
-    cancel_event: threading.Event = field(default_factory=threading.Event)
-
-    @property
-    def finished(self):
-        return self.status in ("done", "error", "cancelled")
+        return T("FAILED"), RED, "error"
+    if s == "paused":            # left unfinished when VidGrab last closed
+        return T("PAUSED"), BOARD_TEXT, "paused"
+    return T("CANCELLED"), BOARD_MUTED, "cancelled"
 
 
 class BoardRow(ctk.CTkFrame):
@@ -727,27 +695,26 @@ class BoardRow(ctk.CTkFrame):
         self.num = ctk.CTkLabel(self, text=f"{seq:02d}", font=f.number, text_color=BOARD_MUTED,
                                 width=46, height=34, corner_radius=R_SMALL, fg_color="transparent",
                                 anchor="center")
-        self.num.grid(row=0, column=0, sticky="nw", padx=(16, 0), pady=(10, 0))
+        self.num.grid(row=0, column=_gc(0), sticky=_st("nw"), padx=_px(16, 0), pady=(10, 0))
         self.mid = mid = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
-        mid.grid(row=0, column=1, sticky="ew", pady=(12, 12))
+        mid.grid(row=0, column=_gc(1), sticky="ew", pady=(12, 12))
         self._texts = ("", "")
         self._fitted = None
         mid.bind("<Configure>", lambda e: self._fit_texts(), add="+")
-        self.title = ctk.CTkLabel(mid, text="", font=f.row_title, text_color=BOARD_TEXT, anchor="w", height=22)
+        self.title = ctk.CTkLabel(mid, text="", font=f.row_title, text_color=BOARD_TEXT, anchor=_W, height=22)
         self.title.pack(fill="x")
-        self.meta = ctk.CTkLabel(mid, text="", font=f.small, text_color=BOARD_MUTED, anchor="w", height=18)
+        self.meta = ctk.CTkLabel(mid, text="", font=f.small, text_color=BOARD_MUTED, anchor=_W, height=18)
         self.meta.pack(fill="x")
-        self.bar = ctk.CTkProgressBar(mid, height=4, corner_radius=2, border_width=0,
-                                      fg_color="#2C3036", progress_color=YELLOW)
+        self.bar = ProgressBar(mid, "#2C3036", YELLOW, height=4, corner_radius=2, border_width=0)
         self.bar.set(0)
-        self.status = FlapLabel(self, text="", font=f.status, anchor="w")
-        self.status.grid(row=0, column=2, sticky="nw", padx=(16, 0), pady=(14, 0))
-        self.size = ctk.CTkLabel(self, text="—", font=f.body, text_color=BOARD_MUTED, anchor="e")
-        self.size.grid(row=0, column=3, sticky="ne", pady=(14, 0))
+        self.status = FlapLabel(self, text="", font=f.status, anchor=_W)
+        self.status.grid(row=0, column=_gc(2), sticky=_st("nw"), padx=_px(16, 0), pady=(14, 0))
+        self.size = ctk.CTkLabel(self, text="—", font=f.body, text_color=BOARD_MUTED, anchor=_E)
+        self.size.grid(row=0, column=_gc(3), sticky=_st("ne"), pady=(14, 0))
         self.acts = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0, width=1, height=1)
-        self.acts.grid(row=0, column=4, sticky="ne", padx=(0, 14), pady=(10, 0))
+        self.acts.grid(row=0, column=_gc(4), sticky=_st("ne"), padx=_px(0, 14), pady=(10, 0))
         ctk.CTkFrame(self, height=1, fg_color=BOARD_LINE, corner_radius=0).grid(
-            row=1, column=0, columnspan=5, sticky="ew", padx=16)
+            row=1, column=min(_gc(0), _gc(4)), columnspan=5, sticky="ew", padx=16)
 
         for w in (self, mid, self.num, self.title, self.meta, self.status, self.size, self.acts):
             w.bind("<Enter>", self._enter, add="+")
@@ -868,14 +835,23 @@ class BoardRow(ctk.CTkFrame):
         f, job, b = self.board.fonts, self.job, self.board
 
         def add(text, cmd):
-            text_button(self.acts, text, cmd, f, on_board=True).pack(side="left", padx=1)
+            text_button(self.acts, T(text), cmd, f, on_board=True).pack(side=_L, padx=1)
 
         if cat in ("active", "wait"):
             add("Cancel", lambda: b.on_cancel(self))
+        elif cat == "paused":
+            add("Resume", lambda: b.on_resume(self))
+            add("Remove", lambda: b.remove(self))
         elif cat == "done":
             if job.filepath and os.path.isfile(job.filepath):
                 add("Play", lambda: os.startfile(job.filepath))
-            add("Show in folder", lambda: _reveal(job.filepath, job.out_dir))
+                add("Show in folder", lambda: _reveal(job.filepath, job.out_dir))
+            elif job.filepath:
+                # history from an earlier run whose file has since been moved or deleted
+                add("Download again", lambda: b.on_retry(self))
+                add("Remove", lambda: b.remove(self))
+            else:
+                add("Show in folder", lambda: _reveal(job.filepath, job.out_dir))
         else:
             add("Retry", lambda: b.on_retry(self))
             add("Remove", lambda: b.remove(self))
@@ -884,10 +860,12 @@ class BoardRow(ctk.CTkFrame):
 class Board(ctk.CTkFrame):
     """Header line on paper + the dark board with its column heads and rows."""
 
-    def __init__(self, master, fonts, title, empty_title, empty_body, on_cancel, on_retry, on_remove=None):
+    def __init__(self, master, fonts, title, empty_title, empty_body, on_cancel, on_retry, on_remove=None,
+                 on_resume=None):
         super().__init__(master, fg_color="transparent", corner_radius=0)
         self.fonts = fonts
         self.on_cancel, self.on_retry, self.on_remove_cb = on_cancel, on_retry, on_remove
+        self.on_resume = on_resume or on_retry
         self.rows: list[BoardRow] = []
         self._order: list[BoardRow] = []
         self._seq = 0
@@ -895,10 +873,10 @@ class Board(ctk.CTkFrame):
 
         top = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         top.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(top, text=title.upper(), font=fonts.label, text_color=INK, height=18).pack(side="left")
+        ctk.CTkLabel(top, text=_visual(title).upper(), font=fonts.label, text_color=INK, height=18).pack(side=_L)
         self.counts = ctk.CTkLabel(top, text="", font=fonts.small, text_color=STEEL, height=18)
-        self.counts.pack(side="left", padx=14)
-        text_button(top, "Clear finished", self.clear_finished, fonts).pack(side="right")
+        self.counts.pack(side=_L, padx=14)
+        text_button(top, T("Clear finished"), self.clear_finished, fonts).pack(side=_R)
 
         panel = ctk.CTkFrame(self, fg_color=BOARD, corner_radius=R_CARD)
         panel.pack(fill="both", expand=True)
@@ -908,8 +886,9 @@ class Board(ctk.CTkFrame):
         for col, txt, sticky, padx, w in [(0, "NO.", "w", (16, 0), 46), (1, "TITLE", "w", 0, 0),
                                           (2, "STATUS", "w", (16, 0), 0), (3, "SIZE", "e", 0, 0),
                                           (4, "ACTIONS", "e", (0, 14), 0)]:
-            ctk.CTkLabel(heads, text=txt, font=fonts.label, text_color=BOARD_MUTED, height=34, width=w,
-                         anchor="center" if col == 0 else sticky).grid(row=0, column=col, sticky=sticky, padx=padx)
+            ctk.CTkLabel(heads, text=T(txt), font=fonts.label, text_color=BOARD_MUTED, height=34, width=w,
+                         anchor="center" if col == 0 else _st(sticky)).grid(
+                row=0, column=_gc(col), sticky=_st(sticky), padx=_px(*padx) if isinstance(padx, tuple) else padx)
         ctk.CTkFrame(panel, height=1, fg_color=BOARD_LINE, corner_radius=0).pack(fill="x", padx=22)
         self.list = ctk.CTkScrollableFrame(panel, fg_color=BOARD, corner_radius=0,
                                            scrollbar_button_color="#3A3F46",
@@ -920,9 +899,10 @@ class Board(ctk.CTkFrame):
         self._sync_job = None
         self.list._parent_canvas.bind("<Configure>", lambda e: self._sync_soon(), add="+")
         self.empty = ctk.CTkFrame(self.list, fg_color="transparent", corner_radius=0)
-        ctk.CTkLabel(self.empty, text=empty_title, font=fonts.heading, text_color=BOARD_TEXT).pack(anchor="w")
-        ctk.CTkLabel(self.empty, text=empty_body, font=fonts.body, text_color=BOARD_MUTED,
-                     justify="left", anchor="w").pack(anchor="w", pady=(4, 0))
+        ctk.CTkLabel(self.empty, text=_visual(empty_title), font=fonts.heading,
+                     text_color=BOARD_TEXT).pack(anchor=_W)
+        ctk.CTkLabel(self.empty, text=_wrapped(empty_body, fonts.body, 640), font=fonts.body, text_color=BOARD_MUTED,
+                     justify=_JL, anchor=_W).pack(anchor=_W, pady=(4, 0))
         self.empty.pack(fill="x", padx=20, pady=26)
         self._update_counts()
 
@@ -997,11 +977,12 @@ class Board(ctk.CTkFrame):
     def _update_counts(self):
         cats = [r.category for r in self.rows]
         parts = []
-        for cat, word in (("active", "in progress"), ("wait", "waiting"), ("done", "ready"), ("error", "failed")):
+        for cat, word in (("active", "in progress"), ("wait", "waiting"), ("paused", "paused"), ("done", "ready"),
+                          ("error", "failed")):
             n = cats.count(cat)
             if n:
-                parts.append(f"{n} {word}")
-        self.counts.configure(text="  ·  ".join(parts))
+                parts.append(tr("{n} " + word, n=n))
+        self.counts.configure(text=_visual("  ·  ".join(parts)))
 
 
 class _Curtain:
@@ -1220,7 +1201,7 @@ _TIPS = [
      "When it says READY, use Play or Show in folder. If it says FAILED, the reason is written "
      "under the title and Retry tries again."),
     ("Two more things",
-     "Convert (top right) turns a video already on your PC into MP3 or another format.",
+     "For music, pick MP3 audio next to the link before you press Download: you get just the sound.",
      "If a video only plays when you're signed in, open Settings and pick your browser under "
      "“Use cookies from browser”."),
 ]
@@ -1252,13 +1233,14 @@ class Welcome(ctk.CTkFrame):
         top = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
         top.pack(fill="x")
         if self.step == 0:
-            Mark(top, size=30, bg=PASS).pack(side="left", padx=(0, 12))
-        ctk.CTkLabel(top, text=f"STEP {self.step + 1} OF {total}" if self.step else "WELCOME TO VIDGRAB",
-                     font=f.label, text_color=STEEL, height=18).pack(side="left")
+            Mark(top, size=30, bg=PASS).pack(side=_L, padx=_px(0, 12))
+        ctk.CTkLabel(top, text=T("STEP {n} OF {total}", n=self.step + 1, total=total) if self.step
+                     else T("WELCOME TO VIDGRAB"), font=f.label, text_color=STEEL, height=18).pack(side=_L)
         self._dots(top, total)
 
         def text(t, font, color, pady):
-            ctk.CTkLabel(inner, text=t, font=font, text_color=color, anchor="w", justify="left",
+            t = tr(t)
+            ctk.CTkLabel(inner, text=_wrapped(t, font, 530), font=font, text_color=color, anchor=_W, justify=_JL,
                          wraplength=int(540)).pack(fill="x", pady=pady)
 
         if self.step == 0:
@@ -1267,9 +1249,9 @@ class Welcome(ctk.CTkFrame):
             row = ctk.CTkFrame(inner, fg_color=FIELD, corner_radius=R_CTL)
             row.pack(fill="x")
             self.path_lbl = ctk.CTkLabel(row, text=_short_path(self.folder, 58), font=f.medium,
-                                         text_color=INK, anchor="w")
-            self.path_lbl.pack(side="left", fill="x", expand=True, padx=14, pady=10)
-            text_button(row, "Choose another folder", self._choose, f).pack(side="right", padx=8)
+                                         text_color=INK, anchor=_W)
+            self.path_lbl.pack(side=_L, fill="x", expand=True, padx=14, pady=10)
+            text_button(row, T("Choose another folder"), self._choose, f).pack(side=_R, padx=8)
             primary = "Use this folder"
         else:
             title, line1, line2 = _TIPS[self.step - 1]
@@ -1280,28 +1262,28 @@ class Welcome(ctk.CTkFrame):
 
         bar = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
         bar.pack(fill="x", pady=(28, 0))
-        go = ctk.CTkButton(bar, text=primary, command=self._next, corner_radius=R_CTL, height=44, width=190,
+        go = ctk.CTkButton(bar, text=T(primary), command=self._next, corner_radius=R_CTL, height=44, width=190,
                            fg_color=YELLOW, hover_color=YELLOW_HOVER, text_color="#101214",
                            font=f.button, border_color=YELLOW)
         _focusable(go, go.invoke, "#101214")
-        go.pack(side="right")
+        go.pack(side=_R)
         if self.step:
-            text_button(bar, "Back", self._back, f).pack(side="left")
+            text_button(bar, T("Back"), self._back, f).pack(side=_L)
             if self.step < len(_TIPS):
-                text_button(bar, "Skip tips", self._finish, f).pack(side="left", padx=(12, 0))
+                text_button(bar, T("Skip tips"), self._finish, f).pack(side=_L, padx=_px(12, 0))
         # after the app's own focus on the link box; the step may be gone by then (quick Enter presses)
         self.after(300, lambda: go.winfo_exists() and go._canvas.focus_set())
 
     def _dots(self, parent, total):
         holder = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
-        holder.pack(side="right")
+        holder.pack(side=_R)
         for i in range(total):
             ctk.CTkFrame(holder, width=20 if i == self.step else 8, height=8, corner_radius=4,
-                         fg_color=INK if i == self.step else SELECT).pack(side="left", padx=2)
+                         fg_color=INK if i == self.step else SELECT).pack(side=_L, padx=2)
 
     def _choose(self):
         d = filedialog.askdirectory(initialdir=self.folder if os.path.isdir(self.folder) else os.path.expanduser("~"),
-                                    title="Choose where downloads go", parent=self.app)
+                                    title=tr("Choose where downloads go"), parent=self.app)
         if d:
             self.folder = os.path.normpath(d)
             self.path_lbl.configure(text=_short_path(self.folder, 58))
@@ -1365,19 +1347,20 @@ class UpdateCard(ctk.CTkFrame):
         top = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         top.pack(fill="x", padx=16, pady=(16, 0))
         ctk.CTkLabel(top, text="", image=ctk_icon("arrow-down", 18, ON_YELLOW), width=36, height=36,
-                     fg_color=YELLOW, corner_radius=R_SMALL + 1).pack(side="left", anchor="n")
+                     fg_color=YELLOW, corner_radius=R_SMALL + 1).pack(side=_L, anchor="n")
         words = ctk.CTkFrame(top, fg_color="transparent", corner_radius=0)
-        words.pack(side="left", fill="x", expand=True, padx=(12, 0))
-        self.title = ctk.CTkLabel(words, text=f"VidGrab {rel.version} is ready", font=f.heading,
-                                  text_color=INK, anchor="w", height=22)
+        words.pack(side=_L, fill="x", expand=True, padx=_px(12, 0))
+        self.title = ctk.CTkLabel(words, text=T("VidGrab {v} is ready", v=rel.version), font=f.heading,
+                                  text_color=INK, anchor=_W, height=22)
         self.title.pack(fill="x")
-        self.sub = ctk.CTkLabel(words, text=f"You have {APP_VERSION}. It takes a few seconds.", font=f.small,
-                                text_color=STEEL, anchor="w", justify="left", wraplength=250)
+        self.sub = ctk.CTkLabel(words, text="", font=f.small,
+                                text_color=STEEL, anchor=_W, justify=_JL, wraplength=250)
+        self._set_sub(tr("You have {v}. It takes a few seconds.", v=APP_VERSION))
         self.sub.pack(fill="x")
         close = ctk.CTkButton(top, text="", image=ctk_icon("close", 16, STEEL), width=28, height=28,
                               corner_radius=R_SMALL, fg_color="transparent", hover_color=HOVER_PAPER,
                               command=self._later)
-        close.pack(side="right", anchor="n")
+        close.pack(side=_R, anchor="n")
 
         self.notes = ctk.CTkFrame(self, fg_color=FIELD, corner_radius=R_CTL)
         points = _release_points(rel.notes)
@@ -1389,11 +1372,17 @@ class UpdateCard(ctk.CTkFrame):
         self.body = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.body.pack(fill="x", padx=16, pady=(14, 16))
         self._offer()
-        self.place(relx=1.0, rely=1.0, anchor="se", x=-24, y=-24)
+        if RTL:
+            self.place(relx=0.0, rely=1.0, anchor="sw", x=24, y=-24)
+        else:
+            self.place(relx=1.0, rely=1.0, anchor="se", x=-24, y=-24)
         self.lift()
         self._slide_in()
 
     # ------------------------------------------------------------------ states
+    def _set_sub(self, text, color=STEEL):
+        self.sub.configure(text=_wrapped(text, self.f.small, 240), text_color=color)
+
     def _clear(self):
         for w in self.body.winfo_children():
             w.destroy()
@@ -1401,14 +1390,14 @@ class UpdateCard(ctk.CTkFrame):
     def _buttons(self, primary, secondary, on_primary, on_secondary):
         row = ctk.CTkFrame(self.body, fg_color="transparent", corner_radius=0)
         row.pack(fill="x", pady=(12, 0))
-        go = ctk.CTkButton(row, text=primary, command=on_primary, height=38, corner_radius=R_CTL,
+        go = ctk.CTkButton(row, text=T(primary), command=on_primary, height=38, corner_radius=R_CTL,
                            fg_color=YELLOW, hover_color=YELLOW_HOVER, text_color=ON_YELLOW, font=f_button(self),
                            border_color=YELLOW)
         _focusable(go, go.invoke, ON_YELLOW)
-        go.pack(side="right")
-        text_button(row, secondary, on_secondary, self.f).pack(side="right", padx=(0, 10))
+        go.pack(side=_R)
+        text_button(row, T(secondary), on_secondary, self.f).pack(side=_R, padx=_px(0, 10))
         if self._has_notes and not self.notes.winfo_manager():
-            text_button(row, "What's new", self._show_notes, self.f).pack(side="left")
+            text_button(row, T("What's new"), self._show_notes, self.f).pack(side=_L)
 
     def _offer(self):
         self._clear()
@@ -1423,10 +1412,10 @@ class UpdateCard(ctk.CTkFrame):
         self._offer()
 
     def confirm(self, running):
-        self.title.configure(text="Stop downloads and update?")
-        self.sub.configure(text=f"{running} download{'s are' if running != 1 else ' is'} still running. "
-                                "They stop when VidGrab restarts and pick up where they left off "
-                                "if you download the same link again.", text_color=STEEL)
+        self.title.configure(text=T("Stop downloads and update?"))
+        self._set_sub(tr("{n} download is still running." if running == 1 else "{n} downloads are still running.",
+                         n=running) + " " + tr("They stop when VidGrab restarts and pick up where they left off "
+                                                "if you download the same link again."))
         self._clear()
         self._buttons("Update anyway", "Not now", self._go_anyway, self._later)
 
@@ -1435,25 +1424,24 @@ class UpdateCard(ctk.CTkFrame):
         retries): the bar stays where it is and the card does NOT fail — only a final
         failure (an exception from the download) calls failed()."""
         if not getattr(self, "_bar", None):
-            self.title.configure(text=f"Updating to {self.rel.version}")
-            self.sub.configure(text="Downloading… keep VidGrab open.", text_color=STEEL)
+            self.title.configure(text=T("Updating to {v}", v=self.rel.version))
+            self._set_sub(tr("Downloading… keep VidGrab open."))
             self.notes.pack_forget()
             self._clear()
-            self._bar = ctk.CTkProgressBar(self.body, height=6, corner_radius=3, border_width=0,
-                                           fg_color=FIELD_HOVER, progress_color=YELLOW)
+            self._bar = ProgressBar(self.body, FIELD_HOVER, YELLOW, height=6, corner_radius=3, border_width=0)
             self._bar.set(self._shown_frac)
             self._bar.pack(fill="x", pady=(6, 0))
             self._pct = ctk.CTkLabel(self.body, text=f"{self._shown_frac:.0%}", font=f_status(self),
-                                     text_color=INK, anchor="w")
+                                     text_color=INK, anchor=_W)
             self._pct.pack(fill="x", pady=(6, 0))
         if waiting:
             self._waiting = True
-            self.sub.configure(text="Connection lost — retrying…", text_color=STEEL)
+            self._set_sub(tr("Connection lost — retrying…"))
             return
         if self._waiting:
             self._waiting = False
-            self.title.configure(text=f"Updating to {self.rel.version}")
-            self.sub.configure(text="Downloading… keep VidGrab open.", text_color=STEEL)
+            self.title.configure(text=T("Updating to {v}", v=self.rel.version))
+            self._set_sub(tr("Downloading… keep VidGrab open."))
         self._target = frac
         if not getattr(self, "_ease_job", None):
             self._ease()
@@ -1474,14 +1462,14 @@ class UpdateCard(ctk.CTkFrame):
         self._waiting = False
         self._target = 1.0
         self._ease()
-        self.title.configure(text="Installing")
-        self.sub.configure(text="VidGrab restarts in a moment.", text_color=STEEL)
+        self.title.configure(text=T("Installing"))
+        self._set_sub(tr("VidGrab restarts in a moment."))
 
     def failed(self, msg):
         self._waiting = False
         self._bar = None
-        self.title.configure(text="The update didn't finish")
-        self.sub.configure(text=msg, text_color=ERROR_TEXT)
+        self.title.configure(text=T("The update didn't finish"))
+        self._set_sub(msg, ERROR_TEXT)
         self._clear()
         self._buttons("Try again", "Close", self._go, self._later)
 
@@ -1573,7 +1561,8 @@ class Intro(tk.Canvas):
         self._key = app.bind("<KeyPress>", lambda e: self.skip(), add="+")
         # first use of a font mid-animation costs a frame: make the logo's fonts up front
         self.font(self.family, 78 * self.sc).measure("VidGrab" + _FLAP_CHARS)
-        self.font(self.label_family, 15 * self.sc).measure(self.TAGLINE)
+        self.tagline = T(self.TAGLINE)
+        self.font(self.label_family, 15 * self.sc).measure(self.tagline)
 
     def font(self, family, px):
         key = (family, max(1, round(px)))
@@ -1629,7 +1618,7 @@ class Intro(tk.Canvas):
         tab_px = round(16 * self.sc)
         for name, (btn, _holder) in app.tabs.items():
             items.append(("text", btn.winfo_rootx() - ox + btn.winfo_width() / 2,
-                          btn.winfo_rooty() - oy + btn.winfo_height() / 2, name, tab_px,
+                          btn.winfo_rooty() - oy + btn.winfo_height() / 2, btn.cget("text"), tab_px,
                           "#F2F2F0" if name == app._current else "#A4A9AE"))
         ind = app.indicator
         if ind.winfo_ismapped():
@@ -1708,7 +1697,7 @@ class Intro(tk.Canvas):
                 self._rrect(gx, ry, gx + full * rule * self.shown, ry + lh, lh / 2, _mix(self.bg, YELLOW, fade_out))
         tag = _span(t, 0.95, self.HOLD) * fade_out
         if tag > 0:
-            self.create_text(W / 2, cy + S / 2 + 52 * sc, text=self.TAGLINE, anchor="center",
+            self.create_text(W / 2, cy + S / 2 + 52 * sc, text=self.tagline, anchor="center",
                              font=self.font(self.label_family, 15 * sc), fill=_mix(self.bg, "#A4A9AE", tag))
 
     def _draw_mark(self, x, y, s, t):
@@ -1776,6 +1765,8 @@ class Intro(tk.Canvas):
 class App(ctk.CTk):
     def __init__(self):
         self.settings = config.load()
+        i18n.set_language(self.settings.get("language"))
+        _apply_direction()
         ctk.set_appearance_mode(self.settings["appearance"])
         _load_fonts()
         # CustomTkinter colours the title bar by hiding and re-showing the window, at start
@@ -1813,8 +1804,6 @@ class App(ctk.CTk):
         self._typing_after = None
         self._preview_img = None
         self._preview_token = 0
-        self._convert_files: list[str] = []
-        self._convert_lock = threading.Lock()
         self._update: updater.Release | None = None
         self._updating = False
 
@@ -1868,7 +1857,6 @@ class App(ctk.CTk):
         self.slot.pack(fill="both", expand=True, padx=round(28 * sc), pady=round(24 * sc))
         ctk.AppearanceModeTracker.add(lambda m: self.slot.configure(bg=_mode_pick(PAPER)), self.slot)
         steps = [lambda: self._build_download(self._view("Download")),
-                 lambda: self._build_convert(self._view("Convert")),
                  lambda: self._build_settings(self._view("Settings")),
                  self._build_finish]
         if self.intro:
@@ -1976,16 +1964,16 @@ class App(ctk.CTk):
         bar.pack_propagate(False)
         self.header_bar = bar
         mark = ctk.CTkFrame(bar, fg_color="transparent", corner_radius=0)
-        mark.pack(side="left", padx=(28, 0))
+        mark.pack(side=_L, padx=_px(28, 0))
         self.header_mark = Mark(mark, size=30)
         self.header_mark.pack(side="left", padx=(0, 12))
         self.header_word = ctk.CTkLabel(mark, text="VidGrab", font=self.f.wordmark, text_color="#F2F2F0")
         self.header_word.pack(side="left")
         self.tabs = {}
-        for name in ("Settings", "Convert", "Download"):
+        for name in ("Settings", "Download"):
             holder = ctk.CTkFrame(bar, fg_color="transparent", corner_radius=0, width=1, height=1)
-            holder.pack(side="right", padx=(0, 6 if name != "Settings" else 22), fill="y")
-            btn = ctk.CTkButton(holder, text=name, width=20, height=38, corner_radius=R_SMALL + 1,
+            holder.pack(side=_R, padx=_px(0, 6 if name != "Settings" else 22), fill="y")
+            btn = ctk.CTkButton(holder, text=T(name), width=20, height=38, corner_radius=R_SMALL + 1,
                                 font=self.f.tab, fg_color="transparent", hover_color="#1E2226",
                                 text_color="#A4A9AE", command=lambda n=name: self.show(n), border_color=HEADER)
             _focusable(btn, btn.invoke, YELLOW)
@@ -2091,15 +2079,15 @@ class App(ctk.CTk):
         self.url_entry = ctk.CTkEntry(row, height=38, border_width=2, corner_radius=R_CTL, fg_color=FIELD,
                                       border_color=FIELD, text_color=INK, font=self.f.entry,
                                       placeholder_text_color=STEEL,
-                                      placeholder_text="Paste a video link, or several")
-        self.url_entry.pack(side="left", fill="x", expand=True)
+                                      placeholder_text=T("Paste a video link, or several"))
+        self.url_entry.pack(side=_L, fill="x", expand=True)
         # × inside the field's right end: takes the link back out, as if it was never pasted
         self.clear_btn = ctk.CTkButton(self.url_entry, text="", image=ctk_icon("close", 14, STEEL),
                                        width=26, height=26, corner_radius=R_SMALL, border_width=0,
                                        fg_color=FIELD, bg_color=FIELD, hover_color=FIELD_HOVER,
                                        command=self._clear_link)
         self._clear_shown = False
-        text_button(row, "Paste", self._paste, self.f).pack(side="left", padx=(8, 0))
+        text_button(row, T("Paste"), self._paste, self.f).pack(side=_L, padx=_px(8, 0))
         # the field's edge glows in on focus; _poll keeps it in step with real focus
         self._link_fade = ColorFade(self, lambda c: self.url_entry.configure(border_color=c), ms=180)
         ctk.AppearanceModeTracker.add(lambda m: setattr(self, "_link_focused", None), row)
@@ -2111,18 +2099,19 @@ class App(ctk.CTk):
         self.url_entry.bind("<Escape>", lambda e: (self._clear_link(), "break")[1] if self.url_entry.get() else None)
 
         fmt = p.segment("Format")
-        self.format_btn = Toggle(fmt, FORMATS, self.f, command=self._on_format, width=88)
+        # in Arabic the first choice sits on the right, where reading starts
+        self.format_btn = Toggle(fmt, FORMATS[::-1] if RTL else FORMATS, self.f, command=self._on_format, width=88)
         self.format_btn.set(FORMATS[0] if self.settings["mode"].startswith("Video") else FORMATS[1])
-        self.format_btn.pack(anchor="w", pady=(2, 0))
+        self.format_btn.pack(anchor=_W, pady=(2, 0))
 
         qual = p.segment("Quality")
         self.quality_menu = option_menu(qual, VIDEO_QUALITIES, self.f, command=self._on_quality, width=176)
-        self.quality_menu.pack(anchor="w", pady=(2, 0))
+        self.quality_menu.pack(anchor=_W, pady=(2, 0))
 
         opts = p.segment("Playlist")
         self.playlist_var = ctk.BooleanVar(value=self.settings["playlist"])
-        checkbox(opts, "Whole playlist", self.playlist_var, self.f,
-                 command=lambda: self._set("playlist", self.playlist_var.get())).pack(anchor="w", pady=(8, 0))
+        checkbox(opts, T("Whole playlist"), self.playlist_var, self.f,
+                 command=lambda: self._set("playlist", self.playlist_var.get())).pack(anchor=_W, pady=(8, 0))
         p.action("Download", self._start_downloads)
         self._on_format(self.format_btn.get(), save=False)
 
@@ -2138,28 +2127,29 @@ class App(ctk.CTk):
         self.stub.bind("<Configure>", lambda e: self._sync_wrap(), add=True)
         head = ctk.CTkFrame(self.stub, fg_color="transparent", corner_radius=0)
         head.pack(fill="x", padx=14, pady=14)
-        head.grid_columnconfigure(1, weight=1)
+        head.grid_columnconfigure(_gc(1), weight=1)
         self.stub_head = head
+        self._pv_wrap = 560
         self.thumb = ctk.CTkLabel(head, text="", width=192, height=108, fg_color=FIELD, corner_radius=R_CTL,
                                   cursor="hand2")
-        self.thumb.grid(row=0, column=0, rowspan=3, padx=(0, 18))
+        self.thumb.grid(row=0, column=_gc(0), rowspan=3, padx=_px(0, 18))
         self.thumb.bind("<Button-1>", lambda e: self._expand_preview())
-        self.pv_title = ctk.CTkLabel(head, text="", font=self.f.heading, text_color=INK, anchor="w",
-                                     justify="left", wraplength=560)
-        self.pv_title.grid(row=0, column=1, sticky="sw", pady=(0, 2))
-        self.pv_meta = ctk.CTkLabel(head, text="", font=self.f.body, text_color=STEEL, anchor="w",
-                                    justify="left", wraplength=560)
-        self.pv_meta.grid(row=1, column=1, sticky="nw")
+        self.pv_title = ctk.CTkLabel(head, text="", font=self.f.heading, text_color=INK, anchor=_W,
+                                     justify=_JL, wraplength=560)
+        self.pv_title.grid(row=0, column=_gc(1), sticky=_st("sw"), pady=(0, 2))
+        self.pv_meta = ctk.CTkLabel(head, text="", font=self.f.body, text_color=STEEL, anchor=_W,
+                                    justify=_JL, wraplength=560)
+        self.pv_meta.grid(row=1, column=_gc(1), sticky=_st("nw"))
         # the video itself: resolution, frame rate, codec, size, audio
-        self.pv_details = ctk.CTkLabel(head, text="", font=self.f.small, text_color=STEEL, anchor="w",
-                                       justify="left", wraplength=560, height=18)
-        self.pv_details.grid(row=2, column=1, sticky="nw", pady=(2, 0))
+        self.pv_details = ctk.CTkLabel(head, text="", font=self.f.small, text_color=STEEL, anchor=_W,
+                                       justify=_JL, wraplength=560, height=18)
+        self.pv_details.grid(row=2, column=_gc(1), sticky=_st("nw"), pady=(2, 0))
         head.grid_rowconfigure((0, 2), weight=1)
         # an empty row that soaks up height in the side-by-side layout (Tk ignores empty rows)
         self._stub_spacer = tk.Frame(head, width=1, height=1, bd=0, highlightthickness=0, bg=_mode_pick(PASS))
         ctk.AppearanceModeTracker.add(lambda m: self._stub_spacer.configure(bg=_mode_pick(PASS)), self._stub_spacer)
-        self.watch_btn = ctk.CTkButton(head, text="Watch preview", image=ctk_icon("play", 14, INK),
-                                       compound="left", height=40, width=150, corner_radius=R_CTL,
+        self.watch_btn = ctk.CTkButton(head, text=T("Watch preview"), image=ctk_icon("play", 14, INK),
+                                       compound=_L, height=40, width=150, corner_radius=R_CTL,
                                        fg_color=FIELD, hover_color=FIELD_HOVER, text_color=INK,
                                        font=self.f.medium, command=self._toggle_preview, border_color=FIELD)
         _focusable(self.watch_btn, self.watch_btn.invoke, FOCUS)
@@ -2171,12 +2161,12 @@ class App(ctk.CTk):
         save = ctk.CTkFrame(v, fg_color="transparent", corner_radius=0)
         save.pack(fill="x", pady=(12, 16))
         self.save_anchor = save
-        ctk.CTkLabel(save, text="Saving to", font=self.f.small, text_color=STEEL).pack(side="left")
+        ctk.CTkLabel(save, text=T("Saving to"), font=self.f.small, text_color=STEEL).pack(side=_L)
         self.dir_lbl = ctk.CTkLabel(save, text=_short_path(self.settings["download_dir"]),
                                     font=self.f.small, text_color=INK)
-        self.dir_lbl.pack(side="left", padx=8)
-        text_button(save, "Change", self._choose_dir, self.f).pack(side="left")
-        text_button(save, "Open folder", self._open_download_dir, self.f).pack(side="left", padx=4)
+        self.dir_lbl.pack(side=_L, padx=8)
+        text_button(save, T("Change"), self._choose_dir, self.f).pack(side=_L)
+        text_button(save, T("Open folder"), self._open_download_dir, self.f).pack(side=_L, padx=4)
 
         # The board sits in a plain frame. While the preview card animates above it, the board
         # is pinned at its size and slides down (clipped by the window) instead of being resized
@@ -2185,12 +2175,14 @@ class App(ctk.CTk):
         ctk.AppearanceModeTracker.add(lambda m: self.board_view.configure(bg=_mode_pick(PAPER)), self.board_view)
         self.board_view.pack(fill="both", expand=True)
         self._board_pins = set()
-        self.board = Board(v, self.f, "Departures", "Nothing on the board yet",
-                           "Paste a link above and press Download. Ctrl+V then Enter is the fastest way.",
+        self.board = Board(v, self.f, tr("Departures"), tr("Nothing on the board yet"),
+                           tr("Paste a link above and press Download. Ctrl+V then Enter is the fastest way."),
                            on_cancel=lambda r: self.manager.cancel(r.job),
                            on_retry=self._retry_download,
-                           on_remove=lambda r: self.rows.pop(getattr(r.job, "id", ""), None))
+                           on_remove=lambda r: self.rows.pop(getattr(r.job, "id", ""), None),
+                           on_resume=self._resume_download)
         self.board.pack(in_=self.board_view, fill="both", expand=True)
+        self._restore_history()
         self.curtain = _Curtain(v, save, self.stub_wrap, self.board_view, self.board)
 
     def _pin_board(self, who, on, reuse=False):
@@ -2234,7 +2226,7 @@ class App(ctk.CTk):
             return [(f"{o['kbps']} kbps" + (f"  ·  {engine.fmt_bytes(o['size'])}" if o["size"] else ""), o["kbps"])
                     for o in self._audio_opts]
         if video:
-            return [(q, 0 if q == "Best" else int(q.rstrip("p"))) for q in VIDEO_QUALITIES]
+            return [(T(q) if q == "Best" else q, 0 if q == "Best" else int(q.rstrip("p"))) for q in VIDEO_QUALITIES]
         return [(q, int(q.split()[0])) for q in AUDIO_QUALITIES]
 
     def _on_format(self, value, save=True):
@@ -2297,6 +2289,11 @@ class App(ctk.CTk):
     def _sync_clear(self):
         """Show the × only while the link box holds something."""
         want = bool(self.url_entry.get())
+        if RTL:
+            # empty, the field reads right to left (its hint is Arabic); a link reads left to right
+            justify = "left" if want else "right"
+            if self.url_entry._entry.cget("justify") != justify:
+                self.url_entry._entry.configure(justify=justify)
         if want == self._clear_shown:
             return
         self._clear_shown = want
@@ -2347,7 +2344,7 @@ class App(ctk.CTk):
         self._preview_token += 1
         token = self._preview_token
         self._play_srcs, self._poster = [], None
-        self._show_stub("Checking the link…", "", None, error=False, loading=True)
+        self._show_stub(tr("Checking the link…"), "", None, error=False, loading=True)
         settings = dict(self.settings, playlist=self.playlist_var.get())
         self._probe_settings = settings
 
@@ -2364,7 +2361,8 @@ class App(ctk.CTk):
                 msg = engine.clean_error(e)
                 self._call(lambda: token == self._preview_token and self._preview_failed())
                 self._call(lambda: token == self._preview_token and self._show_stub(
-                    "This link can't be read", msg + " You can still press Download to try.", None, error=True))
+                    tr("This link can't be read"), msg + " " + tr("You can still press Download to try."), None,
+                    error=True))
                 return
             srcs = []
             if not info.get("is_playlist") and player.available():
@@ -2380,7 +2378,7 @@ class App(ctk.CTk):
                         s["relay"] = True
                 if srcs and player.drm_locked(srcs[player.default_source(srcs)]):
                     srcs = []
-                    info["preview_note"] = "copy-protected, no preview"
+                    info["preview_note"] = tr("copy-protected, no preview")
             # show title and qualities now; the thumbnail follows when it arrives
             self._call(lambda: token == self._preview_token and self._preview_ok(info, None, srcs))
             if info.get("thumbnail"):
@@ -2401,27 +2399,27 @@ class App(ctk.CTk):
         uploader = info.get("uploader")
         meta = [site, uploader if uploader and uploader != info.get("site") else ""]
         if info.get("is_live"):
-            meta.append("LIVE")
+            meta.append(tr("LIVE"))
         elif info.get("duration"):
             meta.append(engine.fmt_eta(info["duration"]))
         meta.append(_nice_date(info.get("upload_date")))
         meta.append(_count(info.get("view_count"), "view"))
         meta.append(_count(info.get("like_count"), "like"))
         if info.get("is_playlist"):
-            meta.append(f"playlist of {info.get('count') or '?'}")
+            meta.append(tr("playlist of {n}", n=info.get('count') or '?'))
 
         details = []
         if info.get("width") and info.get("height"):
             details.append(f"{info['width']}×{info['height']}")
         elif info.get("video_options"):
-            details.append(f"up to {info['video_options'][0]['label']}")
+            details.append(tr("up to {q}", q=info['video_options'][0]['label']))
         if info.get("fps"):
-            details.append(f"{info['fps']} fps")
+            details.append(tr("{n} fps", n=info['fps']))
         details.append(info.get("vcodec"))
         if info.get("best_size"):
             details.append(f"~{engine.fmt_bytes(info['best_size'])}")
         if info.get("audio_source_kbps"):
-            details.append(f"audio {info['audio_source_kbps']} kbps")
+            details.append(tr("audio {n} kbps", n=info['audio_source_kbps']))
         if info.get("preview_note"):
             details.append(info["preview_note"])
         self._video_opts = info.get("video_options") or []
@@ -2511,13 +2509,10 @@ class App(ctk.CTk):
     def _show_stub(self, title, meta, img, error, details="", loading=False):
         self._collapsed_geom = self._expanded_geom = None   # new words: cached card layouts are stale
         title = _short(title, 120)
-        if _RTL.search(title):
-            self.pv_title.configure(text=_wrap_visual(title, self.f.heading, 550),
-                                    justify="right" if _is_rtl(title) else "left")
-        else:
-            self.pv_title.configure(text=title, justify="left")
-        self.pv_meta.configure(text=meta, text_color=ERROR_TEXT if error else STEEL)
-        self.pv_details.configure(text=details)
+        self._pv_set(self.pv_title, title)
+        self._pv_set(self.pv_meta, meta)
+        self.pv_meta.configure(text_color=ERROR_TEXT if error else STEEL)
+        self._pv_set(self.pv_details, details)
         if img:
             self._set_thumb(img)
         elif self._poster is None:
@@ -2541,13 +2536,24 @@ class App(ctk.CTk):
         elif self._play_srcs:      # thumbnail came first: stamp the play button on now
             self._set_thumb(self._poster)
         if self._play_srcs:
-            self.watch_btn.grid(row=0, column=2, rowspan=3, padx=(12, 0))
+            self.watch_btn.grid(row=0, column=_gc(2), rowspan=3, padx=_px(12, 0))
         else:
             self.watch_btn.grid_remove()
         if self._stub_loading and not loading:
             self._reveal_stub(error)
         self._stub_loading = loading
         self._open_stub()
+
+    def _pv_set(self, lbl, text, width=None):
+        """A card line, wrapped at the card's current width. Arabic is wrapped here, in display
+        order; the text is kept so a new width (the player opening beside it) can rewrap it."""
+        lbl._vg_text = text = text or ""
+        width = width or self._pv_wrap
+        if _RTL.search(text):
+            lbl.configure(text=_wrap_visual(text, lbl.cget("font"), width - 10),
+                          justify="right" if RTL or _is_rtl(text) else "left")
+        else:
+            lbl.configure(text=text, justify=_JL)
 
     def _reveal_stub(self, error):
         """The answer arrived: the words and the Watch button fade in rather than pop."""
@@ -2588,7 +2594,7 @@ class App(ctk.CTk):
             self._reveal_anim = None
         meta_c = ERROR_TEXT if error else STEEL
         watch = bool(self.watch_btn.winfo_manager())
-        icon = ("chevron-up", 16) if self.watch_btn.cget("text").startswith("Hide") else ("play", 14)
+        icon = ("chevron-up", 16) if self.watch_btn.cget("text") == T("Hide preview") else ("play", 14)
         shade = [None]
 
         def pair(c, v):
@@ -2757,25 +2763,25 @@ class App(ctk.CTk):
         self._layout_side = side
         if side:
             self.thumb.grid_remove()
-            self.stage.pack(side="left", anchor="n", padx=14, pady=14)
+            self.stage.pack(side=_L, anchor="n", padx=14, pady=14)
             if stage_w:
-                head.pack(side="left", anchor="n", padx=(6, 18), pady=18)
+                head.pack(side=_L, anchor="n", padx=_px(6, 18), pady=18)
             else:
-                head.pack(side="left", fill="both", expand=True, padx=(6, 18), pady=18)
+                head.pack(side=_L, fill="both", expand=True, padx=_px(6, 18), pady=18)
             head.grid_rowconfigure((0, 2), weight=0)
             head.grid_rowconfigure(4, weight=1)
-            self._stub_spacer.grid(row=4, column=1)
+            self._stub_spacer.grid(row=4, column=_gc(1))
             # rowspan=1: Tk keeps the collapsed layout's rowspan=3 otherwise and centres it in the spacer
-            self.watch_btn.grid(row=3, column=1, rowspan=1, sticky="nw", padx=0, pady=(16, 0))
+            self.watch_btn.grid(row=3, column=_gc(1), rowspan=1, sticky=_st("nw"), padx=0, pady=(16, 0))
         else:
             self.stage.pack_forget()
             head.pack(fill="x", padx=14, pady=14)
             head.grid_rowconfigure((0, 2), weight=1)
             head.grid_rowconfigure(4, weight=0)
             self._stub_spacer.grid_remove()
-            self.thumb.grid(row=0, column=0, rowspan=3, padx=(0, 18))
+            self.thumb.grid(row=0, column=_gc(0), rowspan=3, padx=_px(0, 18))
             if self._play_srcs:
-                self.watch_btn.grid(row=0, column=2, rowspan=3, padx=(12, 0), pady=0, sticky="")
+                self.watch_btn.grid(row=0, column=_gc(2), rowspan=3, padx=_px(12, 0), pady=0, sticky="")
         # Settle the packs above first: stub/stage widths are only real after this, and the
         # wraplength below must be computed from the laid-out widths, not stale ones.
         settle(self)
@@ -2784,8 +2790,11 @@ class App(ctk.CTk):
                                  / _scale(self)))
         else:
             width = 560
+        self._pv_wrap = width
         for lbl in (self.pv_title, self.pv_meta, self.pv_details):
             lbl.configure(wraplength=width)
+            if _RTL.search(getattr(lbl, "_vg_text", "")):
+                self._pv_set(lbl, lbl._vg_text, width)
 
     def _size_stage(self, w, h):
         self.stage.configure(width=max(1, round(w)), height=max(1, round(h)))
@@ -2867,7 +2876,7 @@ class App(ctk.CTk):
         thumbnail, and the words fade in at their row again. stop=True: at once, no animation
         (a new link, or the card closing)."""
         panel = self.player_panel
-        if panel.fullscreen and not stop:
+        if panel and panel.fullscreen and not stop:
             # Exit fullscreen first (which re-docks the panel); a second Hide
             # click then collapses. panel.stop() below already exits for stop=True.
             panel.exit_fullscreen()
@@ -2899,7 +2908,7 @@ class App(ctk.CTk):
             panel.undock()
             self._layout_preview(side=False)
             self._pin_board("stage", False)
-            self.watch_btn.configure(text="Watch preview", image=ctk_icon("play", 14, INK), fg_color=FIELD,
+            self.watch_btn.configure(text=T("Watch preview"), image=ctk_icon("play", 14, INK), fg_color=FIELD,
                                      border_color=FIELD, text_color=INK)
             self.pv_title.configure(text_color=INK)
             self.pv_meta.configure(text_color=STEEL)
@@ -2987,13 +2996,13 @@ class App(ctk.CTk):
         def relayout():
             """The real card, straight to its new layout (out of sight behind the curtain)."""
             if expand:
-                self.watch_btn.configure(text="Hide preview")
+                self.watch_btn.configure(text=T("Hide preview"))
                 w1, h1 = self._stage_size()
                 self._size_stage(w1, h1)
                 self._layout_preview(side=True, stage_w=w1)
             else:
                 self._layout_preview(side=False)
-                self.watch_btn.configure(text="Watch preview")
+                self.watch_btn.configure(text=T("Watch preview"))
             self._word_colours()
             self._sync_wrap()
             settle(self)
@@ -3118,16 +3127,17 @@ class App(ctk.CTk):
             except (ValueError, tk.TclError):
                 inset, wrap = 0, 0
             color = color if isinstance(color, str) else _mode_pick(color)
-            marks.append((text, inner.cget("font"), color, inner.winfo_rootx() - sx + inset,
-                          inner.winfo_rooty() - sy + inner.winfo_height() / 2, wrap))
+            x = inner.winfo_rootx() - sx + (inner.winfo_width() - inset if RTL else inset)
+            marks.append((text, inner.cget("font"), color, x,
+                          inner.winfo_rooty() - sy + inner.winfo_height() / 2, wrap, str(inner.cget("justify"))))
         return marks
 
     def _draw_words(self, card_y, marks, shown=False):
         c = self.curtain.canvas
         out = []
-        for text, font, color, x, y, wrap in marks:
+        for text, font, color, x, y, wrap, justify in marks:
             item = c.create_text(round(x), round(card_y - self.curtain.cy0 + y), text=text, font=font,
-                                 anchor="w", justify="left", width=wrap or 0,
+                                 anchor=_W, justify=justify, width=wrap or 0,
                                  fill=color if shown else _mode_pick(PASS))
             out.append((item, color))
         return out
@@ -3228,6 +3238,43 @@ class App(ctk.CTk):
         self.rows[job.id] = row
         self.manager.submit(job)
 
+    def _restore_history(self):
+        """Put the board back as the last run left it: finished downloads as history, unfinished
+        ones paused (Resume continues their partial file)."""
+        for job, badge in history.load():
+            row = self.board.add(job, badge)
+            row.set_lit(False)
+            self.rows[job.id] = row
+        self._history_shape = self._board_shape()
+        self._history_saved = time.monotonic()
+
+    def _board_shape(self):
+        return tuple((r.job.id, r.job.status) for r in self.board.rows)
+
+    def _save_history(self, force=False):
+        """Write the board when a row starts, stops, finishes or goes away; progress every few seconds."""
+        if not hasattr(self, "_history_shape"):
+            return
+        shape = self._board_shape()
+        now = time.monotonic()
+        busy = any(not r.job.finished and r.job.status != "paused" for r in self.board.rows)
+        if force or shape != self._history_shape or (busy and now - self._history_saved > 5):
+            self._history_shape, self._history_saved = shape, now
+            history.save((r.job, r.badge) for r in self.board.rows)
+
+    def _resume_download(self, row):
+        """Hand a paused download back to the engine under its own id: yt-dlp continues the
+        partial file in the work folder (or starts over if it was cleaned away)."""
+        old = row.job
+        job = engine.Job(url=old.url, mode=old.mode, quality=old.quality, playlist=old.playlist,
+                         out_dir=old.out_dir, id=old.id, title=old.title, percent=old.percent,
+                         size_text=old.size_text, detail=tr("Resuming…"))
+        row.job = job
+        self.rows[job.id] = row
+        row.refresh()
+        self.board.resort()
+        self.manager.submit(job)
+
     def _retry_download(self, row):
         old = row.job
         self.board.remove(row)
@@ -3235,7 +3282,7 @@ class App(ctk.CTk):
                                  playlist=old.playlist, out_dir=old.out_dir))
 
     def _choose_dir(self):
-        d = filedialog.askdirectory(initialdir=self.settings["download_dir"], title="Choose where downloads go")
+        d = filedialog.askdirectory(initialdir=self.settings["download_dir"], title=tr("Choose where downloads go"))
         if d:
             self._apply_download_dir(d)
 
@@ -3249,140 +3296,55 @@ class App(ctk.CTk):
         os.makedirs(self.settings["download_dir"], exist_ok=True)
         os.startfile(self.settings["download_dir"])
 
-    # ------------------------------------------------------------------ convert view
-    def _build_convert(self, v):
-        p = Pass(v, self.f)
-        p.pack(fill="x")
-        files = p.segment("Files", weight=1)
-        row = ctk.CTkFrame(files, fg_color="transparent", corner_radius=0)
-        row.pack(fill="x", pady=(2, 0))
-        choose = ctk.CTkButton(row, text="Choose files", command=self._choose_convert_files, width=124, height=38,
-                               corner_radius=R_CTL, border_width=0, border_color=FIELD, fg_color=FIELD,
-                               hover_color=FIELD_HOVER, text_color=INK, font=self.f.medium)
-        _focusable(choose, choose.invoke, FOCUS)
-        choose.pack(side="left")
-        self.conv_count = ctk.CTkLabel(row, text="No files yet", font=self.f.body, text_color=STEEL)
-        self.conv_count.pack(side="left", padx=12)
-        to = p.segment("Convert to")
-        self.conv_fmt = option_menu(to, list(converter.FORMATS), self.f, width=180,
-                                    command=lambda val: self.conv_bitrate.set_enabled(val.startswith(("MP3", "M4A"))))
-        self.conv_fmt.pack(anchor="w", pady=(2, 0))
-        br = p.segment("Bitrate")
-        self.conv_bitrate = option_menu(br, AUDIO_QUALITIES, self.f, width=120)
-        self.conv_bitrate.pack(anchor="w", pady=(2, 0))
-        where = p.segment("Save")
-        self.conv_same_dir = ctk.BooleanVar(value=True)
-        checkbox(where, "Next to original", self.conv_same_dir, self.f).pack(anchor="w", pady=(8, 0))
-        p.action("Convert", self._start_convert)
-
-        ctk.CTkFrame(v, fg_color="transparent", height=18).pack(fill="x")
-        self.conv_board = Board(v, self.f, "Conversions", "No conversions yet",
-                                "Choose files above, pick a format, and press Convert. "
-                                "Files are converted one at a time.",
-                                on_cancel=lambda r: r.job.cancel_event.set(),
-                                on_retry=self._retry_convert)
-        self.conv_board.pack(fill="both", expand=True)
-
-    def _choose_convert_files(self):
-        files = filedialog.askopenfilenames(
-            title="Choose files to convert",
-            filetypes=[("Media files", "*.mp4 *.mkv *.webm *.mov *.avi *.flv *.wmv *.m4a *.mp3 *.wav "
-                                       "*.aac *.ogg *.opus *.flac *.ts *.3gp"), ("All files", "*.*")])
-        if files:
-            self._convert_files = list(files)
-            n = len(files)
-            self.conv_count.configure(text=f"{n} file{'s' if n != 1 else ''} chosen", text_color=INK)
-
-    def _start_convert(self):
-        if not self._convert_files:
-            self._choose_convert_files()
-            if not self._convert_files:
-                return
-        out_dir = None if self.conv_same_dir.get() else self.settings["download_dir"]
-        for path in self._convert_files:
-            self._add_convert(ConvertJob(url=path, fmt=self.conv_fmt.get(),
-                                         bitrate=self.conv_bitrate.get().split()[0],
-                                         out_dir=out_dir, title=os.path.basename(path)))
-        self._convert_files = []
-        self.conv_count.configure(text="No files yet", text_color=STEEL)
-
-    def _retry_convert(self, row):
-        j = row.job
-        self.conv_board.remove(row)
-        self._add_convert(ConvertJob(url=j.url, fmt=j.fmt, bitrate=j.bitrate, out_dir=j.out_dir, title=j.title))
-
-    def _add_convert(self, job):
-        ext = converter.FORMATS[job.fmt][0].upper()
-        badge = f"{ext} {job.bitrate} kbps" if ext in ("MP3", "M4A") else ext
-        row = self.conv_board.add(job, badge)
-
-        def refresh():
-            if row.winfo_exists():
-                row.refresh()
-                self.conv_board.resort()
-
-        def work():
-            with self._convert_lock:
-                if job.cancel_event.is_set():
-                    job.status, job.detail = "cancelled", "Cancelled"
-                    self._call(refresh)
-                    return
-                job.status, job.detail = "running", "Converting"
-                self._call(refresh)
-
-                def progress(pct):
-                    job.percent = pct
-                    self._call(refresh)
-                try:
-                    if job.out_dir:
-                        os.makedirs(job.out_dir, exist_ok=True)
-                    job.filepath = converter.convert(job.url, job.fmt, job.bitrate, job.out_dir,
-                                                     progress, job.cancel_event)
-                    job.out_dir = os.path.dirname(job.filepath)
-                    job.status = "done"
-                    job.size_text = engine.fmt_bytes(os.path.getsize(job.filepath))
-                    job.detail = os.path.basename(job.filepath)
-                except InterruptedError:
-                    job.status, job.detail = "cancelled", "Cancelled"
-                except Exception as e:
-                    job.status, job.detail = "error", str(e)[:200]
-                self._call(refresh)
-
-        threading.Thread(target=work, daemon=True).start()
-
     # ------------------------------------------------------------------ settings view
     def _build_settings(self, v):
+        # scrolls only when the rows outgrow the window (a small window, longer Arabic hints)
+        outer = ctk.CTkScrollableFrame(v, fg_color=PAPER, corner_radius=0,
+                                       scrollbar_button_color=LINE_STRONG, scrollbar_button_hover_color=STEEL)
+        outer.pack(fill="both", expand=True)
+        canvas, bar = outer._parent_canvas, outer._scrollbar
+
+        def sync(_=None):
+            need = outer.winfo_reqheight() > canvas.winfo_height() + 2
+            if need and not bar.winfo_ismapped():
+                bar.grid()
+            elif not need and bar.winfo_ismapped():
+                bar.grid_remove()
+        canvas.bind("<Configure>", lambda e: self.after_idle(sync), add="+")
+        outer.bind("<Configure>", lambda e: self.after_idle(sync), add="+")
+        v = outer
         panel = ctk.CTkFrame(v, fg_color=PASS, border_width=1, border_color=LINE, corner_radius=R_CARD)
         panel.pack(fill="x")
-        panel.grid_columnconfigure(0, weight=1)
+        panel.grid_columnconfigure(_gc(0), weight=1)
         self._srow = 0
 
         def row(title, hint, make):
+            title, hint = tr(title), hint and tr(hint)
             if self._srow:
-                Hairline(panel, vertical=False).grid(row=self._srow, column=0, columnspan=2,
+                Hairline(panel, vertical=False).grid(row=self._srow, column=min(_gc(0), _gc(1)), columnspan=2,
                                                       sticky="ew", padx=24)
                 self._srow += 1
             left = ctk.CTkFrame(panel, fg_color="transparent", corner_radius=0)
-            left.grid(row=self._srow, column=0, sticky="w", padx=24, pady=16)
-            ctk.CTkLabel(left, text=title, font=self.f.medium, text_color=INK, anchor="w").pack(anchor="w")
+            left.grid(row=self._srow, column=_gc(0), sticky=_W, padx=24, pady=11)
+            ctk.CTkLabel(left, text=_visual(title), font=self.f.medium, text_color=INK, anchor=_W).pack(anchor=_W)
             if hint:
-                ctk.CTkLabel(left, text=hint, font=self.f.small, text_color=STEEL, anchor="w",
-                             justify="left", wraplength=560).pack(anchor="w")
+                ctk.CTkLabel(left, text=_wrapped(hint, self.f.small, 550), font=self.f.small, text_color=STEEL,
+                             anchor=_W, justify=_JL, wraplength=560).pack(anchor=_W)
             ctl = make(panel)
-            ctl.grid(row=self._srow, column=1, sticky="e", padx=24)
+            ctl.grid(row=self._srow, column=_gc(1), sticky=_E, padx=24)
             self._srow += 1
 
         def folder(parent):
             f = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
             self.set_dir_lbl = ctk.CTkLabel(f, text=_short_path(self.settings["download_dir"], 48),
                                             font=self.f.small, text_color=INK)
-            self.set_dir_lbl.pack(side="left", padx=(0, 8))
-            text_button(f, "Change", self._choose_dir, self.f).pack(side="left")
+            self.set_dir_lbl.pack(side=_L, padx=_px(0, 8))
+            text_button(f, T("Change"), self._choose_dir, self.f).pack(side=_L)
             return f
 
-        def menu(values, key, cast=str, after=None):
+        def menu(values, key, cast=str, after=None, labels=None):
             def make(parent):
-                m = option_menu(parent, values, self.f, width=150,
+                m = option_menu(parent, values, self.f, width=150, labels=labels,
                                 command=lambda val: (self._set(key, cast(val)), after and after(val)))
                 m.set(str(self.settings[key]))
                 return m
@@ -3400,24 +3362,43 @@ class App(ctk.CTk):
                                   "4K and other high resolutions where only newer formats exist.", switch("prefer_h264"))
         row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", switch("embed_thumbnail"))
         row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; "
-                                        "close the browser first if it fails.", menu(BROWSERS, "cookies_browser"))
+                                        "close the browser first if it fails.",
+            menu(BROWSERS, "cookies_browser", labels={"None": tr("None")}))
         row("Appearance", None, menu(["Light", "Dark", "System"], "appearance",
-                                     after=lambda val: ctk.set_appearance_mode(val)))
+                                     after=lambda val: ctk.set_appearance_mode(val),
+                                     labels={v: tr(v) for v in ("Light", "Dark", "System")}))
+        languages = {"auto": tr("Automatic"), "en": "English", "ar": "العربية"}
+        row("Language / اللغة", None,
+            menu(list(languages), "language", after=self._language_changed, labels=languages))
 
         def updates(parent):
             f = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
-            self.update_lbl = ctk.CTkLabel(f, text=f"You have {APP_VERSION}", font=self.f.small, text_color=STEEL)
-            self.update_lbl.pack(side="left", padx=(0, 8))
-            self.update_btn = text_button(f, "Check now", self._update_clicked, self.f)
-            self.update_btn.pack(side="left")
+            self.update_lbl = ctk.CTkLabel(f, text=T("You have {v}", v=APP_VERSION), font=self.f.small,
+                                           text_color=STEEL)
+            self.update_lbl.pack(side=_L, padx=_px(0, 8))
+            self.update_btn = text_button(f, T("Check now"), self._update_clicked, self.f)
+            self.update_btn.pack(side=_L)
             return f
 
         row("Updates", "VidGrab looks for a new version when it starts and asks before installing it.", updates)
         row("Check for updates on start", None, switch("check_updates"))
 
         self.about_lbl = ctk.CTkLabel(v, text=f"{APP_NAME} {APP_VERSION}", font=self.f.small, text_color=STEEL,
-                                      anchor="w", justify="left", wraplength=900)
-        self.about_lbl.pack(anchor="w", pady=(16, 0))
+                                      anchor=_W, justify=_JL, wraplength=900)
+        self.about_lbl.pack(anchor=_W, pady=(16, 0))
+
+    def _language_changed(self, value):
+        """A new language takes a restart (the whole window is laid out for one direction)."""
+        new = value if value in ("en", "ar") else i18n.system_language()
+        if new == i18n.language():
+            return
+
+        def said(text):        # asked in the language being switched to: that's the one they read
+            return i18n.AR.get(text, text) if new == "ar" else text
+        if messagebox.askyesno(APP_NAME, said("Restart VidGrab now to switch the language?") + "\n\n"
+                               + said("Downloads in progress pause and wait on the board: Resume continues them."),
+                               parent=self):
+            self._restart()
 
     def _warm_up(self):
         """Background: load the download engine, then fill in the Settings status line."""
@@ -3426,10 +3407,11 @@ class App(ctk.CTk):
         engine.clean_work_dir(self.settings["download_dir"])
         js = next((n for n in ("deno", "node", "bun") if shutil.which(n)), None)
         ff = engine.find_ffmpeg()
-        about = (f"{APP_NAME} {APP_VERSION}  ·  download engine {engine.ytdlp_version()}  ·  "
-                 f"{'MP3 and MP4 converter ready' if ff else 'Converter missing: MP3 and merging will fail'}  ·  "
-                 f"{'YouTube support ready' if js else 'For YouTube, install Node.js from nodejs.org'}")
-        self._call(lambda: self.about_lbl.configure(text=about))
+        about = "  ·  ".join((
+            f"{APP_NAME} {APP_VERSION}", tr("download engine {v}", v=engine.ytdlp_version()),
+            tr("MP3 and MP4 converter ready" if ff else "Converter missing: MP3 and merging will fail"),
+            tr("YouTube support ready" if js else "For YouTube, install Node.js from nodejs.org")))
+        self._call(lambda: self.about_lbl.configure(text=_wrapped(about, self.f.small, 890)))
 
     # ------------------------------------------------------------------ updates
     def _check_updates(self, quiet=False):
@@ -3437,7 +3419,7 @@ class App(ctk.CTk):
         if self._updating:
             return
         if not quiet:
-            self.update_lbl.configure(text="Checking…", text_color=STEEL)
+            self.update_lbl.configure(text=T("Checking…"), text_color=STEEL)
 
         def work():
             try:
@@ -3445,7 +3427,7 @@ class App(ctk.CTk):
             except Exception:
                 if not quiet:
                     self._call(lambda: self.update_lbl.configure(
-                        text="Couldn't reach GitHub. Check your connection.", text_color=ERROR_TEXT))
+                        text=T("Couldn't reach GitHub. Check your connection."), text_color=ERROR_TEXT))
                 return
             self._call(lambda: self._update_found(rel, quiet))
         threading.Thread(target=work, daemon=True).start()
@@ -3453,11 +3435,11 @@ class App(ctk.CTk):
     def _update_found(self, rel, quiet):
         self._update = rel
         if not rel:
-            self.update_lbl.configure(text=f"{APP_VERSION} is the latest version", text_color=STEEL)
-            self.update_btn.configure(text="Check now")
+            self.update_lbl.configure(text=T("{v} is the latest version", v=APP_VERSION), text_color=STEEL)
+            self.update_btn.configure(text=T("Check now"))
             return
-        self.update_lbl.configure(text=f"Version {rel.version} is available", text_color=INK)
-        self.update_btn.configure(text=f"Install {rel.version}")
+        self.update_lbl.configure(text=T("Version {v} is available", v=rel.version), text_color=INK)
+        self.update_btn.configure(text=T("Install {v}", v=rel.version))
         if quiet and self.settings.get("skipped_version") == rel.version:
             return
         self._show_update_card(rel)
@@ -3504,9 +3486,10 @@ class App(ctk.CTk):
 
             def show():
                 if waiting:
-                    self.update_lbl.configure(text=f"Waiting to retry {rel.version}…", text_color=INK)
+                    self.update_lbl.configure(text=T("Waiting to retry {v}…", v=rel.version), text_color=INK)
                 else:
-                    self.update_lbl.configure(text=f"Downloading {rel.version}… {frac:.0%}", text_color=INK)
+                    self.update_lbl.configure(text=T("Downloading {v}… {p}", v=rel.version, p=f"{frac:.0%}"),
+                                              text_color=INK)
                 card.progress(frac, waiting=waiting)
             self._call(show)
 
@@ -3518,13 +3501,14 @@ class App(ctk.CTk):
                 def failed(msg=str(e)):
                     self._updating = False
                     self.update_btn.configure(state="normal")
-                    self.update_lbl.configure(text=f"Update failed: {_short(msg, 60)}", text_color=ERROR_TEXT)
+                    self.update_lbl.configure(text=T("Update failed: {msg}", msg=_short(msg, 60)),
+                                              text_color=ERROR_TEXT)
                     card.failed(_short(msg, 90))
                 self._call(failed)
         threading.Thread(target=work, daemon=True).start()
 
     def _restart_into(self, new_dir):
-        self.update_lbl.configure(text="Restarting…", text_color=INK)
+        self.update_lbl.configure(text=T("Restarting…"), text_color=INK)
         card = self.update_card if self.update_card and self.update_card.winfo_exists() else None
         if card:
             card.installing()
@@ -3534,7 +3518,7 @@ class App(ctk.CTk):
         except Exception as e:
             self._updating = False
             self.update_btn.configure(state="normal")
-            self.update_lbl.configure(text=f"Update failed: {_short(str(e), 60)}", text_color=ERROR_TEXT)
+            self.update_lbl.configure(text=T("Update failed: {msg}", msg=_short(str(e), 60)), text_color=ERROR_TEXT)
             if card:
                 card.failed(_short(str(e), 90))
             return
@@ -3591,6 +3575,10 @@ class App(ctk.CTk):
                 self._draw_link_line(focused)
             self._sync_clear()
             self._maybe_prewarm()
+            try:
+                self._save_history()
+            except Exception:
+                log.exception("saving the board failed")
         except Exception:
             log.exception("poll tick failed")
         finally:
@@ -3633,13 +3621,37 @@ class App(ctk.CTk):
         self._link_fade.to(_mode_pick(FOCUS if focused else FIELD), instant=self._link_fade.current is None)
 
     def _on_close(self):
-        active = [r for r in self.rows.values() if not r.job.finished]
+        active = [r for r in self.rows.values() if not r.job.finished and r.job.status != "paused"]
         if active and not messagebox.askyesno(
-                APP_NAME, f"{len(active)} download{'s are' if len(active) != 1 else ' is'} still running. "
-                          "Quit anyway?\n\nUnfinished downloads continue where they stopped "
-                          "if you download the same link again."):
+                APP_NAME, tr("{n} download is still running. Quit anyway?" if len(active) == 1
+                             else "{n} downloads are still running. Quit anyway?", n=len(active)) + "\n\n"
+                + tr("They wait on the board, paused, for next time: Resume continues where they stopped.")):
             return
         config.save(self.settings)
+        try:
+            self._save_history(force=True)
+        except Exception:
+            log.exception("saving the board failed")
+        if self.player_panel:
+            self.player_panel.close()
+        fine_timer(False)
+        self.destroy()
+
+
+    def _restart(self):
+        """Open a fresh VidGrab and close this one, as Quit does (running downloads wait on the
+        board, paused)."""
+        cmd = [sys.executable] + (sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv)
+        config.save(self.settings)
+        try:
+            self._save_history(force=True)
+        except Exception:
+            log.exception("saving the board failed")
+        try:
+            subprocess.Popen(cmd, cwd=os.getcwd(), close_fds=True)
+        except OSError:
+            log.exception("restart failed")
+            return
         if self.player_panel:
             self.player_panel.close()
         fine_timer(False)

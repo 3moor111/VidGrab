@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import app.vidgrab.I18n
 import app.vidgrab.R
 
 /** DESIGN.md's palette: a boarding pass on paper, a dark departures board. */
@@ -64,8 +65,14 @@ val Condensed = FontFamily(
 object Type {
     val wordmark = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, letterSpacing = 0.5.sp)
     val number = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
-    val status = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, letterSpacing = 0.6.sp)
-    val label = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, letterSpacing = 1.2.sp)
+    // Spaced-out capitals suit English; Arabic letters join up, so in Arabic these sit unspaced
+    // (the phone's Arabic font fills in, as Barlow has no Arabic letters)
+    private val statusEn = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, letterSpacing = 0.6.sp)
+    private val statusAr = statusEn.copy(fontSize = 16.sp, letterSpacing = 0.sp)
+    private val labelEn = TextStyle(fontFamily = Condensed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, letterSpacing = 1.2.sp)
+    private val labelAr = labelEn.copy(letterSpacing = 0.sp)
+    val status: TextStyle get() = if (I18n.rtl) statusAr else statusEn
+    val label: TextStyle get() = if (I18n.rtl) labelAr else labelEn
     val heading = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
     val button = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     val entry = TextStyle(fontFamily = Barlow, fontWeight = FontWeight.Normal, fontSize = 17.sp)

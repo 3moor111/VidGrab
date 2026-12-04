@@ -26,7 +26,7 @@ Paste-and-done simplicity: one box, one click, no settings jungle, no ads, no wa
 
 - Usually used next to a browser: copy a link, switch to VidGrab, paste, download, then open the file or its folder.
 - Batch use: several links pasted at once; playlists optionally.
-- Secondary jobs: converting local files (video → MP3/M4A/WAV/MP4) in the Convert view; occasional settings (download folder, parallel downloads, browser cookies for sign-in-only videos, H.264 preference, cover art).
+- Secondary jobs: occasional settings (download folder, parallel downloads, browser cookies for sign-in-only videos, H.264 preference, cover art).
 
 ## Capabilities and Constraints
 

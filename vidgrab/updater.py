@@ -20,6 +20,7 @@ import zipfile
 from dataclasses import dataclass
 
 from . import APP_NAME, APP_VERSION, GITHUB_REPO
+from .i18n import tr
 
 API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -339,14 +340,14 @@ def download(rel: Release, progress=None) -> str:
     for cand in (os.path.join(out, APP_NAME), out):
         if os.path.isfile(os.path.join(cand, f"{APP_NAME}.exe")):
             return cand
-    raise RuntimeError("The update package doesn't contain VidGrab.exe")
+    raise RuntimeError(tr("The update package doesn't contain VidGrab.exe"))
 
 
 def apply(new_dir: str) -> None:
     """Start the swap script. The caller must quit right after so the files can be replaced."""
     dest = install_dir()
     if not dest:
-        raise RuntimeError("VidGrab can't update itself from this folder")
+        raise RuntimeError(tr("VidGrab can't update itself from this folder"))
     exe = os.path.join(dest, f"{APP_NAME}.exe")
     script = os.path.join(tempfile.gettempdir(), f"{APP_NAME}-update", "apply-update.cmd")
     log = os.path.join(tempfile.gettempdir(), f"{APP_NAME}-update", "update.log")

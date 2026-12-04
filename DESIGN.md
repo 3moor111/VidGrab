@@ -237,7 +237,7 @@ The world holds in both appearances. In dark mode the paper and pass go charcoal
 A grey-paper airport palette: neutral ground, white ticket stock, ink, a slate board, and one signal yellow.
 
 ### Primary
-- **Signal Yellow** (signal-yellow): the Download/Convert action block, the active tab underline, the mark tile, the progress bar and active status text (a percentage, BOARDING, FINISHING), and the reversed number of a changed row. Hover lifts to Signal Yellow Bright (signal-yellow-hover). Text on yellow is always Ink On Yellow (ink-on-yellow) in both modes.
+- **Signal Yellow** (signal-yellow): the Download action block, the active tab underline, the mark tile, the progress bar and active status text (a percentage, BOARDING, FINISHING), and the reversed number of a changed row. Hover lifts to Signal Yellow Bright (signal-yellow-hover). Text on yellow is always Ink On Yellow (ink-on-yellow) in both modes.
 
 ### Secondary
 - **Ready Green** (ready-green): the READY status word on the board. Nowhere else.
@@ -292,7 +292,7 @@ A grey-paper airport palette: neutral ground, white ticket stock, ink, a slate b
 
 ## Layout
 
-A single window (1080 x 700 default, 900 x 600 minimum) with a 62px header bar and a paper body inset by a 28px gutter (24px top and bottom). Each view stacks top to bottom: the Pass at full width, then a save line, then the Board, which expands to fill all remaining height. Convert follows the same stack; Settings is one Pass-styled panel of rows separated by Hairlines, with an about line beneath.
+A single window (1080 x 700 default, 900 x 600 minimum) with a 62px header bar and a paper body inset by a 28px gutter (24px top and bottom). Each view stacks top to bottom: the Pass at full width, then a save line, then the Board, which expands to fill all remaining height. Settings is one Pass-styled panel of rows separated by Hairlines, with an about line beneath.
 
 Pass segments carry 16px side and 10px vertical padding; the Link segment takes the spare width, the action block is fixed at 168px. Board columns share one spec between heads and rows (number 80, title flexible, status 140, size 90, actions 250, scaled with the window's DPI), so heads always sit over their columns, including when the scrollbar appears. Vertical rhythm between blocks is 10 to 18px; settings rows use 24px side and 16px vertical padding. Layouts are built left to right today; keep segments and columns as ordered lists so a right-to-left mirror needs no new structure.
 
@@ -342,7 +342,7 @@ Field-filled, radius 10, 36px tall, current value in Control type with a drawn c
 20px, radius 6, Line Strong border, ink fill with pass-white check when on, Steel on hover.
 
 ### Navigation
-Header bar in Header Black: the 30 px mark (ui.Mark) plus the wordmark on the left; Download / Convert / Settings as text tabs on the right in Row Title type. Inactive tabs are Header Muted, hover Header Hover; the current tab goes Header Text with a 3px Signal Yellow underline that slides between tabs. Tabs are 38px rounded hover targets.
+Header bar in Header Black: the 30 px mark (ui.Mark) plus the wordmark on the left; Download / Settings as text tabs on the right in Row Title type. Inactive tabs are Header Muted, hover Header Hover; the current tab goes Header Text with a 3px Signal Yellow underline that slides between tabs. Tabs are 38px rounded hover targets.
 
 **The mark.** A play triangle turned to point down into a tray bar: "play" and "save to your PC" in one shape, which is the whole product. Ink (#101214) on a Signal Yellow tile with R_SMALL corners. It is drawn, never a bitmap or font glyph: `ui.Mark` in the header, `tools/make_icon.py` for `vidgrab/assets/icon.ico` (window, taskbar and .exe icon). Both use the same unit-square geometry: triangle (0.24, 0.17) (0.76, 0.17) (0.50, 0.62), tray 0.24–0.76 x 0.72–0.82. Change one, change both.
 

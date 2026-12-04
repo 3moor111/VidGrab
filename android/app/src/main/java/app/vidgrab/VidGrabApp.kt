@@ -20,12 +20,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/** One row of the departures board: a download or a conversion. */
+/** One row of the departures board: a download. */
 data class Item(
     val id: String,
     val seq: Int,
-    val kind: Kind,
-    val url: String = "",             // download: the link; convert: the source file's name
+    val url: String = "",             // the link
     val mode: String = "video",       // video | audio
     val quality: String = "best",
     val playlist: Boolean = false,
@@ -38,18 +37,30 @@ data class Item(
     val item: String = "",
     val uris: List<String> = emptyList(),
     val names: List<String> = emptyList(),
-    // convert
-    val src: String = "",
-    val fmt: String = "",
-    val bitrate: Int = 192,
 ) {
-    enum class Kind { Download, Convert }
     val finished get() = status in setOf("done", "error", "cancelled")
     val paused get() = status == "paused"
     /** working or waiting to: a paused download is neither active nor finished */
     val active get() = !finished && !paused
     /** downloads can stop and later continue their partial file; not once they're converting or saving */
-    val pausable get() = kind == Kind.Download && status in setOf("queued", "running")
+    val pausable get() = status in setOf("queued", "running")
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("seq", seq).put("url", url).put("mode", mode)
+        .put("quality", quality).put("playlist", playlist).put("badge", badge).put("title", title)
+        .put("status", status).put("percent", percent.toDouble()).put("detail", detail).put("sizeText", sizeText)
+        .put("uris", org.json.JSONArray(uris)).put("names", org.json.JSONArray(names))
+
+    companion object {
+        fun fromJson(o: JSONObject): Item {
+            fun list(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+            return Item(id = o.getString("id"), seq = o.optInt("seq"), url = o.optString("url"),
+                mode = o.optString("mode", "video"), quality = o.optString("quality", "best"),
+                playlist = o.optBoolean("playlist"), badge = o.optString("badge", "MP4"), title = o.optString("title"),
+                status = o.optString("status", "cancelled"), percent = o.optDouble("percent", 0.0).toFloat(),
+                detail = o.optString("detail"), sizeText = o.optString("sizeText"),
+                uris = list("uris"), names = list("names"))
+        }
+    }
 }
 
 data class Preview(
@@ -94,7 +105,11 @@ class VidGrabApp : Application() {
         super.onCreate()
         instance = this
         settings = SettingsStore(this)
+        I18n.apply(settings.value.language)
         engine = Engine(this)
+        restoreBoard()
+        scope.launch(Dispatchers.IO) { keepBoardSaved() }
+        scope.launch(Dispatchers.IO) { forgetMissingFiles() }
         scope.launch(Dispatchers.IO) {
             engine.start()
             engine.settings(settings.value.engineJson())
@@ -102,13 +117,13 @@ class VidGrabApp : Application() {
             // Sites change weekly; a fresh yt-dlp keeps them working. Restart into it while idle.
             if (engine.updateYtdlp()) {
                 _items.first { list -> list.none { it.active } }
-                _engineNote.value = "Download engine updated"
+                _engineNote.value = tr("Download engine updated")
                 engine.restart()
             }
         }
         scope.launch { engine.events.collect { onEvent(it) } }
         scope.launch {
-            settings.flow.collect { engine.settings(it.engineJson()) }
+            settings.flow.collect { I18n.apply(it.language); engine.settings(it.engineJson()) }
         }
         scope.launch {
             // Start the service when work begins, not on every progress tick: each start request
@@ -121,6 +136,66 @@ class VidGrabApp : Application() {
             }
         }
         if (settings.value.checkUpdates) checkUpdates(manual = false)
+    }
+
+    // ------------------------------------------------------------------ history (the board survives restarts)
+    private val boardFile get() = File(filesDir, "board.json")
+
+    /** The board as it was when the app last ran. Downloads that were still going come back paused. */
+    private fun restoreBoard() {
+        val saved = runCatching {
+            val arr = org.json.JSONArray(boardFile.readText())
+            (0 until arr.length()).mapNotNull { runCatching { Item.fromJson(arr.getJSONObject(it)) }.getOrNull() }
+        }.getOrDefault(emptyList())
+        val items = saved.map { item ->
+            if (item.finished) item
+            else {
+                // its engine job died with the app; the partial file stays in the engine's work folder
+                // (for a week), and resuming hands the same id back to the engine to continue it
+                outDirs[item.id] = File(engine.outRoot, item.id)
+                item.copy(status = "paused", detail = tr("Paused at {p}%", "p" to item.percent.toInt()))
+            }
+        }
+        seq = items.maxOfOrNull { it.seq } ?: 0
+        _items.value = items
+    }
+
+    private fun saveBoard(list: List<Item>) {
+        // everything unfinished, plus the newest finished ones: the file stays small
+        val finished = list.filter { it.finished }.sortedByDescending { it.seq }.take(HISTORY_LIMIT).toSet()
+        val keep = list.filter { !it.finished || it in finished }
+        val arr = org.json.JSONArray().apply { keep.forEach { put(it.toJson()) } }
+        val tmp = File(filesDir, "board.json.tmp")
+        runCatching {
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(boardFile)) { boardFile.delete(); tmp.renameTo(boardFile) }
+        }.onFailure { android.util.Log.w(Engine.TAG, "saving the board failed", it) }
+    }
+
+    /** Writes the board whenever a row starts, stops, finishes or goes away; progress at most every few seconds. */
+    private suspend fun keepBoardSaved() {
+        var lastShape = _items.value.joinToString { "${it.id}:${it.status}:${it.uris.size}" }
+        var lastSave = 0L
+        board.collect { list ->
+            val shape = list.joinToString { "${it.id}:${it.status}:${it.uris.size}" }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (shape != lastShape || (now - lastSave > 3000 && list.any { it.active })) {
+                lastShape = shape
+                lastSave = now
+                saveBoard(list)
+            }
+        }
+    }
+
+    /** Finished downloads whose file the user has since deleted lose their Play and Share buttons. */
+    private fun forgetMissingFiles() {
+        _items.value.filter { it.status == "done" && it.uris.isNotEmpty() }.forEach { item ->
+            if (item.uris.none { Exporter.exists(this, Uri.parse(it)) }) markMissing(item.id)
+        }
+    }
+
+    fun markMissing(id: String) = patch(id) {
+        it.copy(uris = emptyList(), names = emptyList(), detail = tr("No longer in {dir}: moved or deleted", "dir" to settings.value.downloadLabel))
     }
 
     // ------------------------------------------------------------------ link preview
@@ -137,7 +212,7 @@ class VidGrabApp : Application() {
                 Preview(u, loading = false, info = r.getJSONObject("info"),
                     sources = (0 until (arr?.length() ?: 0)).map { arr!!.getJSONObject(it) },
                     defaultSource = r.optInt("default_source"))
-            } else Preview(u, loading = false, error = r.optString("error", "Couldn't read this link"))
+            } else Preview(u, loading = false, error = r.optString("error", tr("Couldn't read this link")))
         }
     }
 
@@ -148,7 +223,7 @@ class VidGrabApp : Application() {
         for (link in links) {
             val id = UUID.randomUUID().toString().take(8)
             val title = _preview.value?.takeIf { it.url == link }?.info?.optString("title").orEmpty()
-            val item = Item(id = id, seq = ++seq, kind = Item.Kind.Download, url = link,
+            val item = Item(id = id, seq = ++seq, url = link,
                 mode = if (audio) "audio" else "video", quality = quality, playlist = playlist,
                 badge = if (audio) "MP3" else "MP4", title = title)
             _items.update { it + item }
@@ -158,11 +233,7 @@ class VidGrabApp : Application() {
 
     fun retry(item: Item) {
         remove(item)
-        if (item.kind == Item.Kind.Download) {
-            startDownloads(listOf(item.url), item.mode == "audio", item.quality, item.playlist)
-        } else {
-            startConvert(File(item.src), item.fmt, item.bitrate)
-        }
+        startDownloads(listOf(item.url), item.mode == "audio", item.quality, item.playlist)
     }
 
     // Paused downloads whose engine job hasn't confirmed it stopped yet → resume as soon as it has.
@@ -174,7 +245,7 @@ class VidGrabApp : Application() {
         if (!item.pausable) return
         stopping[item.id] = false
         engine.cancel(item.id)
-        patch(item.id) { it.copy(status = "paused", detail = "Paused at ${it.percent.toInt()}%") }
+        patch(item.id) { it.copy(status = "paused", detail = tr("Paused at {p}%", "p" to it.percent.toInt())) }
         // the engine answers within a second or two; if it never does (it restarted, or never had
         // the job), don't leave a resume waiting forever
         scope.launch {
@@ -185,13 +256,20 @@ class VidGrabApp : Application() {
 
     fun resume(item: Item) {
         if (!item.paused) return
-        patch(item.id) { it.copy(status = "queued", detail = "Resuming…") }
+        patch(item.id) { it.copy(status = "queued", detail = tr("Resuming…")) }
         if (stopping.replace(item.id, true) == null) restart(item.id)   // else: once the old job ends
     }
 
     private fun restart(id: String) {
         val item = _items.value.firstOrNull { it.id == id } ?: return
-        outDirs[id] = engine.download(id, item.url, item.mode, item.quality, item.playlist)
+        outDirs[id] = File(engine.outRoot, id)
+        // Resuming a download restored from the last run can come before the engine is up; a
+        // command sent then would be lost and leave the row waiting forever.
+        scope.launch {
+            engine.state.first { it !is Engine.State.Starting }
+            if (_items.value.firstOrNull { it.id == id }?.status != "queued") return@launch
+            outDirs[id] = engine.download(id, item.url, item.mode, item.quality, item.playlist)
+        }
     }
 
     fun pauseAll() = board.value.filter { it.pausable }.forEach(::pause)
@@ -203,12 +281,12 @@ class VidGrabApp : Application() {
             // nothing running (or about to stop anyway): just close it, keeping what a playlist finished
             stopping.remove(item.id)
             engine.cancel(item.id)
-            patch(item.id) { it.copy(status = "cancelled", detail = "Cancelled") }
+            patch(item.id) { it.copy(status = "cancelled", detail = tr("Cancelled")) }
             salvage(item.id)
             return
         }
         engine.cancel(item.id)
-        if (item.status == "queued") patch(item.id) { it.copy(status = "cancelled", detail = "Cancelled") }
+        if (item.status == "queued") patch(item.id) { it.copy(status = "cancelled", detail = tr("Cancelled")) }
     }
 
     fun remove(item: Item) {
@@ -217,28 +295,7 @@ class VidGrabApp : Application() {
         _items.update { l -> l.filterNot { it.id == item.id } }
     }
 
-    fun clearFinished(kind: Item.Kind) = _items.update { l -> l.filterNot { it.kind == kind && it.finished } }
-
-    // ------------------------------------------------------------------ convert
-    fun convertUris(uris: List<Uri>, fmt: String, bitrate: Int) {
-        scope.launch(Dispatchers.IO) {
-            for (uri in uris) {
-                val dir = File(cacheDir, "convert/" + UUID.randomUUID().toString().take(8))
-                val f = runCatching { Exporter.importToCache(this@VidGrabApp, uri, dir) }.getOrNull() ?: continue
-                startConvert(f, fmt, bitrate)
-            }
-        }
-    }
-
-    fun startConvert(src: File, fmt: String, bitrate: Int) {
-        val id = UUID.randomUUID().toString().take(8)
-        val badge = fmt.substringBefore(" ")
-        _items.update {
-            it + Item(id = id, seq = ++seq, kind = Item.Kind.Convert, url = src.name, title = src.nameWithoutExtension,
-                badge = badge, src = src.absolutePath, fmt = fmt, bitrate = bitrate, detail = "Starting…")
-        }
-        outDirs[id] = engine.convert(id, src, fmt, bitrate)
-    }
+    fun clearFinished() = _items.update { l -> l.filterNot { it.finished } }
 
     // ------------------------------------------------------------------ engine events
     private fun patch(id: String, f: (Item) -> Item) = _items.update { l -> l.map { if (it.id == id) f(it) else it } }
@@ -258,7 +315,7 @@ class VidGrabApp : Application() {
                     if (it.status == "saving" || it.status == "done") it else it.copy(
                         status = if (status == "done") "saving" else status,
                         percent = ev.optDouble("percent", 0.0).toFloat(),
-                        detail = if (status == "done") "Saving to ${settings.value.downloadLabel}…" else ev.optString("detail"),
+                        detail = if (status == "done") tr("Saving to {dir}…", "dir" to settings.value.downloadLabel) else ev.optString("detail"),
                         title = ev.optString("title").ifEmpty { it.title },
                         sizeText = ev.optString("size_text").ifEmpty { it.sizeText },
                         item = ev.optString("item"),
@@ -266,22 +323,6 @@ class VidGrabApp : Application() {
                 }
                 if (status == "done") finish(id, ev.optString("detail"))
                 if (status in setOf("error", "cancelled")) salvage(id)
-            }
-            "convert" -> {
-                val id = ev.optString("id")
-                when (val status = ev.optString("status")) {
-                    "running" -> patch(id) {
-                        it.copy(status = "running", percent = ev.optDouble("percent", 0.0).toFloat(),
-                            detail = "Converting… ${ev.optDouble("percent", 0.0).toInt()}%")
-                    }
-                    "done" -> { patch(id) { it.copy(status = "saving", percent = 100f, detail = "Saving…") }; finish(id, null) }
-                    "cancelled" -> patch(id) { it.copy(status = "cancelled", detail = "Cancelled") }
-                    "error" -> patch(id) { it.copy(status = "error", detail = ev.optString("error", "Conversion failed")) }
-                    else -> patch(id) { it.copy(status = status) }
-                }
-                if (ev.optString("status") in setOf("done", "error", "cancelled")) {
-                    _items.value.firstOrNull { it.id == id }?.src?.let { File(it).parentFile?.deleteRecursively() }
-                }
             }
         }
     }
@@ -293,11 +334,11 @@ class VidGrabApp : Application() {
             val saved = try {
                 Exporter.exportAll(this@VidGrabApp, dir, settings.value)
             } catch (e: Exception) {
-                patch(id) { it.copy(status = "error", detail = "Couldn't save the file: ${e.message}") }
+                patch(id) { it.copy(status = "error", detail = tr("Couldn't save the file: {e}", "e" to e.message)) }
                 return@launch
             }
             if (saved.isEmpty()) {
-                patch(id) { it.copy(status = "error", detail = "Nothing was saved") }
+                patch(id) { it.copy(status = "error", detail = tr("Nothing was saved")) }
                 return@launch
             }
             val names = saved.map { it.second }
@@ -337,7 +378,7 @@ class VidGrabApp : Application() {
                     else -> UpdateState.Available(rel)
                 }
             } catch (e: Exception) {
-                if (manual) UpdateState.Failed("Couldn't reach GitHub: ${e.message}") else UpdateState.None
+                if (manual) UpdateState.Failed(tr("Couldn't reach GitHub: {e}", "e" to e.message)) else UpdateState.None
             }
         }
     }
@@ -356,7 +397,7 @@ class VidGrabApp : Application() {
                 val f = Updater.download(this@VidGrabApp, rel) { p -> _update.value = UpdateState.Downloading(rel, p) }
                 UpdateState.Ready(rel, f)
             } catch (e: Exception) {
-                UpdateState.Failed("Download failed: ${e.message}")
+                UpdateState.Failed(tr("Download failed: {e}", "e" to e.message))
             }
         }
     }
@@ -364,10 +405,13 @@ class VidGrabApp : Application() {
     suspend fun updateEngineNow(): String = withContext(Dispatchers.IO) {
         val updated = engine.updateYtdlp()
         if (updated && board.value.none { it.active }) engine.restart()
-        if (updated) "Updated. Restarting the engine…" else "Already up to date"
+        tr(if (updated) "Updated. Restarting the engine…" else "Already up to date")
     }
 
     companion object {
+        /** finished downloads kept on the board (and in board.json) across restarts */
+        const val HISTORY_LIMIT = 200
+
         lateinit var instance: VidGrabApp
             private set
 

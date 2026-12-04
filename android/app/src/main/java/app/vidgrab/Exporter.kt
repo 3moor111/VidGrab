@@ -50,7 +50,7 @@ object Exporter {
             val tree = DocumentFile.fromTreeUri(ctx, Uri.parse(settings.downloadTree))
             if (tree != null && tree.canWrite()) {
                 val doc = tree.createFile(mime, uniqueName(tree, name))
-                    ?: error("Couldn't create $name in the download folder")
+                    ?: error(tr("Couldn't create {name} in the download folder", "name" to name))
                 ctx.contentResolver.openOutputStream(doc.uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
                 file.delete()
                 return doc.uri
@@ -65,7 +65,7 @@ object Exporter {
             }
             val resolver = ctx.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Couldn't save $name to Downloads")
+                ?: error(tr("Couldn't save {name} to Downloads", "name" to name))
             resolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -94,16 +94,27 @@ object Exporter {
         return "$base ($n).$ext"
     }
 
+    /** False when the saved file is gone (the user deleted or moved it, or the folder lost its permission). */
+    fun exists(ctx: Context, uri: Uri): Boolean = try {
+        ctx.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+    } catch (_: SecurityException) {
+        false
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
     fun open(ctx: Context, uri: Uri, name: String) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(name))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(Intent.createChooser(i, "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(Intent.createChooser(i, tr("Open with")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun share(ctx: Context, uri: Uri, name: String) {
         val i = Intent(Intent.ACTION_SEND).setType(mime(name)).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(Intent.createChooser(i, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(Intent.createChooser(i, tr("Share")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** "Show in folder": the picked folder in the Files app, else the system Downloads view. */
@@ -125,14 +136,5 @@ object Exporter {
                 ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return
             } catch (_: Exception) { }
         }
-    }
-
-    /** Copies a picked file (content://) into the cache so ffmpeg can read it by path. */
-    fun importToCache(ctx: Context, uri: Uri, dir: File): File {
-        val name = DocumentFile.fromSingleUri(ctx, uri)?.name ?: "input"
-        dir.mkdirs()
-        val f = File(dir, name.replace('/', '_'))
-        ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
-        return f
     }
 }

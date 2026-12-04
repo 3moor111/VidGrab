@@ -1,5 +1,8 @@
 package app.vidgrab
 
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -62,7 +65,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import app.vidgrab.ui.ConvertScreen
 import app.vidgrab.ui.DownloadScreen
 import app.vidgrab.ui.LocalPalette
 import app.vidgrab.ui.Mark
@@ -84,9 +86,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handleShare(intent)
         val firstLaunch = savedInstanceState == null
+        // "Automatic" follows the phone's language, which may have changed since the app started
+        val was = I18n.lang
+        I18n.apply(app.settings.value.language)
+        if (I18n.lang != was) app.engine.settings(app.settings.value.engineJson())
         setContent {
             val settings by app.settings.flow.collectAsState()
-            VidGrabTheme(settings.appearance) { Root(firstLaunch) }
+            // Arabic lays the whole app out right to left; English stays left to right on any phone
+            val dir = if (I18n.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            CompositionLocalProvider(LocalLayoutDirection provides dir) {
+                VidGrabTheme(settings.appearance) { Root(firstLaunch) }
+            }
         }
     }
 
@@ -106,7 +116,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val TABS = listOf("Download", "Convert", "Settings")
+private val TABS = listOf("Download", "Settings")
 
 private val TIPS = listOf(
     Triple("Paste, then Download",
@@ -120,7 +130,7 @@ private val TIPS = listOf(
         "When it says READY, use Play or Show in folder. If it says FAILED, the reason is written " +
             "under the title and Retry tries again."),
     Triple("Two more things",
-        "Convert (top) turns a video already on this tablet into MP3 or another format.",
+        "For music, pick MP3 audio under the link before you tap Download: you get just the sound.",
         "If a video only plays when you're signed in, open Settings and import a cookies.txt " +
             "under “Cookies for signed-in videos”."),
 )
@@ -150,7 +160,6 @@ private fun Root(firstLaunch: Boolean) {
                 Crossfade(tab, label = "tab") { t ->
                     when (t) {
                         "Download" -> DownloadScreen(wide)
-                        "Convert" -> ConvertScreen(wide)
                         else -> SettingsScreen()
                     }
                 }
@@ -180,9 +189,9 @@ private fun Header(tab: String, onTab: (String) -> Unit) {
             TABS.forEach { t ->
                 val on = t == tab
                 Column(Modifier.clip(RControl).clickable { onTab(t) }.padding(horizontal = 14.dp, vertical = 8.dp)
-                    .semantics { contentDescription = "$t tab" },
+                    .semantics { contentDescription = tr(t) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(t, style = Type.control, color = if (on) p.headerText else p.headerMuted)
+                    Text(tr(t), style = Type.control, color = if (on) p.headerText else p.headerMuted)
                     Spacer(Modifier.height(5.dp))
                     val w by animateDpAsState(if (on) 28.dp else 0.dp, tween(220, easing = FastOutSlowInEasing), label = "ind")
                     Box(Modifier.width(w).height(3.dp).clip(CircleShape).background(p.yellow))
@@ -237,7 +246,7 @@ private fun Welcome() {
             Column(Modifier.padding(32.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (step == 0) { Mark(30.dp); Spacer(Modifier.width(12.dp)) }
-                    Text(if (step == 0) "WELCOME TO VIDGRAB" else "STEP ${step + 1} OF $total", style = Type.label, color = p.steel)
+                    Text(if (step == 0) tr("WELCOME TO VIDGRAB") else tr("STEP {n} OF {total}", "n" to step + 1, "total" to total), style = Type.label, color = p.steel)
                     Spacer(Modifier.weight(1f))
                     repeat(total) { i ->
                         Box(Modifier.padding(horizontal = 2.dp).size(if (i == step) 18.dp else 6.dp, 6.dp).clip(CircleShape)
@@ -245,26 +254,26 @@ private fun Welcome() {
                     }
                 }
                 if (step == 0) {
-                    Text("Where should your downloads go?", style = Type.heading, color = p.ink, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
-                    Text("Pick a folder once. You can change it any time in Settings.", style = Type.body, color = p.steel)
+                    Text(tr("Where should your downloads go?"), style = Type.heading, color = p.ink, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
+                    Text(tr("Pick a folder once. You can change it any time in Settings."), style = Type.body, color = p.steel)
                     Spacer(Modifier.height(18.dp))
                     Row(Modifier.fillMaxWidth().clip(RControl).background(p.field).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(s.downloadLabel, style = Type.rowTitle, color = p.ink, modifier = Modifier.weight(1f))
-                        TextBtn("Choose another folder", { pick.launch(null) })
+                        TextBtn(tr("Choose another folder"), { pick.launch(null) })
                     }
                 } else {
                     val (title, a, b) = TIPS[step - 1]
-                    Text(title, style = Type.heading, color = p.ink, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
-                    Text(a, style = Type.body, color = p.ink)
+                    Text(tr(title), style = Type.heading, color = p.ink, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
+                    Text(tr(a), style = Type.body, color = p.ink)
                     Spacer(Modifier.height(10.dp))
-                    Text(b, style = Type.body, color = p.steel)
+                    Text(tr(b), style = Type.body, color = p.steel)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (step > 0) TextBtn("Back", { step-- })
-                    if (step in 1 until TIPS.size) TextBtn("Skip tips", { finish() })
+                    if (step > 0) TextBtn(tr("Back"), { step-- })
+                    if (step in 1 until TIPS.size) TextBtn(tr("Skip tips"), { finish() })
                     Spacer(Modifier.weight(1f))
-                    YellowButton(when (step) { 0 -> "Use this folder"; TIPS.size -> "Start downloading"; else -> "Next" },
+                    YellowButton(tr(when (step) { 0 -> "Use this folder"; TIPS.size -> "Start downloading"; else -> "Next" }),
                         { if (step == TIPS.size) finish() else step++ }, Modifier.width(200.dp))
                 }
             }
@@ -286,38 +295,38 @@ private fun UpdateCard(modifier: Modifier) {
             Column(Modifier.padding(20.dp)) {
                 when (val s = state) {
                     is VidGrabApp.UpdateState.Available -> {
-                        Text("VidGrab ${s.rel.version} is available", style = Type.heading, color = p.ink)
+                        Text(tr("VidGrab {v} is available", "v" to s.rel.version), style = Type.heading, color = p.ink)
                         val points = s.rel.notes.lines().map { it.trim().trimStart('-', '*', '•', ' ') }.filter { it.isNotEmpty() }.take(5)
                         points.forEach { Text("•  $it", style = Type.small, color = p.steel) }
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextBtn("Not now", { app.skipUpdate(s.rel) })
+                            TextBtn(tr("Not now"), { app.skipUpdate(s.rel) })
                             Spacer(Modifier.weight(1f))
-                            YellowButton("Update", { app.downloadUpdate(s.rel) })
+                            YellowButton(tr("Update"), { app.downloadUpdate(s.rel) })
                         }
                     }
                     is VidGrabApp.UpdateState.Downloading -> {
-                        Text("Downloading ${s.rel.version}…", style = Type.heading, color = p.ink)
+                        Text(tr("Downloading {v}…", "v" to s.rel.version), style = Type.heading, color = p.ink)
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator({ s.progress }, Modifier.fillMaxWidth(), color = p.yellow, trackColor = p.field)
                     }
                     is VidGrabApp.UpdateState.Ready -> {
-                        Text("Ready to install ${s.rel.version}", style = Type.heading, color = p.ink)
-                        Text(if (Updater.canInstall(ctx)) "Android will ask you to confirm the update."
-                        else "First allow VidGrab to install updates, then come back and tap Install.", style = Type.small, color = p.steel)
+                        Text(tr("Ready to install {v}", "v" to s.rel.version), style = Type.heading, color = p.ink)
+                        Text(tr(if (Updater.canInstall(ctx)) "Android will ask you to confirm the update."
+                        else "First allow VidGrab to install updates, then come back and tap Install."), style = Type.small, color = p.steel)
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextBtn("Later", { app.dismissUpdate() })
+                            TextBtn(tr("Later"), { app.dismissUpdate() })
                             Spacer(Modifier.weight(1f))
-                            YellowButton("Install", {
+                            YellowButton(tr("Install"), {
                                 if (Updater.canInstall(ctx)) Updater.install(ctx, s.apk) else Updater.askInstallPermission(ctx)
                             })
                         }
                     }
                     is VidGrabApp.UpdateState.Failed -> {
-                        Text("Update failed", style = Type.heading, color = p.errorText)
+                        Text(tr("Update failed"), style = Type.heading, color = p.errorText)
                         Text(s.message, style = Type.small, color = p.steel)
-                        Row { Spacer(Modifier.weight(1f)); TextBtn("Close", { app.dismissUpdate() }) }
+                        Row { Spacer(Modifier.weight(1f)); TextBtn(tr("Close"), { app.dismissUpdate() }) }
                     }
                     else -> {}
                 }

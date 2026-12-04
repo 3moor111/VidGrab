@@ -1,5 +1,5 @@
-"""VidGrab for Android: the desktop engine (vidgrab/engine.py, extractors.py, converter.py,
-player.py, copied in at build time) driven over stdin/stdout by the Kotlin app.
+"""VidGrab for Android: the desktop engine (vidgrab/engine.py, extractors.py, player.py
+and the rest, copied in at build time) driven over stdin/stdout by the Kotlin app.
 
 Commands arrive as one JSON object per line on stdin; events leave as one JSON object per
 line on stdout. Anything else the engine prints goes to stderr, so stdout stays clean.
@@ -63,11 +63,11 @@ def emit(obj):
     with _lock:
         _out.write(line + "\n")
         _out.flush()
-    if obj.get("ev") not in ("job", "convert", "pong") or obj.get("status") not in ("downloading", "running", None):
+    if obj.get("ev") not in ("job", "pong") or obj.get("status") not in ("downloading", "running", None):
         print("EV " + line[:1500], file=sys.stderr, flush=True)
 
 
-from vidgrab import engine, converter, player  # noqa: E402
+from vidgrab import engine, i18n, player  # noqa: E402
 
 
 def _log(msg):        # yt-dlp's own messages go to logcat (stderr), for diagnosing a site
@@ -81,9 +81,8 @@ engine._Logger.warning = lambda self, msg: _log("WARNING: " + msg)
 engine.COOKIE_HINT = "In Settings → Cookies, import a cookies.txt exported from a browser where you're signed in."
 
 settings = dict(concurrent=2, prefer_h264=True, embed_thumbnail=True, cookies_browser="None",
-                cookie_file="", playlist=False)
+                cookie_file="", playlist=False, language="en")
 jobs = {}
-converts = {}
 
 
 def job_event(job):
@@ -136,24 +135,6 @@ def _probe(req, url, playlist):
           "default_source": player.default_source(srcs) if srcs else 0})
 
 
-def _convert(cid, src, fmt, bitrate, out_dir):
-    cancel = threading.Event()
-    converts[cid] = cancel
-    emit({"ev": "convert", "id": cid, "status": "running", "percent": 0.0})
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-        out = converter.convert(src, fmt, bitrate, out_dir,
-                                lambda p: emit({"ev": "convert", "id": cid, "status": "running", "percent": p}),
-                                cancel)
-        emit({"ev": "convert", "id": cid, "status": "done", "percent": 100.0, "filepath": out})
-    except InterruptedError:
-        emit({"ev": "convert", "id": cid, "status": "cancelled"})
-    except Exception as e:
-        emit({"ev": "convert", "id": cid, "status": "error", "error": str(e)[:300]})
-    finally:
-        converts.pop(cid, None)
-
-
 def _warm():
     engine.warm_up()
     try:
@@ -168,6 +149,7 @@ def handle(msg):
     cmd = msg.get("cmd")
     if cmd == "settings":
         settings.update(msg.get("settings") or {})
+        i18n.set_language(settings.get("language"))   # the engine's messages in the app's language
         manager.concurrency_changed()
     elif cmd == "probe":
         threading.Thread(target=_probe, args=(msg["req"], msg["url"], bool(msg.get("playlist"))),
@@ -182,12 +164,6 @@ def handle(msg):
         job = jobs.get(msg["id"])
         if job:
             manager.cancel(job)
-        ev = converts.get(msg["id"])
-        if ev:
-            ev.set()
-    elif cmd == "convert":
-        threading.Thread(target=_convert, args=(msg["id"], msg["src"], msg["fmt"], msg.get("bitrate", 192),
-                                                 msg["out_dir"]), daemon=True).start()
     elif cmd == "clean":
         engine.clean_work_dir(msg.get("out_dir", ""))
     elif cmd == "log":          # the app's own notes (player errors…) for the same log file

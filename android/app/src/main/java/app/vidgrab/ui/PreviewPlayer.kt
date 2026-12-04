@@ -1,5 +1,6 @@
 package app.vidgrab.ui
 
+import app.vidgrab.tr
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -129,7 +130,7 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
                 failed += index
                 val next = sources.indices.firstOrNull { it !in failed }
                 if (next != null) { retried = false; index = next }
-                else error = "This video can't be previewed here (${e.errorCodeName}). It can still be downloaded."
+                else error = tr("This video can't be previewed here ({code}). It can still be downloaded.", "code" to e.errorCodeName)
             }
         }
         player.addListener(l)
@@ -151,11 +152,11 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
                 .padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (sources.size > 1) Select(sources[index].optString("label"), sources.map { it.optString("label") },
-                    { l -> index = sources.indexOfFirst { it.optString("label") == l } }, width = 110.dp, description = "Preview quality")
-                Select(speed, SPEEDS, { speed = it }, width = 90.dp, description = "Playback speed")
+                    { l -> index = sources.indexOfFirst { it.optString("label") == l } }, width = 110.dp, description = tr("Preview quality"))
+                Select(speed, SPEEDS, { speed = it }, width = 90.dp, description = tr("Playback speed"))
                 SmallIconButton(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    if (fullscreen) "Exit full screen" else "Full screen", Color.White) { fullscreen = !fullscreen }
-                SmallIconButton(Icons.Default.Close, "Close player", Color.White) { if (fullscreen) fullscreen = false else onClose() }
+                    tr(if (fullscreen) "Exit full screen" else "Full screen"), Color.White) { fullscreen = !fullscreen }
+                SmallIconButton(Icons.Default.Close, tr("Close player"), Color.White) { if (fullscreen) fullscreen = false else onClose() }
             }
             error?.let {
                 androidx.compose.material3.Text(it, style = Type.body, color = Color.White,

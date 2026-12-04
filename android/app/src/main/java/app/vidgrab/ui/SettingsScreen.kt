@@ -1,5 +1,7 @@
 package app.vidgrab.ui
 
+import app.vidgrab.tr
+import app.vidgrab.I18n
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,71 +84,77 @@ fun SettingsScreen() {
                     first = false
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text(title, style = Type.rowTitle, color = p.ink)
-                            if (hint != null) Text(hint, style = Type.small, color = p.steel)
+                            Text(tr(title), style = Type.rowTitle, color = p.ink)
+                            if (hint != null) Text(I18n.line(hint), style = Type.small, color = p.steel)
                         }
                         control()
                     }
                 }
-                row("Download folder", "Where new videos and MP3s are saved: ${s.downloadLabel}") {
+                row("Download folder", tr("Where new videos and MP3s are saved: {dir}", "dir" to s.downloadLabel)) {
                     Row {
-                        if (s.downloadTree.isNotEmpty()) TextBtn("Reset", {
+                        if (s.downloadTree.isNotEmpty()) TextBtn(tr("Reset"), {
                             app.settings.update { it.copy(downloadTree = "", downloadLabel = "Download/VidGrab") }
                         })
-                        TextBtn("Change", { pickFolder.launch(null) })
+                        TextBtn(tr("Change"), { pickFolder.launch(null) })
                     }
                 }
-                row("Downloads at the same time", "More is faster on a quick connection.") {
+                row("Downloads at the same time", tr("More is faster on a quick connection.")) {
                     Select(s.concurrent.toString(), listOf("1", "2", "3", "4", "5"),
-                        { v -> app.settings.update { it.copy(concurrent = v.toInt()) } }, width = 100.dp, description = "Downloads at the same time")
+                        { v -> app.settings.update { it.copy(concurrent = v.toInt()) } }, width = 100.dp, description = tr("Downloads at the same time"))
                 }
-                row("Prefer H.264 video", "Plays everywhere: phones, TVs, editors. Turn off to get 4K and other high resolutions where only newer formats exist.") {
-                    VSwitch(s.preferH264, { v -> app.settings.update { it.copy(preferH264 = v) } }, "Prefer H.264 video")
+                row("Prefer H.264 video", tr("Plays everywhere: phones, TVs, editors. Turn off to get 4K and other high resolutions " +
+                    "where only newer formats exist.")) {
+                    VSwitch(s.preferH264, { v -> app.settings.update { it.copy(preferH264 = v) } }, tr("Prefer H.264 video"))
                 }
-                row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.") {
-                    VSwitch(s.embedThumbnail, { v -> app.settings.update { it.copy(embedThumbnail = v) } }, "Add cover art to MP3s")
+                row("Add cover art to MP3s", tr("Uses the video thumbnail, plus title and artist tags.")) {
+                    VSwitch(s.embedThumbnail, { v -> app.settings.update { it.copy(embedThumbnail = v) } }, tr("Add cover art to MP3s"))
                 }
                 row("Cookies for signed-in videos",
-                    if (s.cookieFile.isEmpty()) "For videos that need you to be signed in: import a cookies.txt exported from your browser."
-                    else "Using ${s.cookieLabel}") {
+                    if (s.cookieFile.isEmpty()) tr("For videos that need you to be signed in: import a cookies.txt exported from your browser.")
+                    else tr("Using {name}", "name" to s.cookieLabel)) {
                     Row {
-                        if (s.cookieFile.isNotEmpty()) TextBtn("Remove", {
+                        if (s.cookieFile.isNotEmpty()) TextBtn(tr("Remove"), {
                             File(s.cookieFile).delete()
                             app.settings.update { it.copy(cookieFile = "", cookieLabel = "") }
                         })
-                        TextBtn("Import", { pickCookies.launch(arrayOf("text/*", "*/*")) })
+                        TextBtn(tr("Import"), { pickCookies.launch(arrayOf("text/*", "*/*")) })
                     }
                 }
                 row("Appearance", null) {
                     Select(s.appearance, listOf("Light", "Dark", "System"), { v -> app.settings.update { it.copy(appearance = v) } },
-                        width = 130.dp, description = "Appearance")
+                        width = 150.dp, labels = { tr(it) }, description = tr("Appearance"))
                 }
-                row("Updates", "VidGrab looks for a new version when it starts and asks before installing it.") {
+                row("Language / اللغة", null) {
+                    val names = mapOf("" to tr("Automatic"), "en" to "English", "ar" to "العربية")
+                    Select(s.language, names.keys.toList(), { v -> app.settings.update { it.copy(language = v) } },
+                        width = 150.dp, labels = { names[it] ?: it }, description = tr("Language / اللغة"))
+                }
+                row("Updates", tr("VidGrab looks for a new version when it starts and asks before installing it.")) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(when (val u = update) {
-                            is VidGrabApp.UpdateState.Checking -> "Checking…"
-                            is VidGrabApp.UpdateState.UpToDate -> "Up to date (${BuildConfig.VERSION_NAME})"
-                            is VidGrabApp.UpdateState.Available -> "${u.rel.version} is available"
+                            is VidGrabApp.UpdateState.Checking -> tr("Checking…")
+                            is VidGrabApp.UpdateState.UpToDate -> tr("Up to date ({v})", "v" to BuildConfig.VERSION_NAME)
+                            is VidGrabApp.UpdateState.Available -> tr("{v} is available", "v" to u.rel.version)
                             is VidGrabApp.UpdateState.Failed -> u.message.take(60)
-                            else -> "You have ${BuildConfig.VERSION_NAME}"
+                            else -> tr("You have {v}", "v" to BuildConfig.VERSION_NAME)
                         }, style = Type.small, color = p.steel)
-                        TextBtn("Check now", { app.checkUpdates(manual = true) })
+                        TextBtn(tr("Check now"), { app.checkUpdates(manual = true) })
                     }
                 }
                 row("Check for updates on start", null) {
-                    VSwitch(s.checkUpdates, { v -> app.settings.update { it.copy(checkUpdates = v) } }, "Check for updates on start")
+                    VSwitch(s.checkUpdates, { v -> app.settings.update { it.copy(checkUpdates = v) } }, tr("Check for updates on start"))
                 }
-                row("Download engine", "yt-dlp: sites change often; a fresh engine keeps them working. It updates itself on start.") {
+                row("Download engine", tr("yt-dlp: sites change often; a fresh engine keeps them working. It updates itself on start.")) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(engineMsg.ifEmpty {
                             when (val e = engineState) {
                                 is Engine.State.Ready -> "yt-dlp ${e.ytdlp}"
                                 is Engine.State.Failed -> e.message.take(50)
-                                else -> "Starting…"
+                                else -> tr("Starting…")
                             }
                         }, style = Type.small, color = p.steel)
-                        TextBtn("Update now", {
-                            engineMsg = "Updating…"
+                        TextBtn(tr("Update now"), {
+                            engineMsg = tr("Updating…")
                             scope.launch { engineMsg = app.updateEngineNow() }
                         })
                     }
@@ -154,6 +162,6 @@ fun SettingsScreen() {
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text("VidGrab ${BuildConfig.VERSION_NAME} for Android", style = Type.small, color = p.steel)
+        Text(tr("VidGrab {v} for Android", "v" to BuildConfig.VERSION_NAME), style = Type.small, color = p.steel)
     }
 }

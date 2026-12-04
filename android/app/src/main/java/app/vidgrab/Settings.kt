@@ -22,12 +22,12 @@ data class Settings(
     val welcomed: Boolean = false,
     val checkUpdates: Boolean = true,
     val skippedVersion: String = "",
-    val convertFormat: String = "MP3 (audio)",
-    val convertBitrate: String = "192 kbps",
+    val language: String = "",              // "" follows the phone, else "en" / "ar"
 ) {
     fun engineJson(): JSONObject = JSONObject()
         .put("concurrent", concurrent).put("prefer_h264", preferH264).put("embed_thumbnail", embedThumbnail)
         .put("cookies_browser", "None").put("cookie_file", cookieFile).put("playlist", playlist)
+        .put("language", I18n.lang)
 }
 
 class SettingsStore(ctx: Context) {
@@ -55,8 +55,7 @@ class SettingsStore(ctx: Context) {
                 welcomed = getBoolean("welcomed", d.welcomed),
                 checkUpdates = getBoolean("check_updates", d.checkUpdates),
                 skippedVersion = getString("skipped_version", d.skippedVersion)!!,
-                convertFormat = getString("convert_format", d.convertFormat)!!,
-                convertBitrate = getString("convert_bitrate", d.convertBitrate)!!,
+                language = getString("language", d.language)!!,
             )
         }
     }
@@ -72,8 +71,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("embed_thumbnail", s.embedThumbnail).putString("cookie_file", s.cookieFile)
             .putString("cookie_label", s.cookieLabel).putString("appearance", s.appearance)
             .putBoolean("welcomed", s.welcomed).putBoolean("check_updates", s.checkUpdates)
-            .putString("skipped_version", s.skippedVersion).putString("convert_format", s.convertFormat)
-            .putString("convert_bitrate", s.convertBitrate)
+            .putString("skipped_version", s.skippedVersion).putString("language", s.language)
+            .remove("convert_format").remove("convert_bitrate")   // the Convert tab is gone
             .apply()
     }
 }

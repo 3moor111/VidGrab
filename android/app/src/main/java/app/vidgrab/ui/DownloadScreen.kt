@@ -1,5 +1,7 @@
 package app.vidgrab.ui
 
+import app.vidgrab.tr
+import app.vidgrab.I18n
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
@@ -78,22 +80,9 @@ fun fmtEta(s: Double?): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
 
-fun niceDate(d: String?): String = runCatching {
-    val months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
-    "${d!!.substring(6, 8).toInt()} ${months[d.substring(4, 6).toInt() - 1]} ${d.substring(0, 4)}"
-}.getOrDefault("")
+fun niceDate(d: String?): String = I18n.niceDate(d)
 
-fun count(n: Long, noun: String): String {
-    if (n <= 0) return ""
-    for ((div, suf) in listOf(1e9 to "B", 1e6 to "M", 1e3 to "K")) {
-        if (n >= div) {
-            val v = n / div
-            val num = if (v < 10) "%.1f".format(v).trimEnd('0').trimEnd('.') else "%.0f".format(v)
-            return "$num$suf ${noun}s"
-        }
-    }
-    return "$n $noun" + if (n != 1L) "s" else ""
-}
+fun count(n: Long, noun: String): String = I18n.count(n, noun)
 
 /** (menu label, value) pairs: this link's real qualities once checked, else generic caps. */
 fun qualityItems(video: Boolean, info: JSONObject?): List<Pair<String, Int>> {
@@ -191,10 +180,10 @@ fun DownloadScreen(wide: Boolean) {
         }
     }
     val boardView = @Composable { m: Modifier ->
-        Board("Departures", board.filter { it.kind == Item.Kind.Download },
+        Board("Departures", board,
             "Nothing downloading yet",
             "Paste a link above and press Download. Each download gets a row here with its progress.",
-            Item.Kind.Download, m)
+            m)
     }
 
     if (wide && preview != null) {
@@ -230,7 +219,7 @@ private fun LinkPass(
     val fr = remember { FocusRequester() }
     PassCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp)) {
-            Text("LINK", style = Type.label, color = p.steel)
+            Text(tr("LINK"), style = Type.label, color = p.steel)
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RControl).background(p.field)
@@ -238,51 +227,52 @@ private fun LinkPass(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    if (link.isEmpty()) Text("Paste a video link (YouTube, TikTok, Facebook, X…)", style = Type.entry,
+                    if (link.isEmpty()) Text(tr("Paste a video link (YouTube, TikTok, Facebook, X…)"), style = Type.entry,
                         color = if (flash) p.errorText else p.steel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(
                         link, onLink, singleLine = true, textStyle = Type.entry.copy(color = p.ink),
                         cursorBrush = SolidColor(p.ink),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
                         keyboardActions = KeyboardActions(onGo = { onStart() }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(fr).semantics { contentDescription = "Video link" },
+                        modifier = Modifier.fillMaxWidth().focusRequester(fr).semantics { contentDescription = tr("Video link") },
                     )
                 }
-                if (link.isNotEmpty()) SmallIconButton(Icons.Default.Close, "Clear link", p.steel) { onLink("") }
+                if (link.isNotEmpty()) SmallIconButton(Icons.Default.Close, tr("Clear link"), p.steel) { onLink("") }
                 Row(
                     Modifier.padding(end = 6.dp).clip(RSmall).clickable(onClick = onPaste).padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Default.ContentPaste, null, tint = p.ink, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Paste", style = Type.link, color = p.ink)
+                    Text(tr("Paste"), style = Type.link, color = p.ink)
                 }
             }
             Spacer(Modifier.height(14.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    Text("FORMAT", style = Type.label, color = p.steel)
+                    Text(tr("FORMAT"), style = Type.label, color = p.steel)
                     Spacer(Modifier.height(4.dp))
-                    Toggle(listOf("MP4 video", "MP3 audio"), if (video) "MP4 video" else "MP3 audio",
-                        { onMode(if (it == "MP4 video") "Video (MP4)" else "Audio (MP3)") }, width = 220.dp)
+                    val mp4 = tr("MP4 video"); val mp3 = tr("MP3 audio")
+                    Toggle(listOf(mp4, mp3), if (video) mp4 else mp3,
+                        { onMode(if (it == mp4) "Video (MP4)" else "Audio (MP3)") }, width = 220.dp)
                 }
                 Column {
-                    Text("QUALITY", style = Type.label, color = p.steel)
+                    Text(tr("QUALITY"), style = Type.label, color = p.steel)
                     Spacer(Modifier.height(4.dp))
-                    Select(quality, items.map { it.first }, onQuality, width = 200.dp, description = "Quality")
+                    Select(quality, items.map { it.first }, onQuality, width = 200.dp, labels = { tr(it) }, description = tr("Quality"))
                 }
                 Column {
-                    Text("PLAYLIST", style = Type.label, color = p.steel)
+                    Text(tr("PLAYLIST"), style = Type.label, color = p.steel)
                     Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        VSwitch(playlist, onPlaylist, "Whole playlist")
+                        VSwitch(playlist, onPlaylist, tr("Whole playlist"))
                         Spacer(Modifier.width(8.dp))
-                        Text("Whole playlist", style = Type.control, color = p.ink)
+                        Text(tr("Whole playlist"), style = Type.control, color = p.ink)
                     }
                 }
                 Column {
                     Spacer(Modifier.height(18.dp))
-                    YellowButton("Download", onStart, Modifier.width(170.dp))
+                    YellowButton(tr("Download"), onStart, Modifier.width(170.dp))
                 }
             }
         }
@@ -312,12 +302,12 @@ private fun PreviewCard(pv: Preview, playing: Boolean, onPlaying: (Boolean) -> U
                         }
                         if (pv.sources.isNotEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Box(Modifier.size(68.dp).clip(CircleShape).background(Color(0xCC101214)).clickable { onPlaying(true) }
-                                .semantics { contentDescription = "Play preview" }, contentAlignment = Alignment.Center) {
+                                .semantics { contentDescription = tr("Play preview") }, contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.PlayArrow, null, tint = p.yellow, modifier = Modifier.size(40.dp))
                             }
                         }
                         val dur = info?.optDouble("duration")?.takeIf { !it.isNaN() }
-                        val badge = if (info?.optBoolean("is_live") == true) "LIVE" else fmtEta(dur)
+                        val badge = if (info?.optBoolean("is_live") == true) tr("LIVE") else fmtEta(dur)
                         if (badge.isNotEmpty()) Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RSmall)
                             .background(Color(0xE6101214)).padding(horizontal = 8.dp, vertical = 3.dp)) {
                             Text(badge, style = Type.label, color = Color.White)
@@ -329,43 +319,43 @@ private fun PreviewCard(pv: Preview, playing: Boolean, onPlaying: (Boolean) -> U
                 Column(Modifier.weight(1f)) {
                     when {
                         pv.loading -> {
-                            Text("Reading the link…", style = Type.heading, color = p.ink)
+                            Text(tr("Reading the link…"), style = Type.heading, color = p.ink)
                             Text(pv.url, style = Type.small, color = p.steel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         pv.error != null -> {
-                            Text("Couldn't read this link", style = Type.heading, color = p.errorText)
+                            Text(tr("Couldn't read this link"), style = Type.heading, color = p.errorText)
                             Spacer(Modifier.height(4.dp))
                             Text(pv.error, style = Type.body, color = p.ink)
                             Spacer(Modifier.height(6.dp))
-                            Text("You can still press Download to try anyway.", style = Type.small, color = p.steel)
-                            TextBtn("Try again", onRetry, Modifier.padding(top = 4.dp))
+                            Text(tr("You can still press Download to try anyway."), style = Type.small, color = p.steel)
+                            TextBtn(tr("Try again"), onRetry, Modifier.padding(top = 4.dp))
                         }
                         info != null -> {
-                            Text(info.optString("title"), style = Type.heading, color = p.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(I18n.line(info.optString("title")), style = Type.heading, color = p.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(4.dp))
                             val site = info.optString("domain").ifEmpty { info.optString("site") }
                             val up = info.optString("uploader").takeIf { it != info.optString("site") && it != "null" }.orEmpty()
                             val meta = listOf(site, up, niceDate(info.optString("upload_date")),
                                 count(info.optLong("view_count"), "view"), count(info.optLong("like_count"), "like"),
-                                if (info.optBoolean("is_playlist")) "playlist of ${info.optString("count", "?")}" else "")
-                            Text(meta.filter { it.isNotEmpty() && it != "null" }.joinToString("  ·  "), style = Type.body, color = p.steel)
+                                if (info.optBoolean("is_playlist")) tr("playlist of {n}", "n" to info.optString("count", "?")) else "")
+                            Text(I18n.line(meta.filter { it.isNotEmpty() && it != "null" }.joinToString("  ·  ")), style = Type.body, color = p.steel)
                             val w = info.optInt("width"); val h = info.optInt("height")
                             val vo = info.optJSONArray("video_options")
                             val details = listOf(
-                                if (w > 0 && h > 0) "$w×$h" else if (vo != null && vo.length() > 0) "up to ${vo.getJSONObject(0).optString("label")}" else "",
-                                if (info.optInt("fps") > 0) "${info.optInt("fps")} fps" else "",
+                                if (w > 0 && h > 0) "$w×$h" else if (vo != null && vo.length() > 0) tr("up to {q}", "q" to vo.getJSONObject(0).optString("label")) else "",
+                                if (info.optInt("fps") > 0) tr("{n} fps", "n" to info.optInt("fps")) else "",
                                 info.optString("vcodec").takeIf { it != "null" }.orEmpty(),
                                 if (info.optDouble("best_size", 0.0) > 0) "~" + VidGrabApp.fmtBytes(info.optDouble("best_size").toLong()) else "",
-                                if (info.optInt("audio_source_kbps") > 0) "audio ${info.optInt("audio_source_kbps")} kbps" else "",
+                                if (info.optInt("audio_source_kbps") > 0) tr("audio {n} kbps", "n" to info.optInt("audio_source_kbps")) else "",
                             ).filter { it.isNotEmpty() }
                             if (details.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text(details.joinToString("  ·  "), style = Type.small, color = p.steel)
+                                Text(I18n.line(details.joinToString("  ·  ")), style = Type.small, color = p.steel)
                             }
                         }
                     }
                 }
-                SmallIconButton(Icons.Default.Close, "Close preview", p.steel, onClose)
+                SmallIconButton(Icons.Default.Close, tr("Close preview"), p.steel, onClose)
             }
         }
     }

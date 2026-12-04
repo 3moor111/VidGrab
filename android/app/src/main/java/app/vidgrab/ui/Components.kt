@@ -1,5 +1,7 @@
 package app.vidgrab.ui
 
+import app.vidgrab.tr
+import app.vidgrab.I18n
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -150,14 +152,14 @@ fun Select(
                 .semantics { contentDescription = description.ifEmpty { value } },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(labels(value), style = Type.control, color = if (enabled) p.ink else p.steel, maxLines = 1,
+            Text(I18n.line(labels(value)), style = Type.control, color = if (enabled) p.ink else p.steel, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(Icons.Default.ExpandMore, null, tint = p.steel)
         }
         DropdownMenu(open, { open = false }, Modifier.background(p.pass)) {
             values.forEach { v ->
                 DropdownMenuItem(
-                    text = { Text(labels(v), style = Type.control, color = p.ink) },
+                    text = { Text(I18n.line(labels(v)), style = Type.control, color = p.ink) },
                     onClick = { open = false; onSelect(v) },
                     modifier = Modifier.background(if (v == value) p.select else p.pass),
                 )
@@ -183,7 +185,7 @@ fun Hairline(color: Color = LocalPalette.current.line, modifier: Modifier = Modi
 // --------------------------------------------------------------------------- the board
 fun statusWord(i: Item): Pair<String, (Palette) -> Color> = when (i.status) {
     "queued" -> "WAITING" to { p -> p.boardMuted }
-    "running" -> (if (i.kind == Item.Kind.Convert) "CONVERTING" else "DOWNLOADING") to { p -> p.yellow }
+    "running" -> "DOWNLOADING" to { p -> p.yellow }
     "processing" -> "PROCESSING" to { p -> p.yellow }
     "saving" -> "SAVING" to { p -> p.yellow }
     "paused" -> "PAUSED" to { p -> p.boardText }
@@ -194,7 +196,7 @@ fun statusWord(i: Item): Pair<String, (Palette) -> Color> = when (i.status) {
 
 @Composable
 fun Board(
-    title: String, items: List<Item>, emptyTitle: String, emptyBody: String, kind: Item.Kind,
+    title: String, items: List<Item>, emptyTitle: String, emptyBody: String,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -204,25 +206,21 @@ fun Board(
     val failed = items.count { it.status == "error" }
     Column(modifier.clip(RCard).background(p.board)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title.uppercase(), style = Type.label, color = p.boardMuted)
+            Text(tr(title).uppercase(), style = Type.label, color = p.boardMuted)
             Spacer(Modifier.width(12.dp))
             if (items.isNotEmpty()) Text(
-                buildString {
-                    if (active > 0) append("$active active")
-                    val paused = items.count { it.paused }
-                    if (paused > 0) { if (isNotEmpty()) append(" · "); append("$paused paused") }
-                    if (ready > 0) { if (isNotEmpty()) append(" · "); append("$ready ready") }
-                    if (failed > 0) { if (isNotEmpty()) append(" · "); append("$failed failed") }
-                }, style = Type.small, color = p.boardText)
+                listOf("{n} active" to active, "{n} paused" to items.count { it.paused }, "{n} ready" to ready,
+                    "{n} failed" to failed).filter { it.second > 0 }.joinToString(" · ") { tr(it.first, "n" to it.second) },
+                style = Type.small, color = p.boardText)
             Spacer(Modifier.weight(1f))
-            if (items.any { it.finished }) TextBtn("Clear finished", { app.clearFinished(kind) }, onBoard = true)
+            if (items.any { it.finished }) TextBtn(tr("Clear finished"), { app.clearFinished() }, onBoard = true)
         }
         Hairline(p.boardLine)
         if (items.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 28.dp)) {
-                Text(emptyTitle, style = Type.heading, color = p.boardText)
+                Text(tr(emptyTitle), style = Type.heading, color = p.boardText)
                 Spacer(Modifier.height(4.dp))
-                Text(emptyBody, style = Type.body, color = p.boardMuted)
+                Text(tr(emptyBody), style = Type.body, color = p.boardMuted)
             }
         } else {
             // newest first, like the desktop's departures board
@@ -239,7 +237,8 @@ fun BoardRow(item: Item) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val app = VidGrabApp.instance
-    val (word, color) = statusWord(item)
+    val (status, color) = statusWord(item)
+    val word = tr(status)
     val wordColor by animateColorAsState(color(p), label = "status")
     val bg = if (item.status == "running") p.boardLit else Color.Transparent
     val pct by animateFloatAsState(item.percent / 100f, label = "bar")
@@ -250,7 +249,7 @@ fun BoardRow(item: Item) {
                 Text(item.badge, style = Type.label, color = p.boardText)
             }
             Spacer(Modifier.width(10.dp))
-            Text(item.title.ifEmpty { item.url }, style = Type.rowTitle, color = p.boardText, maxLines = 1,
+            Text(I18n.line(item.title.ifEmpty { item.url }), style = Type.rowTitle, color = p.boardText, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(10.dp))
             Text(word, style = Type.status, color = wordColor)
@@ -258,12 +257,12 @@ fun BoardRow(item: Item) {
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                (if (item.item.isNotEmpty() && item.active) "${item.item} · " else "") + item.detail,
+                I18n.line((if (item.item.isNotEmpty() && item.active) "${item.item} · " else "") + tr(item.detail)),
                 style = Type.small, color = if (item.status == "error") p.red else p.boardMuted, maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (item.sizeText.isNotEmpty()) {
                 Spacer(Modifier.width(10.dp))
-                Text(item.sizeText, style = Type.number.copy(fontSize = Type.status.fontSize), color = p.boardText)
+                Text(I18n.line(item.sizeText), style = Type.number.copy(fontSize = Type.status.fontSize), color = p.boardText)
             }
         }
         if (item.active || item.paused) {
@@ -281,14 +280,24 @@ fun BoardRow(item: Item) {
                 if (item.uris.isNotEmpty()) {
                     val uri = android.net.Uri.parse(item.uris.last())
                     val name = item.names.lastOrNull() ?: "file.${item.badge.lowercase()}"
-                    BoardAction(Icons.Default.PlayArrow, "Play") { runCatching { Exporter.open(ctx, uri, name) } }
+                    // a saved file can be deleted from the Files app while this row waits on the board
+                    fun ifStillThere(action: () -> Unit) {
+                        if (Exporter.exists(ctx, uri)) runCatching(action)
+                        else {
+                            app.markMissing(item.id)
+                            android.widget.Toast.makeText(ctx, tr("That file was moved or deleted"), android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    BoardAction(Icons.Default.PlayArrow, "Play") { ifStillThere { Exporter.open(ctx, uri, name) } }
                     BoardAction(Icons.Default.Folder, "Show in folder") { Exporter.openFolder(ctx, app.settings.value) }
-                    BoardAction(Icons.Default.Share, "Share") { runCatching { Exporter.share(ctx, uri, name) } }
+                    BoardAction(Icons.Default.Share, "Share") { ifStillThere { Exporter.share(ctx, uri, name) } }
                 }
                 if (item.status == "error" || item.status == "cancelled") {
                     BoardAction(Icons.Default.Refresh, "Retry") { app.retry(item) }
+                } else if (item.status == "done" && item.uris.isEmpty()) {
+                    BoardAction(Icons.Default.Refresh, "Download again") { app.retry(item) }
                 }
-                if (item.kind == Item.Kind.Download && item.url.startsWith("http")) {
+                if (item.url.startsWith("http")) {
                     BoardAction(Icons.AutoMirrored.Filled.OpenInNew, "Open link") {
                         runCatching {
                             ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(item.url)))
@@ -311,7 +320,7 @@ private fun BoardAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     ) {
         Icon(icon, null, tint = p.boardText, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, style = Type.link, color = p.boardText)
+        Text(tr(label), style = Type.link, color = p.boardText)
     }
 }
 

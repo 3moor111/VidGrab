@@ -16,6 +16,7 @@ import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
 from . import player
+from .i18n import has_rtl, tr, wrap_visual
 from .theme import (BOARD_MUTED, BOARD_TEXT, CHROME, CHROME_HOVER, CHROME_TRACK, ON_YELLOW, STAGE,
                     YELLOW, YELLOW_HOVER, Animator, ctk_icon, scale)
 
@@ -302,8 +303,8 @@ class PlayerPanel(tk.Frame):
         self.fs_btn.pack(side="right")
         self.quality = Chip(inner, fonts, [], self._pick_quality)
         self.quality.pack(side="right", padx=(4, 4))
-        self.speed = Chip(inner, fonts, [s for s, _ in SPEEDS], self._pick_speed)
-        self.speed.show("Normal")
+        self.speed = Chip(inner, fonts, [tr(s) for s, _ in SPEEDS], self._pick_speed)
+        self.speed.show(tr("Normal"))
         self.speed.pack(side="right", padx=4)
         self.vol = ctk.CTkSlider(inner, from_=0, to=100, width=80, height=16, button_length=0,
                                  fg_color=CHROME_TRACK, progress_color=BOARD_TEXT, button_color=BOARD_TEXT,
@@ -489,7 +490,7 @@ class PlayerPanel(tk.Frame):
             self.quality.set_values([s["label"] for s in srcs])
         idx = player.default_source(srcs)
         self.quality.show(srcs[idx]["label"] if srcs else "—")
-        self.speed.show("Normal")
+        self.speed.show(tr("Normal"))
         if poster is not None and poster is not self._poster_src:
             self._set_poster_src(poster)
 
@@ -500,7 +501,22 @@ class PlayerPanel(tk.Frame):
         self.srcs = srcs
         self.idx = player.default_source(srcs)
         self.player.set("speed", 1.0)
+        self._retried = set()
         self._open(self.srcs[self.idx], 0.0)
+        return True
+
+    def _retry_through_relay(self):
+        """A stream that failed to open gets one more try through the local relay before the
+        preview gives up. Some file hosts (fngml.com's, behind Cloudflare) now and then refuse
+        mpv's own connection but serve the relay, which connects like Chrome; a dropped
+        connection also gets its second chance this way."""
+        src = getattr(self, "_current", None)
+        retried = getattr(self, "_retried", None)
+        if src is None or retried is None or id(src) in retried or self.state != "loading":
+            return False
+        retried.add(id(src))
+        src["relay"] = True
+        self.player.open(src, getattr(self, "_current_start", 0.0), False)
         return True
 
     def _set_poster_src(self, img):
@@ -527,6 +543,7 @@ class PlayerPanel(tk.Frame):
 
     def _open(self, src, start, paused=False):
         self.state = "loading"
+        self._current, self._current_start = src, start
         self._show_poster()
         self.player.open(src, start, paused)
         if not self._tick_job:
@@ -542,8 +559,10 @@ class PlayerPanel(tk.Frame):
                 self.state = "playing"
                 self._hide_poster()
         elif name == "error":
+            if self._retry_through_relay():
+                return
             self.state = "error"
-            self._show_poster("This video won't stream here. You can still download it.")
+            self._show_poster(tr("This video won't stream here. You can still download it."))
         elif name == "ended":
             self._sync()
 
@@ -584,7 +603,10 @@ class PlayerPanel(tk.Frame):
             c.create_image(0, 0, image=self._poster_tk, anchor="nw")
         sc = self.sc
         if getattr(self, "_message", None):
-            c.create_text(w / 2, h / 2, text=self._message, fill=BOARD_TEXT, width=w * 0.8,
+            text = self._message
+            if has_rtl(text):          # Tk would wrap Arabic lines in the wrong order: wrap it here
+                text = wrap_visual(text, self.f.body, w * 0.8 / sc)
+            c.create_text(w / 2, h / 2, text=text, fill=BOARD_TEXT, width=w * 0.8,
                           font=self.f.body, justify="center")
         else:
             r = 18 * sc
@@ -650,7 +672,7 @@ class PlayerPanel(tk.Frame):
 
     def _pick_speed(self, label):
         if self.player:
-            self.player.set("speed", dict(SPEEDS)[label])
+            self.player.set("speed", {tr(k): v for k, v in SPEEDS}[label])
 
     def _pick_quality(self, label):
         i = next((i for i, s in enumerate(self.srcs) if s["label"] == label), None)

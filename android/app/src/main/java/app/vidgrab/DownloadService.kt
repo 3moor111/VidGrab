@@ -36,8 +36,8 @@ class DownloadService : Service() {
         val app = VidGrabApp.instance
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW))
-            nm.createNotificationChannel(NotificationChannel(DONE_CHANNEL, "Finished downloads", NotificationManager.IMPORTANCE_DEFAULT))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, tr("Downloads"), NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel(DONE_CHANNEL, tr("Finished downloads"), NotificationManager.IMPORTANCE_DEFAULT))
         }
         when (intent?.action) {        // a notification button
             ACTION_PAUSE -> app.pauseAll()
@@ -55,7 +55,7 @@ class DownloadService : Service() {
                     list.filter { it.status == "done" && it.id !in seen }.forEach {
                         seen += it.id
                         if (!app.inForeground) nm.notify(it.id.hashCode(), NotificationCompat.Builder(this@DownloadService, DONE_CHANNEL)
-                            .setSmallIcon(R.drawable.ic_notify).setContentTitle(it.title.ifEmpty { "Download finished" })
+                            .setSmallIcon(R.drawable.ic_notify).setContentTitle(it.title.ifEmpty { tr("Download finished") })
                             .setContentText(it.detail).setContentIntent(openApp()).setAutoCancel(true).build())
                     }
                     if (list.none { it.active }) {
@@ -101,21 +101,21 @@ class DownloadService : Service() {
         val title = when (shown.size) {
             0 -> "VidGrab"
             1 -> shown[0].title.ifEmpty { shown[0].url }
-            else -> "${shown.size} downloads"
+            else -> tr("{n} downloads", "n" to shown.size)
         }
         // one download: its own line ("12.4 MB of 40 MB · 1:05 left"); several: the one in front
         // plus how many are going, waiting and paused
         val lead = running.firstOrNull() ?: active.firstOrNull() ?: paused.firstOrNull()
         val waiting = active.size - running.size
         val text = when {
-            lead == null -> "Starting…"
-            shown.size == 1 -> lead.detail
+            lead == null -> tr("Starting…")
+            shown.size == 1 -> I18n.line(tr(lead.detail))
             else -> listOfNotNull(
-                if (running.isNotEmpty()) "${running.size} running" else null,
-                if (waiting > 0) "$waiting waiting" else null,
-                if (paused.isNotEmpty()) "${paused.size} paused" else null,
-                lead.detail.takeIf { it.isNotBlank() && !lead.paused },
-            ).joinToString(" · ")
+                if (running.isNotEmpty()) tr("{n} running", "n" to running.size) else null,
+                if (waiting > 0) tr("{n} waiting", "n" to waiting) else null,
+                if (paused.isNotEmpty()) tr("{n} paused", "n" to paused.size) else null,
+                tr(lead.detail).takeIf { it.isNotBlank() && !lead.paused },
+            ).joinToString(" · ").let(I18n::line)
         }
         val all = shown.size > 1
         val b = NotificationCompat.Builder(this, CHANNEL)
@@ -126,11 +126,11 @@ class DownloadService : Service() {
             .setOngoing(active.isNotEmpty()).setOnlyAlertOnce(true).setSilent(true)
             .setContentIntent(openApp())
         if (active.any { it.pausable })
-            b.addAction(button(ACTION_PAUSE, if (all) "Pause all" else "Pause", android.R.drawable.ic_media_pause))
+            b.addAction(button(ACTION_PAUSE, tr(if (all) "Pause all" else "Pause"), android.R.drawable.ic_media_pause))
         if (paused.isNotEmpty())
-            b.addAction(button(ACTION_RESUME, if (paused.size > 1) "Resume all" else "Resume", android.R.drawable.ic_media_play))
+            b.addAction(button(ACTION_RESUME, tr(if (paused.size > 1) "Resume all" else "Resume"), android.R.drawable.ic_media_play))
         if (shown.isNotEmpty())
-            b.addAction(button(ACTION_STOP, if (all) "Stop all" else "Stop", android.R.drawable.ic_menu_close_clear_cancel))
+            b.addAction(button(ACTION_STOP, tr(if (all) "Stop all" else "Stop"), android.R.drawable.ic_menu_close_clear_cancel))
         return b.build()
     }
 

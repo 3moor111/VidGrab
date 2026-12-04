@@ -1,0 +1,393 @@
+"""Interface language: English (the source) and Arabic.
+
+The Arabic is written for Arabic readers, not translated word for word: short, plain Modern
+Standard Arabic, the terms people already see in their phones and browsers, and the same
+names for the same buttons everywhere (a hint that says «تنزيل» means the button «تنزيل»).
+
+tr(english, **fields) gives the text in the current language. English strings are the keys, so
+a string missing from the table simply shows in English instead of failing.
+
+Shared by the desktop window and the download engine (the Android app runs the engine too:
+its messages come out in the language the app sends with its settings).
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+
+LANGUAGES = ("auto", "en", "ar")
+_lang = "en"
+
+
+def system_language() -> str:
+    """'ar' when the computer's own display language is Arabic, else 'en'."""
+    env = os.environ.get("VIDGRAB_LANG", "")
+    if env in ("en", "ar"):
+        return env
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x01:   # LANG_ARABIC
+                return "ar"
+        except Exception:
+            pass
+        return "en"
+    import locale
+    try:
+        code = (locale.getlocale()[0] or os.environ.get("LANG", "")).lower()
+    except Exception:
+        code = ""
+    return "ar" if code.startswith("ar") else "en"
+
+
+def set_language(code: str | None) -> str:
+    """'en', 'ar', or 'auto'/'' (follow the system). Returns the language now in use."""
+    global _lang
+    _lang = code if code in ("en", "ar") else system_language()
+    return _lang
+
+
+def language() -> str:
+    return _lang
+
+
+def is_rtl() -> bool:
+    return _lang == "ar"
+
+
+def tr(text: str, **fields) -> str:
+    s = AR.get(text, text) if _lang == "ar" else text
+    return s.format(**fields) if fields else s
+
+
+# --------------------------------------------------------------------------- numbers and dates
+_MONTHS_EN = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_MONTHS_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر",
+              "أكتوبر", "نوفمبر", "ديسمبر"]
+
+
+def nice_date(yyyymmdd) -> str:
+    """"20261130" -> "30 Nov 2026" / "30 نوفمبر 2026"."""
+    try:
+        y, m, d = int(yyyymmdd[:4]), int(yyyymmdd[4:6]), int(yyyymmdd[6:8])
+        return f"{d} {(_MONTHS_AR if _lang == 'ar' else _MONTHS_EN)[m - 1]} {y}"
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def count(n, noun) -> str:
+    """12345 -> "12K views" / "12 ألف مشاهدة". noun: "view" or "like"."""
+    if not n:
+        return ""
+    if _lang == "ar":
+        word = {"view": "مشاهدة", "like": "إعجاب"}.get(noun, noun)
+        for div, suffix in ((1e9, "مليار"), (1e6, "مليون"), (1e3, "ألف")):
+            if n >= div:
+                v = n / div
+                num = f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}"
+                return f"{num} {suffix} {word}"
+        return f"{n} {word}"
+    for div, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if n >= div:
+            v = n / div
+            num = f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}"
+            return f"{num}{suffix} {noun}s"
+    return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
+# --------------------------------------------------------------------------- right-to-left text
+# Tk (8.6.15 on Windows) runs the Unicode bidi algorithm on every line it draws, but always as a
+# left-to-right paragraph: an Arabic sentence comes out with its full stop on the wrong side and
+# any English words or numbers in it out of place. visual() wraps a right-to-left line in an
+# RLE…PDF embedding, which makes Tk lay it out as a right-to-left paragraph. Only for text Tk
+# draws: native Windows dialogs (message boxes, the folder picker) take plain text.
+_RTL = re.compile(r"[֐-ࣿיִ-﷿ﹰ-﻿]")
+_LTR = re.compile(r"[A-Za-z0-9À-ɏЀ-ӿ٠-٩۰-۹]")
+RLE, PDF, LRM, RLM = "\u202b", "\u202c", "\u200e", "\u200f"
+_NUMBER = re.compile(r"(?<![\w.,:~])(?=~?\d)")
+
+
+def has_rtl(text) -> bool:
+    return bool(text) and bool(_RTL.search(text))
+
+
+def starts_rtl(text) -> bool:
+    for ch in text:
+        if _RTL.match(ch):
+            return True
+        if _LTR.match(ch):
+            return False
+    return False
+
+
+def visual(text, rtl=None):
+    """A line as Tk should be given it. rtl: the line's base direction; by default its first
+    strong letter decides, and in the Arabic interface any line with Arabic in it reads right
+    to left."""
+    if not text or not _RTL.search(text) or text.startswith(RLE):
+        return text
+    if rtl is None:
+        rtl = starts_rtl(text) or _lang == "ar"
+    if not rtl:
+        return text
+    # Windows draws digits after Arabic letters as Arabic-Indic ones, so one line could mix
+    # "٤K" with "1080p": a left-to-right mark before each number keeps them all Western, as in
+    # the sizes and qualities. A right-to-left mark around each " · " keeps every item of a
+    # list in its own place (a date's day would otherwise join the English word before it).
+    text = _NUMBER.sub(LRM, text).replace(" · ", f"{RLM} · {RLM}")
+    return f"{RLE}{text}{PDF}"
+
+
+def wrap_visual(text, font, px):
+    """Wrap an Arabic text into lines no wider than px (font.measure units), each its own
+    right-to-left line. Lines Tk wraps itself lose the embedding after the first one."""
+    out = []
+    for para in str(text).split("\n"):
+        lines, line = [], ""
+        for word in para.split():
+            trial = f"{line} {word}" if line else word
+            if line and font.measure(trial) > px:
+                lines.append(line)
+                line = word
+            else:
+                line = trial
+        lines.append(line)
+        out.extend(visual(l) for l in lines)
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- Arabic
+AR = {
+    # ---- header, link card
+    "Download": "تنزيل",
+    "Settings": "الإعدادات",
+    "Link": "الرابط",
+    "Format": "الصيغة",
+    "Quality": "الجودة",
+    "Playlist": "قائمة التشغيل",
+    "Paste a video link, or several": "الصق رابط فيديو أو أكثر",
+    "Paste": "لصق",
+    "MP4 video": "فيديو MP4",
+    "MP3 audio": "صوت MP3",
+    "Whole playlist": "القائمة كاملة",
+    "Best": "الأفضل",
+    "Watch preview": "شاهد المعاينة",
+    "Hide preview": "إخفاء المعاينة",
+    "Saving to": "الحفظ في",
+    "Change": "تغيير",
+    "Open folder": "فتح المجلد",
+    "PASTE A LINK  ·  GET THE FILE": "الصق الرابط  ·  واحصل على الملف",
+
+    # ---- preview card
+    "Checking the link…": "جارٍ قراءة الرابط…",
+    "This link can't be read": "تعذّرت قراءة هذا الرابط",
+    "You can still press Download to try.": "يمكنك مع ذلك الضغط على «تنزيل» للمحاولة.",
+    "copy-protected, no preview": "محمي من النسخ، لا تتوفر معاينة",
+    "LIVE": "بث مباشر",
+    "playlist of {n}": "قائمة تشغيل ({n})",
+    "up to {q}": "حتى {q}",
+    "{n} fps": "{n} إطار/ث",
+    "audio {n} kbps": "الصوت {n} kbps",
+
+    # ---- the board
+    "Departures": "التنزيلات",
+    "Nothing on the board yet": "لا توجد تنزيلات بعد",
+    "Paste a link above and press Download. Ctrl+V then Enter is the fastest way.":
+        "الصق رابطًا في الأعلى ثم اضغط «تنزيل». أسرع طريقة: Ctrl+V ثم Enter.",
+    "NO.": "#",
+    "TITLE": "العنوان",
+    "STATUS": "الحالة",
+    "SIZE": "الحجم",
+    "ACTIONS": "الإجراءات",
+    "Clear finished": "مسح المنتهية",
+    "{n} in progress": "قيد التنزيل: {n}",
+    "{n} active": "قيد التنزيل: {n}",
+    "{n} waiting": "في الانتظار: {n}",
+    "{n} paused": "متوقفة: {n}",
+    "{n} ready": "جاهزة: {n}",
+    "{n} failed": "تعذّرت: {n}",
+    "WAITING": "في الانتظار",
+    "BOARDING": "جارٍ البدء",
+    "DOWNLOADING": "جارٍ التنزيل",
+    "FINISHING": "جارٍ الإنهاء",
+    "PROCESSING": "جارٍ المعالجة",
+    "SAVING": "جارٍ الحفظ",
+    "READY": "جاهز",
+    "FAILED": "تعذّر",
+    "PAUSED": "متوقف",
+    "CANCELLED": "أُلغي",
+    "Cancel": "إلغاء",
+    "Pause": "إيقاف مؤقت",
+    "Resume": "استئناف",
+    "Remove": "إزالة",
+    "Play": "تشغيل",
+    "Show in folder": "عرض في المجلد",
+    "Download again": "تنزيل مجددًا",
+    "Retry": "إعادة المحاولة",
+    "Share": "مشاركة",
+    "Open link": "فتح الرابط",
+    "Resuming…": "جارٍ الاستئناف…",
+    "Stopped at {p}% when VidGrab closed · Resume continues it":
+        "توقف عند {p}% عند إغلاق VidGrab · اضغط «استئناف» للمتابعة",
+
+    # ---- first run
+    "WELCOME TO VIDGRAB": "أهلًا بك في VidGrab",
+    "STEP {n} OF {total}": "الخطوة {n} من {total}",
+    "Where should your downloads go?": "أين تريد حفظ التنزيلات؟",
+    "Pick a folder once. You can change it any time in Settings.":
+        "اختر المجلد مرة واحدة، ويمكنك تغييره متى شئت من الإعدادات.",
+    "Choose another folder": "اختيار مجلد آخر",
+    "Use this folder": "استخدام هذا المجلد",
+    "Start downloading": "ابدأ التنزيل",
+    "Next": "التالي",
+    "Back": "السابق",
+    "Skip tips": "تخطي النصائح",
+    "Choose where downloads go": "اختر مكان حفظ التنزيلات",
+    "Paste, then Download": "الصق الرابط، ثم نزّل",
+    "Copy a video link in your browser, come back here, and press Ctrl+V then Enter. "
+    "You can paste several links at once.":
+        "انسخ رابط الفيديو من المتصفح، ثم عُد إلى هنا واضغط Ctrl+V ثم Enter. "
+        "يمكنك لصق عدة روابط دفعة واحدة.",
+    "A moment after you paste, VidGrab reads the link: the Quality list then shows the sizes "
+    "that video really has, with how big each file will be.":
+        "بعد اللصق بلحظات يقرأ VidGrab الرابط، فتعرض قائمة «الجودة» الدقّات المتوفرة فعلًا "
+        "لهذا الفيديو مع حجم الملف لكل منها.",
+    "Watch the board": "تابِع قائمة التنزيلات",
+    "Every download gets its own row on the board below, with its progress.":
+        "لكل تنزيل سطر خاص في القائمة بالأسفل يُظهر مدى تقدّمه.",
+    "When it says READY, use Play or Show in folder. If it says FAILED, the reason is written "
+    "under the title and Retry tries again.":
+        "عندما تظهر «جاهز» اضغط «تشغيل» أو «عرض في المجلد». وإن ظهرت «تعذّر» فستجد السبب "
+        "تحت العنوان، واضغط «إعادة المحاولة» للمحاولة من جديد.",
+    "Two more things": "أمران أخيران",
+    "For music, pick MP3 audio next to the link before you press Download: you get just the sound.":
+        "للموسيقى: اختر «صوت MP3» بجوار الرابط قبل الضغط على «تنزيل»، فتحصل على الصوت وحده.",
+    "If a video only plays when you're signed in, open Settings and pick your browser under "
+    "“Use cookies from browser”.":
+        "إذا كان الفيديو لا يعمل إلا بعد تسجيل الدخول، فافتح الإعدادات واختر متصفحك من "
+        "«استخدام تسجيل الدخول من المتصفح».",
+
+    # ---- update card
+    "VidGrab {v} is ready": "إصدار جديد من VidGrab متاح: {v}",
+    "You have {v}. It takes a few seconds.": "إصدارك الحالي {v}. لن يستغرق التحديث سوى ثوانٍ.",
+    "What's new": "ما الجديد",
+    "Update now": "تحديث الآن",
+    "Later": "لاحقًا",
+    "Stop downloads and update?": "إيقاف التنزيلات والتحديث؟",
+    "{n} download is still running.": "هناك تنزيل لم ينتهِ بعد.",
+    "{n} downloads are still running.": "تنزيلات لم تنتهِ بعد: {n}.",
+    "They stop when VidGrab restarts and pick up where they left off if you download the same "
+    "link again.":
+        "ستتوقف عند إعادة تشغيل VidGrab، وتُستكمل من حيث توقفت إذا نزّلت الرابط نفسه مجددًا.",
+    "Update anyway": "التحديث على أي حال",
+    "Not now": "ليس الآن",
+    "Updating to {v}": "جارٍ التحديث إلى {v}",
+    "Downloading… keep VidGrab open.": "جارٍ التنزيل… أبقِ VidGrab مفتوحًا.",
+    "Connection lost — retrying…": "انقطع الاتصال، جارٍ إعادة المحاولة…",
+    "Installing": "جارٍ التثبيت",
+    "VidGrab restarts in a moment.": "سيُعاد تشغيل VidGrab بعد لحظات.",
+    "The update didn't finish": "لم يكتمل التحديث",
+    "Try again": "حاول مجددًا",
+    "Close": "إغلاق",
+    "The update package doesn't contain VidGrab.exe": "حزمة التحديث لا تحتوي على VidGrab.exe",
+    "VidGrab can't update itself from this folder": "لا يستطيع VidGrab تحديث نفسه من هذا المجلد",
+
+    # ---- settings
+    "Download folder": "مجلد التنزيلات",
+    "Where new videos and MP3s are saved.": "حيث تُحفظ مقاطع الفيديو وملفات MP3 الجديدة.",
+    "Downloads at the same time": "عدد التنزيلات في الوقت نفسه",
+    "More is faster on a quick connection.": "العدد الأكبر أسرع إذا كان اتصالك سريعًا.",
+    "Prefer H.264 video": "تفضيل فيديو H.264",
+    "Plays everywhere: Windows player, phones, editors. Turn off to get 4K and other high "
+    "resolutions where only newer formats exist.":
+        "يعمل في كل مكان: مشغّل ويندوز والهواتف وبرامج المونتاج. أوقفه للحصول على دقة 4K "
+        "والدقّات العالية المتوفرة بصيغ أحدث فقط.",
+    "Add cover art to MP3s": "إضافة صورة غلاف لملفات MP3",
+    "Uses the video thumbnail, plus title and artist tags.":
+        "تُستخدم صورة الفيديو المصغّرة، مع اسم المقطع والفنان.",
+    "Use cookies from browser": "استخدام تسجيل الدخول من المتصفح",
+    "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.":
+        "للفيديوهات التي تتطلب تسجيل الدخول. يعمل Firefox بأفضل شكل، وإن لم ينجح فأغلق المتصفح أولًا.",
+    "None": "بدون",
+    "Appearance": "المظهر",
+    "Light": "فاتح",
+    "Dark": "داكن",
+    "System": "حسب النظام",
+    "Language / اللغة": "اللغة / Language",
+    "Automatic": "تلقائي",
+    "Restart VidGrab now to switch the language?": "إعادة تشغيل VidGrab الآن لتغيير اللغة؟",
+    "Downloads in progress pause and wait on the board: Resume continues them.":
+        "ستتوقف التنزيلات الجارية مؤقتًا وتبقى في القائمة، ويمكنك متابعتها بزر «استئناف».",
+    "Updates": "التحديثات",
+    "VidGrab looks for a new version when it starts and asks before installing it.":
+        "يبحث VidGrab عن إصدار جديد عند تشغيله، ويستأذنك قبل تثبيته.",
+    "You have {v}": "إصدارك الحالي {v}",
+    "Check now": "التحقق الآن",
+    "Check for updates on start": "البحث عن تحديثات عند التشغيل",
+    "download engine {v}": "محرك التنزيل {v}",
+    "MP3 and MP4 converter ready": "محوّل MP3 وMP4 جاهز",
+    "Converter missing: MP3 and merging will fail": "المحوّل غير موجود: سيتعذّر إنشاء MP3 ودمج الفيديو",
+    "YouTube support ready": "دعم يوتيوب جاهز",
+    "For YouTube, install Node.js from nodejs.org": "لتنزيل فيديوهات يوتيوب، ثبّت Node.js من nodejs.org",
+    "Checking…": "جارٍ التحقق…",
+    "Couldn't reach GitHub. Check your connection.": "تعذّر الوصول إلى GitHub. تحقق من اتصالك بالإنترنت.",
+    "{v} is the latest version": "لديك أحدث إصدار ({v})",
+    "Version {v} is available": "الإصدار {v} متاح",
+    "Install {v}": "تثبيت {v}",
+    "Waiting to retry {v}…": "بانتظار إعادة محاولة تنزيل {v}…",
+    "Downloading {v}… {p}": "جارٍ تنزيل {v}… {p}",
+    "Update failed: {msg}": "فشل التحديث: {msg}",
+    "Restarting…": "جارٍ إعادة التشغيل…",
+    "{n} download is still running. Quit anyway?": "هناك تنزيل لم ينتهِ بعد. هل تريد الخروج؟",
+    "{n} downloads are still running. Quit anyway?": "تنزيلات لم تنتهِ بعد: {n}. هل تريد الخروج؟",
+    "They wait on the board, paused, for next time: Resume continues where they stopped.":
+        "ستبقى في القائمة متوقفة مؤقتًا حتى المرة القادمة، وزر «استئناف» يكملها من حيث توقفت.",
+
+    # ---- the player
+    "Normal": "عادية",
+    "This video won't stream here. You can still download it.": "لا يمكن تشغيل هذا الفيديو هنا، لكن يمكنك تنزيله.",
+
+    # ---- the download engine (its messages show under each title on the board)
+    "Waiting…": "في الانتظار…",
+    "Cancelled": "تم الإلغاء",
+    "The download stopped unexpectedly": "توقف التنزيل على نحو غير متوقع",
+    "Audio": "الصوت",
+    "Video": "الفيديو",
+    "{done} of {total}": "{done} من {total}",
+    "{t} left": "متبقٍ {t}",
+    "Download finished": "اكتمل التنزيل",
+    "Merging video and audio…": "جارٍ دمج الصوت والصورة…",
+    "Converting to MP3…": "جارٍ التحويل إلى MP3…",
+    "Converting to MP4…": "جارٍ التحويل إلى MP4…",
+    "Adding cover art…": "جارٍ إضافة صورة الغلاف…",
+    "Writing tags…": "جارٍ كتابة بيانات الملف…",
+    "Preparing cover art…": "جارٍ تجهيز صورة الغلاف…",
+    "Converting so it plays on every device…": "جارٍ التحويل ليعمل على كل الأجهزة…",
+    "Fetching video info…": "جارٍ جلب معلومات الفيديو…",
+    "Download engine failed to load: {e}": "تعذّر تشغيل محرك التنزيل: {e}",
+    "Scanning page for a video…": "جارٍ البحث عن فيديو في الصفحة…",
+    "Nothing was downloaded": "لم يُنزَّل أي شيء",
+    "{n} item saved to {dir}": "حُفظ عنصر واحد في {dir}",
+    "{n} items saved to {dir}": "عناصر محفوظة في {dir}: {n}",
+    "Saved": "تم الحفظ",
+    "{n} files": "ملفات: {n}",
+    "The site sent damaged data. Downloading again, more slowly…":
+        "أرسل الموقع بيانات تالفة. جارٍ التنزيل من جديد بوتيرة أهدأ…",
+    "Converting to MP4 (this one needs re-encoding)…": "جارٍ التحويل إلى MP4 (يحتاج هذا المقطع إلى إعادة ترميز)…",
+    "Connection dropped. Trying again…": "انقطع الاتصال. جارٍ المحاولة مجددًا…",
+    "The connection to the site kept dropping. Check your internet and try again.":
+        "ظل الاتصال بالموقع ينقطع. تحقق من اتصالك بالإنترنت وحاول مجددًا.",
+    "This site only answers connections that look like a web browser, which this version can't make.":
+        "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
+    "This site isn't supported (no video found on the page).":
+        "هذا الموقع غير مدعوم (لم يُعثر على فيديو في الصفحة).",
+    "X wouldn't show this video: the post may be deleted, from a private account, or have no "
+    "video. If you can watch it in the X app: {hint}":
+        "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص، أو لا يحتوي على فيديو. "
+        "إذا كنت تستطيع مشاهدته في تطبيق X: {hint}",
+    "Try Settings → 'Use cookies from browser'.": "جرّب: الإعدادات ← «استخدام تسجيل الدخول من المتصفح».",
+    "In Settings → Cookies, import a cookies.txt exported from a browser where you're signed in.":
+        "من الإعدادات ← «تسجيل الدخول للفيديوهات الخاصة»، استورد ملف cookies.txt من متصفح "
+        "سجّلت فيه الدخول.",
+}

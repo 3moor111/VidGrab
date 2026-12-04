@@ -12,6 +12,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from .i18n import tr
+
 # yt-dlp takes over a second to import, so it loads on a background thread after the
 # window is up (warm_up) instead of delaying the app's start.
 _ytdlp_lock = threading.Lock()
@@ -234,23 +236,23 @@ def worth_retrying(msg) -> bool:
 def clean_error(msg: str) -> str:
     msg = _ANSI.sub("", str(msg)).replace("ERROR: ", "").strip()
     if dropped_connection(msg):
-        return "The connection to the site kept dropping. Check your internet and try again."
+        return tr("The connection to the site kept dropping. Check your internet and try again.")
     if "impersonate targets are available" in msg:
-        return "This site only answers connections that look like a web browser, which this version can't make."
+        return tr("This site only answers connections that look like a web browser, which this version can't make.")
     msg = re.sub(r"^\[[\w:]+\] (?:[\w.-]+: )?", "", msg)
     if "Unsupported URL" in msg:
-        return "This site isn't supported (no video found on the page)."
+        return tr("This site isn't supported (no video found on the page).")
     low = msg.lower()
     # X/Twitter hides some posts from logged-out visitors (an empty "tombstone"), which yt-dlp
     # reports as a missing video. Hidden posts are usually rescued by the relay fallback
     # (extractors.TwitterRelayIE), so reaching here mostly means deleted, private or no video.
     if re.match(r"video #\d+ is unavailable", low) or "no video could be found in this tweet" in low:
-        return ("X wouldn't show this video: the post may be deleted, from a private account, "
-                f"or have no video. If you can watch it in the X app: {COOKIE_HINT}")
+        return tr("X wouldn't show this video: the post may be deleted, from a private account, or have no "
+                  "video. If you can watch it in the X app: {hint}", hint=tr(COOKIE_HINT))
     if any(m in low for m in _SIGN_IN) or "login" in low and "cookies" in low:
         # yt-dlp's advice is for its command line ("Use --cookies…"): keep only what happened
         first = re.split(r"\s*[Uu]se --|\s*See\s+https?://", msg)[0].strip().rstrip(".,")
-        return f"{first}. {COOKIE_HINT}"
+        return f"{first}. {tr(COOKIE_HINT)}"
     return msg.split("\n")[0][:300]
 
 
@@ -266,7 +268,7 @@ class Job:
     title: str = ""
     status: str = "queued"   # queued, running, processing, done, error, cancelled
     percent: float = 0.0
-    detail: str = "Waiting…"
+    detail: str = field(default_factory=lambda: tr("Waiting…"))
     filepath: str = ""
     item: str = ""           # "3/12" while downloading a playlist
     size_text: str = ""
@@ -357,7 +359,7 @@ class DownloadManager:
     def cancel(self, job: Job):
         job.cancel_event.set()
         if job.status == "queued":
-            job.status, job.detail = "cancelled", "Cancelled"
+            job.status, job.detail = "cancelled", tr("Cancelled")
             self._emit(job)
 
     def concurrency_changed(self):
@@ -388,7 +390,7 @@ class DownloadManager:
                     self._run(job)
             except BaseException as e:      # never leave a row "downloading" forever
                 job.status = "cancelled" if job.cancel_event.is_set() else "error"
-                job.detail = "Cancelled" if job.status == "cancelled" else clean_error(str(e))
+                job.detail = tr("Cancelled") if job.status == "cancelled" else clean_error(str(e))
                 self._emit(job)
             finally:
                 if job.status in ("running", "processing"):
@@ -396,7 +398,7 @@ class DownloadManager:
                     ok = bool(job.filepath) and os.path.isfile(job.filepath)
                     job.status = "done" if ok else "error"
                     job.percent = 100.0 if ok else job.percent
-                    job.detail = os.path.basename(job.filepath) if ok else "The download stopped unexpectedly"
+                    job.detail = os.path.basename(job.filepath) if ok else tr("The download stopped unexpectedly")
                     self._emit(job)
                 with self._cond:
                     self._active -= 1
@@ -453,14 +455,14 @@ class DownloadManager:
                     job.size_text = ("" if exact else "~") + fmt_bytes(total)
                 stream = ""
                 if info.get("vcodec") == "none":
-                    stream = "Audio · "
+                    stream = tr("Audio") + " · "
                 elif info.get("acodec") == "none":
-                    stream = "Video · "
+                    stream = tr("Video") + " · "
                 speed = f"{fmt_bytes(d.get('speed'))}/s" if d.get("speed") else "…"
-                eta = f" · {fmt_eta(d.get('eta'))} left" if d.get("eta") is not None else ""
+                eta = " · " + tr("{t} left", t=fmt_eta(d.get('eta'))) if d.get("eta") is not None else ""
                 job.status = "running"
                 of = ("~" if total and not exact else "") + fmt_bytes(total)
-                job.detail = f"{stream}{fmt_bytes(done)} of {of} · {speed}{eta}"
+                job.detail = stream + tr("{done} of {total}", done=fmt_bytes(done), total=of) + f" · {speed}{eta}"
                 now = time.monotonic()
                 if now - last_emit[0] < 0.2:
                     return
@@ -469,13 +471,13 @@ class DownloadManager:
                 if d.get("filename"):
                     job.downloaded.append(d["filename"])
                 job.percent = 100.0
-                job.detail = "Download finished"
+                job.detail = tr("Download finished")
             self._emit(job)
 
         def pp_hook(d):
             pp = d.get("postprocessor", "")
             if d["status"] == "started" and pp in _PP_LABELS:
-                job.status, job.detail = "processing", _PP_LABELS[pp]
+                job.status, job.detail = "processing", tr(_PP_LABELS[pp])
                 self._emit(job)
             elif d["status"] == "finished" and pp.startswith("MoveFiles"):
                 path = (d.get("info_dict") or {}).get("filepath")
@@ -559,7 +561,7 @@ class DownloadManager:
         return opts
 
     def _run(self, job: Job):
-        job.status, job.detail, job.percent = "running", "Fetching video info…", 0.0
+        job.status, job.detail, job.percent = "running", tr("Fetching video info…"), 0.0
         self._emit(job)
         logger = _Logger(job)
         try:
@@ -567,7 +569,7 @@ class DownloadManager:
             from yt_dlp.utils import DownloadCancelled
             from . import extractors
         except Exception as e:
-            job.status, job.detail = "error", f"Download engine failed to load: {e}"
+            job.status, job.detail = "error", tr("Download engine failed to load: {e}", e=e)
             self._emit(job)
             return
         key = _cache_key(job.url, job.playlist, self.settings)
@@ -600,12 +602,12 @@ class DownloadManager:
                     except yt_dlp.utils.DownloadError as e:
                         if ie_key or "Unsupported URL" not in str(e) or job.cancel_event.is_set():
                             raise
-                        job.detail = "Scanning page for a video…"
+                        job.detail = tr("Scanning page for a video…")
                         self._emit(job)
                         info = ydl.extract_info(job.url, download=True, ie_key="PageScanner")
             _cache_drop(key)
             if info is None:
-                raise yt_dlp.utils.DownloadError(logger.last_error or "Nothing was downloaded")
+                raise yt_dlp.utils.DownloadError(logger.last_error or tr("Nothing was downloaded"))
             if not job.title:
                 job.title = info.get("title") or job.url
             if not job.filepath:
@@ -619,15 +621,15 @@ class DownloadManager:
                     job.filepath = moved
             if info.get("_type") == "playlist":
                 n = len([e for e in info.get("entries") or [] if e])
-                job.detail = f"{n} item{'s' if n != 1 else ''} saved to {job.out_dir}"
-                job.size_text = f"{n} files"
+                job.detail = tr("{n} item saved to {dir}" if n == 1 else "{n} items saved to {dir}", n=n, dir=job.out_dir)
+                job.size_text = tr("{n} files", n=n)
             else:
                 size = os.path.getsize(job.filepath) if job.filepath and os.path.isfile(job.filepath) else 0
                 job.size_text = fmt_bytes(size) if size else job.size_text
-                job.detail = os.path.basename(job.filepath) if job.filepath else "Saved"
+                job.detail = os.path.basename(job.filepath) if job.filepath else tr("Saved")
             job.status, job.percent = "done", 100.0
         except DownloadCancelled:
-            job.status, job.detail = "cancelled", "Cancelled"
+            job.status, job.detail = "cancelled", tr("Cancelled")
         except Exception as e:
             _cache_drop(key)
             msg = str(logger.last_error or e)
@@ -640,29 +642,29 @@ class DownloadManager:
                     _remove_quietly(path)
                 job.downloaded.clear()
                 job.filepath, job.percent = "", 0.0
-                job.detail = "The site sent damaged data. Downloading again, more slowly…"
+                job.detail = tr("The site sent damaged data. Downloading again, more slowly…")
                 self._emit(job)
                 return self._run(job)
             if (job.mode == "video" and not job.reencode and not job.cancel_event.is_set()
                     and ("Conversion failed" in msg or "Postprocessing" in msg)):
                 job.reencode = True
-                job.detail = "Converting to MP4 (this one needs re-encoding)…"
+                job.detail = tr("Converting to MP4 (this one needs re-encoding)…")
                 self._emit(job)
                 return self._run(job)
             if (job.net_retries < NET_RETRIES and not job.cancel_event.is_set()
                     and worth_retrying(msg)):
                 # The network dropped the connection: try again (a started file resumes).
                 job.net_retries += 1
-                job.detail = "Connection dropped. Trying again…"
+                job.detail = tr("Connection dropped. Trying again…")
                 self._emit(job)
                 if job.cancel_event.wait(_backoff(job.net_retries)):
-                    job.status, job.detail = "cancelled", "Cancelled"
+                    job.status, job.detail = "cancelled", tr("Cancelled")
                     self._emit(job)
                     return
                 logger.last_error = ""
                 return self._run(job)
             if job.cancel_event.is_set():
-                job.status, job.detail = "cancelled", "Cancelled"
+                job.status, job.detail = "cancelled", tr("Cancelled")
             else:
                 job.status, job.detail = "error", clean_error(logger.last_error or e)
         self._emit(job)

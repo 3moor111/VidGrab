@@ -37,6 +37,10 @@ class Engine(private val ctx: Context) {
     private val pendingProbes = mutableMapOf<Int, CompletableDeferred<JSONObject>>()
     private val probeMsgs = mutableMapOf<Int, JSONObject>()     // to re-send after a restart
     private var lastSettings: JSONObject? = null
+    // Commands sent while no engine process is listening (first-run unpacking, a restart into a
+    // new yt-dlp). A link opened into a cold app arrives exactly then; dropping its check and
+    // download left the preview spinning and the row waiting forever.
+    private val outbox = mutableListOf<JSONObject>()
     val outRoot: File get() = File(ctx.filesDir, "out")
 
     val nativeDir: File get() = File(ctx.applicationInfo.nativeLibraryDir)
@@ -51,6 +55,21 @@ class Engine(private val ctx: Context) {
         } catch (e: Throwable) {
             Log.e(TAG, "engine start failed", e)
             _state.value = State.Failed(e.message ?: e.toString())
+            failWaiting(tr("The download engine couldn't start: {e}", "e" to (e.message ?: e)))
+        }
+    }
+
+    /** No engine to run them: tell whoever waits on held commands, instead of leaving them hanging. */
+    private fun failWaiting(why: String) {
+        val (held, probes) = synchronized(lock) {
+            val h = outbox.toList(); outbox.clear()
+            val p = pendingProbes.values.toList(); pendingProbes.clear(); probeMsgs.clear()
+            h to p
+        }
+        probes.forEach { it.complete(JSONObject().put("ok", false).put("error", why)) }
+        held.filter { it.optString("cmd") == "download" }.forEach {
+            _events.tryEmit(JSONObject().put("ev", "job").put("id", it.getJSONObject("job").optString("id"))
+                .put("status", "error").put("detail", why))
         }
     }
 
@@ -65,12 +84,19 @@ class Engine(private val ctx: Context) {
         synchronized(lock) {
             process?.destroy()
             process = null
+            writer = null
+            // Link checks the old process was still running (on first run the yt-dlp update restarts
+            // the engine seconds after a shared link arrives): ask the new one instead of failing them.
+            probeMsgs.values.forEach { m -> if (outbox.none { it === m }) outbox.add(m) }
         }
         _state.value = State.Starting
-        launch()
-        // Link checks the old process was still running (on first run the yt-dlp update restarts
-        // the engine seconds after a shared link arrives): ask the new one instead of failing them.
-        synchronized(lock) { probeMsgs.values.toList() }.forEach { send(it) }
+        try {
+            launch()
+        } catch (e: Throwable) {
+            Log.e(TAG, "engine restart failed", e)
+            _state.value = State.Failed(e.message ?: e.toString())
+            failWaiting(tr("The download engine couldn't start: {e}", "e" to (e.message ?: e)))
+        }
     }
 
     private fun copyEngine(): File {
@@ -119,8 +145,11 @@ class Engine(private val ctx: Context) {
         synchronized(lock) {
             process = p
             writer = p.outputStream.bufferedWriter()
+            // settings first, so held link checks and downloads run with the user's cookies etc.
+            lastSettings?.let { write(JSONObject().put("cmd", "settings").put("settings", it)) }
+            outbox.forEach { write(it) }
+            outbox.clear()
         }
-        lastSettings?.let { send(JSONObject().put("cmd", "settings").put("settings", it)) }
         Thread({
             runCatching { p.inputStream.bufferedReader().forEachLine { line ->
                 if (!line.contains("\"ev\": \"job\"")) Log.i(TAG, "ev " + line.take(400))
@@ -138,12 +167,11 @@ class Engine(private val ctx: Context) {
             synchronized(lock) {
                 if (process === p) {      // died on its own (a restart has already replaced it)
                     process = null
-                    _state.value = State.Failed("The download engine stopped (code $code)")
-                    pendingProbes.values.forEach { it.complete(JSONObject().put("ok", false).put("error", "The download engine stopped")) }
-                    pendingProbes.clear()
-                    probeMsgs.clear()
-                }
-            }
+                    writer = null
+                    _state.value = State.Failed(tr("The download engine stopped (code {code})", "code" to code))
+                    true
+                } else false
+            }.let { died -> if (died) failWaiting(tr("The download engine stopped")) }
         }, "engine-out").apply { isDaemon = true }.start()
         Thread({
             runCatching { p.errorStream.bufferedReader().forEachLine { Log.w(TAG, it) } }
@@ -152,11 +180,26 @@ class Engine(private val ctx: Context) {
 
     fun send(msg: JSONObject) {
         synchronized(lock) {
-            try {
-                writer?.apply { write(msg.toString()); newLine(); flush() }
-            } catch (e: Exception) {
-                Log.w(TAG, "send failed", e)
+            if (writer == null) {
+                // nothing listening yet: hold it for the process launch() starts next, unless the
+                // engine has already failed for good (then nothing would ever deliver it)
+                if (_state.value !is State.Failed) outbox.add(msg)
+                else if (msg.optString("cmd") == "download") {
+                    _events.tryEmit(JSONObject().put("ev", "job").put("id", msg.getJSONObject("job").optString("id"))
+                        .put("status", "error").put("detail", (_state.value as State.Failed).message))
+                }
+                return
             }
+            write(msg)
+        }
+    }
+
+    /** Caller holds [lock]. */
+    private fun write(msg: JSONObject) {
+        try {
+            writer?.apply { write(msg.toString()); newLine(); flush() }
+        } catch (e: Exception) {
+            Log.w(TAG, "send failed", e)
         }
     }
 
@@ -169,6 +212,10 @@ class Engine(private val ctx: Context) {
         val req = reqIds.incrementAndGet()
         val d = CompletableDeferred<JSONObject>()
         val msg = JSONObject().put("cmd", "probe").put("req", req).put("url", url).put("playlist", playlist)
+        val failed = _state.value as? State.Failed
+        if (failed != null && synchronized(lock) { writer == null }) {
+            return JSONObject().put("ok", false).put("error", failed.message)
+        }
         synchronized(lock) { pendingProbes[req] = d; probeMsgs[req] = msg }
         send(msg)
         return d.await()
@@ -179,13 +226,6 @@ class Engine(private val ctx: Context) {
         send(JSONObject().put("cmd", "download").put("job", JSONObject()
             .put("id", id).put("url", url).put("mode", mode).put("quality", quality)
             .put("playlist", playlist).put("out_dir", out.absolutePath)))
-        return out
-    }
-
-    fun convert(id: String, src: File, fmt: String, bitrate: Int): File {
-        val out = File(outRoot, id).apply { mkdirs() }
-        send(JSONObject().put("cmd", "convert").put("id", id).put("src", src.absolutePath)
-            .put("fmt", fmt).put("bitrate", bitrate).put("out_dir", out.absolutePath))
         return out
     }
 

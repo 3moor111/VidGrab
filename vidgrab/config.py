@@ -27,6 +27,7 @@ DEFAULTS = {
     "welcomed": False,          # first-run folder choice and tips have been shown
     "check_updates": True,      # look for a new release on start
     "skipped_version": "",      # release the user said "Not now" to (not asked again on start)
+    "language": "auto",         # "auto" (follow Windows), "en" or "ar"
 }
 
 _PATH = os.path.join(app_data_dir(), "settings.json")
