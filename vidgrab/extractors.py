@@ -12,6 +12,9 @@ import time
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import ExtractorError, decode_packed_codes, int_or_none, urljoin
 
+# Sent with every page request, and with the video requests that follow: file hosts like LuluStream
+# sign the stream link with the page request's Accept-Language and refuse (403) a video request
+# whose Accept-Language differs (yt-dlp's own default is "en-us,en;q=0.5").
 _UA_PAGE_HEADERS = {"Accept-Language": "en-US,en;q=0.9"}
 
 
@@ -59,7 +62,8 @@ class _ScannerMixin:
         media = self._find_media_urls(webpage, page_url)
         if not media:
             return None
-        headers = {"Referer": page_url, "Origin": re.match(r"https?://[^/]+", page_url).group(0)}
+        headers = {**_UA_PAGE_HEADERS, "Referer": page_url,
+                   "Origin": re.match(r"https?://[^/]+", page_url).group(0)}
         formats = []
         for url in media[:4]:
             if ".m3u8" in url:
@@ -120,7 +124,7 @@ class DoodStreamIE(_ScannerMixin, InfoExtractor):
 
         pass_md5 = self._search_regex(r"""(/pass_md5/[^'"\s]+)""", webpage, "pass_md5 path")
         token = self._search_regex(r"""[?&]token=([a-zA-Z0-9]+)""", webpage, "token")
-        headers = {"Referer": base}
+        headers = {**_UA_PAGE_HEADERS, "Referer": base}
         prefix = self._download_webpage(
             urljoin(base, pass_md5), video_id, "Requesting download link", headers=headers, impersonate=True).strip()
         if not prefix.startswith("http"):
@@ -197,7 +201,7 @@ class VidaraIE(InfoExtractor):
         if not stream:
             raise ExtractorError(
                 (data or {}).get("message") or "Video not found or removed", expected=True)
-        play_headers = {"Referer": f"https://{host}/", "Origin": f"https://{host}"}
+        play_headers = {**_UA_PAGE_HEADERS, "Referer": f"https://{host}/", "Origin": f"https://{host}"}
         try:
             formats = self._extract_m3u8_formats(stream, video_id, "mp4", m3u8_id="hls",
                                                  headers=play_headers)

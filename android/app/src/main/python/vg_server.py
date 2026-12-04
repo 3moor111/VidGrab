@@ -11,6 +11,46 @@ import threading
 import traceback
 
 _out = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+
+
+class _Tee:
+    """stderr that also goes to a log file, for phones that hide app lines from logcat."""
+
+    def __init__(self, stream, path):
+        self.stream = stream
+        self.file = None
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 2_000_000:
+                os.replace(path, path + ".old")
+            self.file = open(path, "a", encoding="utf-8", buffering=1)
+        except OSError:
+            pass
+
+    def write(self, s):
+        self.stream.write(s)
+        if self.file:
+            try:
+                self.file.write(s)
+            except (OSError, ValueError):
+                pass
+        return len(s)
+
+    def flush(self):
+        self.stream.flush()
+        if self.file:
+            try:
+                self.file.flush()
+            except (OSError, ValueError):
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+if os.environ.get("VIDGRAB_LOG"):
+    sys.stderr = _Tee(sys.stderr, os.environ["VIDGRAB_LOG"])
+    import time as _time
+    print(f"===== engine start {_time.strftime('%Y-%m-%d %H:%M:%S')} =====", file=sys.stderr, flush=True)
 sys.stdout = sys.stderr
 sys.path.insert(0, os.environ["VIDGRAB_YTDLP"])      # yt-dlp's zipapp
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,9 +59,12 @@ _lock = threading.Lock()
 
 
 def emit(obj):
+    line = json.dumps(obj, ensure_ascii=False, default=str)
     with _lock:
-        _out.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+        _out.write(line + "\n")
         _out.flush()
+    if obj.get("ev") not in ("job", "convert", "pong") or obj.get("status") not in ("downloading", "running", None):
+        print("EV " + line[:1500], file=sys.stderr, flush=True)
 
 
 from vidgrab import engine, converter, player  # noqa: E402
@@ -83,6 +126,12 @@ def _probe(req, url, playlist):
                              "audio_hls": "m3u8" in ((src["audio"] or {}).get("protocol") or "")})
         except Exception:
             traceback.print_exc()
+    # Each source also gets a converted stream for when the device can't decode the original
+    # (H.264 4:4:4 or 10-bit): ffmpeg only starts if the player asks for it.
+    from vidgrab import streamrelay
+    for s in srcs:
+        if s.get("video") and not s.get("hls"):
+            s["convert"] = streamrelay.wrap_transcode(s["video"], s.get("headers") or {}, s.get("audio"))
     emit({"ev": "probe", "req": req, "ok": True, "info": info, "sources": srcs,
           "default_source": player.default_source(srcs) if srcs else 0})
 
@@ -107,6 +156,11 @@ def _convert(cid, src, fmt, bitrate, out_dir):
 
 def _warm():
     engine.warm_up()
+    try:
+        from vidgrab import playable
+        print("video encoder for conversions:", playable.encoder(engine.find_ffmpeg()), file=sys.stderr, flush=True)
+    except Exception:
+        traceback.print_exc()
     emit({"ev": "ready", "ytdlp": engine.ytdlp_version(), "ffmpeg": bool(engine.find_ffmpeg())})
 
 
@@ -136,6 +190,8 @@ def handle(msg):
                                                  msg["out_dir"]), daemon=True).start()
     elif cmd == "clean":
         engine.clean_work_dir(msg.get("out_dir", ""))
+    elif cmd == "log":          # the app's own notes (player errors…) for the same log file
+        print("APP " + str(msg.get("msg"))[:2000], file=sys.stderr, flush=True)
     elif cmd == "ping":
         emit({"ev": "pong"})
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import secrets
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,37 @@ _routes: dict[str, dict] = {}      # key -> request headers for that stream
 _idle: list = []                   # curl_cffi sessions not in use: their connections stay open
 
 _PASS_BACK = ("Content-Type", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag")
+
+
+def _note(what):
+    """Why the relay refused the player, for the log (stderr): the player only sees a 502."""
+    import sys
+    import traceback
+    print(f"relay: {what} request failed: {traceback.format_exc(limit=3)}", file=sys.stderr, flush=True)
+
+
+def _diagnose(url):
+    """For the log: what the host of `url` resolves to, and whether each address answers."""
+    import socket
+    import sys
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    except Exception as e:
+        print(f"relay: can't resolve {url[:80]}: {e}", file=sys.stderr, flush=True)
+        return
+    for fam, typ, proto, _, addr in infos:
+        s = socket.socket(fam, typ, proto)
+        s.settimeout(6)
+        try:
+            s.connect(addr)
+            result = "connects"
+        except OSError as e:
+            result = f"fails ({e})"
+        finally:
+            s.close()
+        print(f"relay: {parts.hostname} {addr[0]} port {port}: {result}", file=sys.stderr, flush=True)
 
 
 def _take_session():
@@ -83,6 +115,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         key, nonce = mega.file_key(bytes.fromhex(src["mega_key"]))
         aligned = start - start % 16
+        url = None
         try:
             with _lock:
                 url = src.get("_mega_url")
@@ -90,9 +123,11 @@ class _Handler(BaseHTTPRequestHandler):
                 url = mega.fresh_url(src)
                 with _lock:
                     src["_mega_url"] = url
-            r = urllib.request.urlopen(urllib.request.Request(
-                f"{url}/{aligned}-{end}", headers={"User-Agent": "Mozilla/5.0"}), timeout=25)
+            r = mega.open_range(f"{url}/{aligned}-{end}", timeout=25)
         except Exception:
+            _note("MEGA")
+            if url:
+                _diagnose(url)
             with _lock:
                 src.pop("_mega_url", None)          # maybe expired: the next request asks anew
             self.send_error(502)
@@ -140,6 +175,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             first = next(body, b"")         # fail before the headers if the server refuses
         except Exception:
+            _note("Abyss")
+            body.close()
             self.send_error(502)
             return
         self.send_response(206 if rng else 200)
@@ -158,7 +195,94 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             body.close()
 
+    def _transcode(self, route):
+        """Play a video the device can't decode (vidgrab.playable): ffmpeg converts it as it
+        streams, as MPEG-TS. No seeking: the preview plays from the start."""
+        import subprocess
+        from . import engine, playable
+        ff = engine.find_ffmpeg()
+        if not ff:
+            self.send_error(502)
+            return
+        proc = subprocess.Popen(playable.live_command(ff, route["url"], route["headers"], route.get("audio")),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=playable._NO_WINDOW)
+        try:
+            first = proc.stdout.read(188 * 64)
+            if not first:
+                err = proc.stderr.read().decode("utf-8", "replace")[-400:]
+                print(f"relay: live conversion failed: {err}", file=__import__("sys").stderr, flush=True)
+                self.send_error(502)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            self.wfile.write(first)
+            while True:
+                chunk = proc.stdout.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (ConnectionError, OSError):
+            pass                         # the player hung up
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    def _plain(self, route):
+        """Pass a file through with Python's own HTTP (byte ranges kept), for ffmpeg: on Android
+        its own connections time out where Python's work."""
+        req = urllib.request.Request(route["url"], headers=route["headers"])
+        if self.headers.get("Range"):
+            req.add_header("Range", self.headers["Range"])
+        try:
+            r = urllib.request.urlopen(req, timeout=25)
+        except urllib.error.HTTPError as e:
+            self.send_error(e.code)
+            return
+        except Exception:
+            _note("pass-through")
+            self.send_error(502)
+            return
+        try:
+            self.send_response(r.status)
+            for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                if r.headers.get(h):
+                    self.send_header(h, r.headers[h])
+            if not r.headers.get("Content-Length"):
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            while True:
+                chunk = r.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (ConnectionError, OSError):
+            pass                         # ffmpeg hung up (it seeks with new requests)
+        finally:
+            r.close()
+
     def do_GET(self):
+        mp = re.match(r"/p/([A-Za-z0-9_-]+)$", self.path)
+        if mp:
+            route = _routes.get("p:" + mp.group(1))
+            if route is None:
+                self.send_error(404)
+            else:
+                self._plain(route)
+            return
+        mt = re.match(r"/t/([A-Za-z0-9_-]+)$", self.path)
+        if mt:
+            route = _routes.get("t:" + mt.group(1))
+            if route is None:
+                self.send_error(404)
+            else:
+                self._transcode(route)
+            return
         ma = re.match(r"/a/([A-Za-z0-9_-]+)$", self.path)
         if ma:
             fmt = _routes.get("a:" + ma.group(1))
@@ -189,6 +313,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             r = session.get(url, headers=req, stream=True, timeout=25, allow_redirects=True)
         except Exception:
+            _note("relay")
             session.close()
             self.send_error(502)
             return
@@ -282,3 +407,28 @@ def wrap_abyss(fmt: dict) -> str:
         _routes["a:" + key] = {k: fmt.get(k) for k in
                                ("filesize", "abyss_base", "abyss_part", "abyss_referer")}
     return f"http://127.0.0.1:{_server.server_address[1]}/a/{key}"
+
+
+def _wrap_plain(url: str, headers: dict) -> str:
+    """A 127.0.0.1 URL serving `url` through Python's HTTP (see _Handler._plain)."""
+    _ensure()
+    key = secrets.token_urlsafe(8)
+    with _lock:
+        _routes["p:" + key] = {"url": url, "headers": dict(headers or {})}
+    return f"http://127.0.0.1:{_server.server_address[1]}/p/{key}"
+
+
+def wrap_transcode(url: str, headers: dict, audio_url: str | None = None) -> str:
+    """A 127.0.0.1 URL that plays `url` converted to ordinary H.264 (for decoders that refuse it).
+    ffmpeg reads the file through the relay too (Python's HTTP, with the site's headers)."""
+    _ensure()
+    local = f"http://127.0.0.1:{_server.server_address[1]}/"
+
+    def via_relay(u):
+        return u if not u or u.startswith(local) else _wrap_plain(u, headers)
+
+    src, audio = via_relay(url), via_relay(audio_url)     # (they take the lock themselves)
+    key = secrets.token_urlsafe(8)
+    with _lock:
+        _routes["t:" + key] = {"url": src, "headers": {}, "audio": audio}
+    return f"http://127.0.0.1:{_server.server_address[1]}/t/{key}"

@@ -111,6 +111,9 @@ class Engine(private val ctx: Context) {
             put("VIDGRAB_YTDLP", File(baseDir, "yt-dlp/yt-dlp").absolutePath)
             put("PYTHONIOENCODING", "utf-8")
             put("PYTHONUNBUFFERED", "1")
+            // Some phones (Honor, Huawei) drop app lines from logcat: the engine also keeps its
+            // log in a file adb can read (Android/data/app.vidgrab/files/engine.log).
+            ctx.getExternalFilesDir(null)?.let { put("VIDGRAB_LOG", File(it, "engine.log").absolutePath) }
         }
         val p = pb.start()
         synchronized(lock) {
@@ -184,6 +187,12 @@ class Engine(private val ctx: Context) {
         send(JSONObject().put("cmd", "convert").put("id", id).put("src", src.absolutePath)
             .put("fmt", fmt).put("bitrate", bitrate).put("out_dir", out.absolutePath))
         return out
+    }
+
+    /** A note for the engine's log file (engine.log): phones that hide logcat lines still keep it. */
+    fun log(msg: String) {
+        Log.w(TAG, msg)
+        send(JSONObject().put("cmd", "log").put("msg", msg))
     }
 
     fun cancel(id: String) = send(JSONObject().put("cmd", "cancel").put("id", id))

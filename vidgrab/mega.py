@@ -19,6 +19,9 @@ import re
 import struct
 import threading
 import time
+import http.client
+import socket
+import urllib.parse
 import urllib.error
 import urllib.request
 
@@ -191,6 +194,55 @@ def fresh_url(info: dict) -> str:
     return file_info(info["mega_handle"], bytes.fromhex(info["mega_key"]), info.get("mega_folder"))["url"]
 
 
+CONNECT_TIMEOUT = 6
+
+
+def _connect_v4_first(address, timeout=None, source_address=None, *args, **kwargs):
+    """socket.create_connection, but IPv4 addresses first and a short connect timeout: on
+    networks without IPv6 (or with a flaky route to MEGA's servers) a hung connect would
+    otherwise hold a download piece, or the preview, for the whole read timeout."""
+    host, port = address
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    infos.sort(key=lambda i: i[0] != socket.AF_INET)
+    err = None
+    for fam, typ, proto, _, sa in infos:
+        s = socket.socket(fam, typ, proto)
+        s.settimeout(CONNECT_TIMEOUT)
+        try:
+            s.connect(sa)
+            s.settimeout(timeout)
+            return s
+        except OSError as e:
+            err = e
+            s.close()
+    raise err or OSError(f"no address for {host}")
+
+
+def open_range(url: str, timeout: float = 30, tries: int = 4):
+    """GET `url` (a MEGA storage link with its "/start-end" range) and return the response.
+    Connection failures are retried at once, a few times: MEGA's servers drop some connects."""
+    parts = urllib.parse.urlsplit(url)
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    path = parts.path + (f"?{parts.query}" if parts.query else "")
+    for attempt in range(tries):
+        conn = cls(parts.hostname, parts.port, timeout=timeout)
+        conn._create_connection = _connect_v4_first
+        try:
+            conn.request("GET", path, headers={"User-Agent": "Mozilla/5.0"})
+            r = conn.getresponse()
+        except OSError:
+            conn.close()
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.5)
+            continue
+        if r.status >= 400:
+            headers = r.headers
+            conn.close()
+            raise urllib.error.HTTPError(url, r.status, r.reason, headers, None)
+        return r
+
+
 def quota_message(headers) -> str:
     left = 0
     try:
@@ -256,10 +308,8 @@ def _downloader_class():
                         return
                     got = 0
                     try:
-                        req = urllib.request.Request(f"{link[0]}/{start}-{end - 1}",
-                                                     headers={"User-Agent": "Mozilla/5.0"})
                         dec = cipher_at(key, nonce, start)
-                        with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "r+b") as out:
+                        with open_range(f"{link[0]}/{start}-{end - 1}") as r, open(tmp, "r+b") as out:
                             out.seek(start)
                             while not stop.is_set():
                                 block = r.read(64 * 1024)

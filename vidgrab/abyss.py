@@ -71,11 +71,21 @@ def parts(fmt: dict) -> list[tuple[str, int, int]]:
             for i, o in enumerate(range(0, size, part))]
 
 
-def _request(url: str, start: int, end: int, referer: str, timeout=30):
-    """GET bytes start..end-1 of one part (offsets inside that part)."""
+def _request(url: str, start: int, end: int, referer: str, timeout=30, tries=3):
+    """GET bytes start..end-1 of one part (offsets inside that part). The file servers drop a
+    request now and then (a reset, a 5xx, a name that won't resolve for a moment): ask again."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer,
                                                "Range": f"bytes={start}-{end - 1}"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    for attempt in range(tries):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429 or attempt == tries - 1:
+                raise
+        except OSError:
+            if attempt == tries - 1:
+                raise
+        time.sleep(0.6 * (attempt + 1))
 
 
 _plain: dict[str, bool] = {}       # file -> its start is NOT encrypted (some older uploads)

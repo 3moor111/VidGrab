@@ -60,7 +60,10 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
         val headers = mutableMapOf<String, String>()
         src.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.getString(k) } }
         val ua = headers.remove("User-Agent")
+        // Generous timeouts: the engine's relay (MEGA, Abyss, converted streams) may need a few
+        // tries to reach the file host before it answers.
         val f = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(headers)
         if (ua != null) f.setUserAgent(ua)
         fun one(url: String, hls: Boolean): MediaSource =
@@ -71,17 +74,55 @@ fun PreviewPlayer(sources: List<JSONObject>, defaultIndex: Int, title: String, o
         return if (a != null) MergingMediaSource(true, v, one(a, src.optBoolean("audio_hls"))) else v
     }
 
+    /** The engine's converted stream (ordinary H.264 as MPEG-TS) for a video this device can't decode. */
+    fun convertedSource(src: JSONObject): MediaSource =
+        ProgressiveMediaSource.Factory(DefaultHttpDataSource.Factory().setReadTimeoutMs(30_000))
+            .createMediaSource(MediaItem.fromUri(src.getString("convert")))
+
+    val failed = remember { mutableSetOf<Int>() }
+    var retried by remember { mutableStateOf(false) }
+    var converting by remember { mutableStateOf(false) }
     LaunchedEffect(index) {
         val pos = player.currentPosition
         error = null
+        retried = false
+        converting = false
         player.setMediaSource(mediaSource(sources[index]), pos)
         player.prepare()
         player.playWhenReady = true
     }
     LaunchedEffect(speed) { player.setPlaybackSpeed(speed.removeSuffix("×").toFloat()) }
+    // File hosts drop a request now and then: try the same quality again once, then the other
+    // qualities, before telling the user the preview can't play.
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
-            override fun onPlayerError(e: PlaybackException) { error = "This video can't be previewed here (${e.errorCodeName}). It can still be downloaded." }
+            override fun onPlayerError(e: PlaybackException) {
+                val app = ctx.applicationContext as? app.vidgrab.VidGrabApp
+                app?.engine?.log("preview ${sources[index].optString("label")} failed: ${e.errorCodeName} ${e.cause ?: ""}")
+                // The decoder refused the video itself (H.264 4:4:4, 10-bit…): play the engine's
+                // converted stream instead. Every quality of the link is usually encoded the same.
+                val decoding = e.errorCode in PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED
+                val src = sources[index]
+                if (decoding && !converting && src.optString("convert").startsWith("http")) {
+                    converting = true
+                    app?.engine?.log("preview ${src.optString("label")}: playing the converted stream")
+                    player.setMediaSource(convertedSource(src))
+                    player.prepare()
+                    player.playWhenReady = true
+                    return
+                }
+                if (!retried && !converting) {
+                    retried = true
+                    val pos = player.currentPosition
+                    player.setMediaSource(mediaSource(sources[index]), pos)
+                    player.prepare()
+                    return
+                }
+                failed += index
+                val next = sources.indices.firstOrNull { it !in failed }
+                if (next != null) { retried = false; index = next }
+                else error = "This video can't be previewed here (${e.errorCodeName}). It can still be downloaded."
+            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }

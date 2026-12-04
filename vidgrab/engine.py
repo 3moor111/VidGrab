@@ -301,7 +301,34 @@ _PP_LABELS = {
     "FFmpegMetadata": "Writing tags…",
     "Metadata": "Writing tags…",
     "ThumbnailsConvertor": "Preparing cover art…",
+    "Playable": "Converting so it plays on every device…",
 }
+
+
+def _playable_pp(yt_dlp, job):
+    """A post-processor that re-encodes video ordinary devices can't decode (vidgrab.playable)."""
+    from yt_dlp.postprocessor.common import PostProcessor
+    from . import playable
+
+    class PlayableCheckPP(PostProcessor):
+        # yt-dlp reports every run as this step "started": it has no label, so the job only
+        # shows "Converting…" (the Playable label) when a file really needs re-encoding.
+        def run(self, info):
+            path = info.get("filepath")
+            ff = find_ffmpeg()
+            if path and ff and os.path.isfile(path) and playable.unplayable(ff, path):
+                self.to_screen(f"Re-encoding {path!r}: its video format doesn't play on phones/TVs")
+                name, self.PP_NAME = self.PP_NAME, "Playable"
+                try:
+                    self._hook_progress({"status": "started"}, info)
+                    playable.make_playable(ff, path, job.cancel_event)
+                except InterruptedError:
+                    raise yt_dlp.utils.DownloadCancelled()
+                finally:
+                    self.PP_NAME = name
+            return [], info
+
+    return PlayableCheckPP()
 
 
 class DownloadManager:
@@ -545,6 +572,8 @@ class DownloadManager:
             os.makedirs(job.out_dir, exist_ok=True)
             with yt_dlp.YoutubeDL(self.build_options(job, logger)) as ydl:
                 extractors.register(ydl)
+                if job.mode == "video" and self.settings.get("prefer_h264", True):
+                    ydl.add_post_processor(_playable_pp(yt_dlp, job), when="post_process")
                 ie_key = extractors.match(job.url)
                 info, cached = None, _cache_get(key)
                 if cached is not None:
