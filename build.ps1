@@ -9,7 +9,17 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
     python -m venv $venv
 }
 & "$venv\Scripts\python" -m pip install -q --upgrade pip
-& "$venv\Scripts\python" -m pip install -q -U -r "$root\requirements.txt" pyinstaller
+# Pinned, not floating: no -U, no >= floors. requirements.txt names exact versions, and
+# requirements.lock (tools\lock-requirements.ps1) pins the exact wheels with hashes.
+$lock = Join-Path $root "requirements.lock"
+if (Test-Path $lock) {
+    & "$venv\Scripts\python" -m pip install -q --require-hashes -r $lock
+} else {
+    Write-Host "No requirements.lock - installing the pinned versions in requirements.txt." -ForegroundColor Yellow
+    Write-Host "Run tools\lock-requirements.ps1 once to pin the exact wheels for this machine." -ForegroundColor Yellow
+    & "$venv\Scripts\python" -m pip install -q -r "$root\requirements.txt"
+    & "$venv\Scripts\python" -m pip install -q "pyinstaller==6.22.3"
+}
 
 # The preview player's engine (libmpv), fetched once into vendor\mpv (git-ignored). Pinned build.
 $mpvDll = Join-Path $root "vendor\mpv\libmpv-2.dll"

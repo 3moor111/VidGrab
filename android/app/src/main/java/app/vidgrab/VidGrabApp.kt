@@ -38,6 +38,10 @@ data class Item(
     val item: String = "",
     val uris: List<String> = emptyList(),
     val names: List<String> = emptyList(),
+    val thumb: String = "",           // the picture the site offered, shown in the library
+    // files that were downloaded but could not be saved to the download folder; they are still
+    // in the task's folder, so "Retry save" saves them again without downloading anything
+    val pending: List<String> = emptyList(),
 ) {
     val finished get() = status in setOf("done", "error", "cancelled")
     val paused get() = status == "paused"
@@ -50,7 +54,8 @@ data class Item(
         .put("quality", quality).put("playlist", playlist).put("badge", badge).put("title", title)
         .put("filename", filename)
         .put("status", status).put("percent", percent.toDouble()).put("detail", detail).put("sizeText", sizeText)
-        .put("uris", org.json.JSONArray(uris)).put("names", org.json.JSONArray(names))
+        .put("uris", org.json.JSONArray(uris)).put("names", org.json.JSONArray(names)).put("thumb", thumb)
+        .put("pending", org.json.JSONArray(pending))
 
     companion object {
         fun fromJson(o: JSONObject): Item {
@@ -61,7 +66,8 @@ data class Item(
                 filename = o.optString("filename"),
                 status = o.optString("status", "cancelled"), percent = o.optDouble("percent", 0.0).toFloat(),
                 detail = o.optString("detail"), sizeText = o.optString("sizeText"),
-                uris = list("uris"), names = list("names"))
+                uris = list("uris"), names = list("names"), pending = list("pending"),
+                thumb = o.optString("thumb"))
         }
     }
 }
@@ -79,6 +85,7 @@ class VidGrabApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     lateinit var settings: SettingsStore
     lateinit var engine: Engine
+    lateinit var lab: AudioLab
     private val _items = MutableStateFlow<List<Item>>(emptyList())
     val board: StateFlow<List<Item>> = _items
     private val _preview = MutableStateFlow<Preview?>(null)
@@ -90,6 +97,11 @@ class VidGrabApp : Application() {
     private var seq = 0
     @Volatile var inForeground = false
     val sharedLink = MutableStateFlow<String?>(null)
+    /** Bumped whenever the app comes back to the front, so a screen can look at the clipboard. */
+    val foregroundTick = androidx.compose.runtime.mutableStateOf(0)
+    /** The clipboard clip last read for the link box (its time, and the links it gave). */
+    var lastClipStamp = 0L
+    var lastClipText = ""
     /** What is in the link box. */
     val link = androidx.compose.runtime.mutableStateOf("")
     private val outDirs = mutableMapOf<String, File>()
@@ -110,6 +122,7 @@ class VidGrabApp : Application() {
         settings = SettingsStore(this)
         I18n.apply(settings.value.language)
         engine = Engine(this)
+        lab = AudioLab(this, engine, scope)
         restoreBoard()
         scope.launch(Dispatchers.IO) { keepBoardSaved() }
         scope.launch(Dispatchers.IO) { forgetMissingFiles() }
@@ -151,7 +164,12 @@ class VidGrabApp : Application() {
             (0 until arr.length()).mapNotNull { runCatching { Item.fromJson(arr.getJSONObject(it)) }.getOrNull() }
         }.getOrDefault(emptyList())
         val items = saved.map { item ->
-            if (item.finished) item
+            if (item.finished) {
+                if (item.pending.isNotEmpty()) {
+                    File(engine.outRoot, item.id).takeIf { it.isDirectory }?.let { outDirs[item.id] = it }
+                }
+                item
+            }
             else {
                 // its engine job died with the app; the partial file stays in the engine's work folder
                 // (for a week), and resuming hands the same id back to the engine to continue it
@@ -227,10 +245,13 @@ class VidGrabApp : Application() {
         val name = if (links.size == 1) filename.trim() else ""
         for (link in links) {
             val id = UUID.randomUUID().toString().take(8)
-            val title = name.ifEmpty { _preview.value?.takeIf { it.url == link }?.info?.optString("title").orEmpty() }
+            val looked = _preview.value?.takeIf { it.url == link }?.info
+            val title = name.ifEmpty { looked?.optString("title").orEmpty() }
+            // the picture the site offered for this very link; the library caches it with Coil
+            val thumb = looked?.optString("thumbnail").orEmpty().takeIf { it.startsWith("http") }.orEmpty()
             val item = Item(id = id, seq = ++seq, url = link,
                 mode = if (audio) "audio" else "video", quality = quality, playlist = playlist,
-                badge = if (audio) "MP3" else "MP4", title = title, filename = name)
+                badge = if (audio) "MP3" else "MP4", title = title, filename = name, thumb = thumb)
             _items.update { it + item }
             outDirs[id] = engine.download(id, link, item.mode, quality, playlist, name)
         }
@@ -333,40 +354,68 @@ class VidGrabApp : Application() {
     }
 
     private fun finish(id: String, engineDetail: String?) {
-        val dir = outDirs.remove(id) ?: return
+        val dir = outDirs[id] ?: return
         scope.launch(Dispatchers.IO) {
             val sizes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            val saved = try {
+            val result = try {
                 Exporter.exportAll(this@VidGrabApp, dir, settings.value)
             } catch (e: Exception) {
                 patch(id) { it.copy(status = "error", detail = tr("Couldn't save the file: {e}", "e" to e.message)) }
                 return@launch
             }
-            if (saved.isEmpty()) {
+            if (result.saved.isEmpty() && result.failed.isEmpty()) {
+                outDirs.remove(id)
                 patch(id) { it.copy(status = "error", detail = tr("Nothing was saved")) }
                 return@launch
             }
-            val names = saved.map { it.second }
+            if (result.clean) outDirs.remove(id)      // the folder is gone with the last file
+            val names = result.saved.map { it.second }
             patch(id) {
-                it.copy(status = "done", percent = 100f, uris = saved.map { s -> s.first.toString() }, names = names,
-                    sizeText = if (names.size > 1) "${names.size} files" else fmtBytes(sizes),
-                    detail = if (names.size > 1) "${names.size} items saved to ${settings.value.downloadLabel}"
-                    else "${names.firstOrNull() ?: engineDetail} · ${settings.value.downloadLabel}")
+                if (!result.clean) {
+                    // Say what was lost. The files stay in the task folder and the row keeps a
+                    // "Retry save" action, so nothing is downloaded a second time.
+                    it.copy(status = "error", percent = 100f, pending = result.failed,
+                        uris = result.saved.map { s -> s.first.toString() }, names = names,
+                        sizeText = if (names.size > 1) "${names.size} files" else it.sizeText,
+                        detail = tr("{n} of {total} files couldn't be saved - Retry save keeps them, no new download",
+                            "n" to result.failed.size, "total" to result.failed.size + result.saved.size))
+                } else {
+                    it.copy(status = "done", percent = 100f, pending = emptyList(),
+                        uris = result.saved.map { s -> s.first.toString() }, names = names,
+                        sizeText = if (names.size > 1) "${names.size} files" else fmtBytes(sizes),
+                        detail = if (names.size > 1) "${names.size} items saved to ${settings.value.downloadLabel}"
+                        else "${names.firstOrNull() ?: engineDetail} · ${settings.value.downloadLabel}")
+                }
             }
         }
+    }
+
+    /** Saves again the files a task could not save. No download: they are still in its folder. */
+    fun retryExport(id: String) {
+        val dir = outDirs[id] ?: File(engine.outRoot, id).takeIf { it.isDirectory }
+        if (dir == null) {
+            patch(id) { it.copy(pending = emptyList(), detail = tr("Those files are gone - download again")) }
+            return
+        }
+        outDirs[id] = dir
+        patch(id) { it.copy(status = "saving", detail = tr("Saving to {dir}…", "dir" to settings.value.downloadLabel)) }
+        finish(id, null)
     }
 
     /** A playlist stopped part-way (cancelled or failed): keep the items it already finished, as the desktop does. */
     private fun salvage(id: String) {
         val dir = outDirs.remove(id) ?: return
         scope.launch(Dispatchers.IO) {
-            val saved = runCatching { Exporter.exportAll(this@VidGrabApp, dir, settings.value) }.getOrDefault(emptyList())
-            dir.deleteRecursively()
-            if (saved.isEmpty()) return@launch
-            val n = saved.size
+            val result = runCatching { Exporter.exportAll(this@VidGrabApp, dir, settings.value) }
+                .getOrElse { Exporter.Exported(emptyList(), emptyList()) }
+            if (result.saved.isEmpty() && result.failed.isEmpty()) return@launch
+            val n = result.saved.size
             patch(id) {
-                it.copy(uris = saved.map { s -> s.first.toString() }, names = saved.map { s -> s.second },
-                    detail = "${it.detail} · $n ${if (n == 1) "item" else "items"} saved to ${settings.value.downloadLabel}")
+                it.copy(uris = result.saved.map { s -> s.first.toString() }, names = result.saved.map { s -> s.second },
+                    pending = result.failed,
+                    detail = "${it.detail} · $n ${if (n == 1) "item" else "items"} saved to ${settings.value.downloadLabel}" +
+                        if (result.failed.isEmpty()) "" else
+                            " · ${result.failed.size} could not be saved")
             }
         }
     }

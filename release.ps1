@@ -26,9 +26,25 @@ $zip = "$root\dist\VidGrab-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path "$root\dist\VidGrab" -DestinationPath $zip -CompressionLevel Optimal
 
+# Both updaters (Windows and Android) refuse a package they cannot check: publish the digest of
+# every package next to it. The APK comes from android\build-apk.ps1; build it before releasing,
+# or the phone app will not be able to install this release.
+$apk = "$root\dist\VidGrab-$version-android.apk"
+$assets = @($zip)
+if (Test-Path $apk) { $assets += $apk }
+else { Write-Host "No $apk - this release will have no Android update. Run android\build-apk.ps1 first." -ForegroundColor Yellow }
+$sums = "$root\dist\SHA256SUMS.txt"
+$lines = foreach ($a in $assets) {
+    $hash = (Get-FileHash $a -Algorithm SHA256).Hash.ToLower()
+    Write-Host "SHA-256 $hash  $(Split-Path $a -Leaf)" -ForegroundColor Green
+    "$hash  $(Split-Path $a -Leaf)"
+}
+Set-Content -Path $sums -Value $lines -Encoding ASCII
+$assets += $sums
+
 cmd /c "git -C `"$root`" push origin HEAD 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 if (-not $Notes) { $Notes = "VidGrab $version" }
-& $gh release create $tag $zip --repo $repo --title "VidGrab $version" --notes $Notes --target (git -C $root rev-parse HEAD)
+& $gh release create $tag @assets --repo $repo --title "VidGrab $version" --notes $Notes --target (git -C $root rev-parse HEAD)
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 Write-Host "`nPublished $tag to https://github.com/$repo/releases/tag/$tag" -ForegroundColor Green

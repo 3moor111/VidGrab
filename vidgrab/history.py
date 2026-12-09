@@ -14,7 +14,7 @@ from .i18n import tr
 LIMIT = 200          # finished downloads kept; unfinished ones are always kept
 _PATH = os.path.join(app_data_dir(), "history.json")
 _FIELDS = ("id", "url", "mode", "quality", "playlist", "out_dir", "title", "status", "percent",
-           "detail", "filepath", "size_text", "filename")
+           "detail", "filepath", "size_text", "filename", "done_at", "thumb")
 
 
 def load() -> list[tuple[engine.Job, str]]:

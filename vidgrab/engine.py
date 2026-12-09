@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import importlib
 import os
 import queue
 import re
@@ -12,6 +13,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from . import DATA_DIR_NAME, plugin_path
+from .config import app_data_dir
 from .i18n import tr
 
 # yt-dlp takes over a second to import, so it loads on a background thread after the
@@ -19,8 +22,21 @@ from .i18n import tr
 _ytdlp_lock = threading.Lock()
 
 
+def plugin_dir() -> str:
+    """Where a site fix can be dropped without a new release (see vidgrab.plugin_path)."""
+    try:
+        return plugin_path()
+    except Exception:
+        return ""
+
+
 def _ytdlp():
     with _ytdlp_lock:
+        # Must happen before `import yt_dlp`: it reads sys.path once, at import, for plugins.
+        folder = plugin_dir()
+        if folder and os.path.isdir(folder) and folder not in sys.path:
+            sys.path.insert(0, folder)
+            importlib.invalidate_caches()
         import yt_dlp
         from yt_dlp.postprocessor.metadataparser import MetadataParserPP  # noqa: F401
         from yt_dlp.utils import DownloadCancelled  # noqa: F401
@@ -142,7 +158,7 @@ def work_dir(out_dir: str) -> str:
     ever gets finished files. When the downloads folder is on another drive, a hidden folder
     inside it instead, so the finished file is moved instantly rather than copied across drives."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    path = os.path.join(base, "VidGrab", "partial")
+    path = os.path.join(base, DATA_DIR_NAME, "partial")
     if os.path.splitdrive(os.path.abspath(out_dir))[0].lower() != os.path.splitdrive(path)[0].lower():
         path = os.path.join(out_dir, ".vidgrab-partial")
     os.makedirs(path, exist_ok=True)
@@ -302,6 +318,8 @@ class Job:
     filepath: str = ""
     item: str = ""           # "3/12" while downloading a playlist
     size_text: str = ""
+    done_at: str = ""        # when it finished, for the library ("" = unknown: use the file's time)
+    thumb: str = ""          # the picture the site offered, so the library can cache it
     reencode: bool = False   # set after a failed remux: convert the video to H.264 instead
     gentle: bool = False     # set after the host sent bad data: one piece at a time, fresh files
     net_retries: int = 0     # times tried again after the network dropped the connection
@@ -314,6 +332,10 @@ class Job:
 
 
 class _Logger:
+    """yt-dlp's messages. Warnings used to be dropped, so a site that broke left no evidence at
+    all; they now go to %APPDATA%\\VidGrab\\logs\\vidgrab.log, which is what makes a failure
+    diagnosable without guessing."""
+
     def __init__(self, job: Job):
         self.job = job
         self.last_error = ""
@@ -324,10 +346,27 @@ class _Logger:
     info = debug
 
     def warning(self, msg):
-        pass
+        self._write("warning", msg)
 
     def error(self, msg):
         self.last_error = msg
+        self._write("error", msg)
+
+    @staticmethod
+    def _write(kind, msg):
+        text = _ANSI.sub("", str(msg)).strip()
+        if not text or text.startswith("[debug]"):
+            return
+        try:
+            folder = os.path.join(app_data_dir(), "logs")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "vidgrab.log")
+            if os.path.isfile(path) and os.path.getsize(path) > 2 << 20:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {kind}: {text}\n")
+        except OSError:
+            pass
 
 
 _PP_LABELS = {

@@ -8,9 +8,12 @@ import random
 import re
 import string
 import time
+from urllib.parse import urlparse
 
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import ExtractorError, decode_packed_codes, int_or_none, urljoin
+
+from .i18n import tr
 
 # Sent with every page request, and with the video requests that follow: file hosts like LuluStream
 # sign the stream link with the page request's Accept-Language and refuse (403) a video request
@@ -64,19 +67,25 @@ class _ScannerMixin:
             return None
         headers = {**_UA_PAGE_HEADERS, "Referer": page_url,
                    "Origin": re.match(r"https?://[^/]+", page_url).group(0)}
-        formats = []
-        for url in media[:4]:
+        # Try every link on the page, not just the first: the first .m3u8 on these pages is
+        # often a decoy (an ad, a dead preview) and it made a working video look deleted.
+        formats, unparsed = [], []
+        for url in media[:8]:
             if ".m3u8" in url:
                 found = self._extract_m3u8_formats(
                     url, video_id, "mp4", m3u8_id="hls", headers=headers, fatal=False)
-                # If the playlist can't be read now, hand it to the downloader anyway:
-                # it retries, and a real failure then reports the actual reason.
-                formats.extend(found or [{"url": url, "ext": "mp4", "protocol": "m3u8_native",
-                                          "format_id": "hls"}])
+                if found:
+                    formats = found
+                    break
+                # Note it and keep looking; if nothing parses, hand this one to the downloader
+                # so a real failure reports the actual reason instead of "no video".
+                unparsed.append({"url": url, "ext": "mp4", "protocol": "m3u8_native",
+                                 "format_id": "hls"})
             else:
-                formats.append({"url": url, "ext": "mp4", "format_id": f"http-{len(formats)}"})
-            if formats:
+                formats = [{"url": url, "ext": "mp4", "format_id": "http-0"}]
                 break
+        if not formats:
+            formats = unparsed[:1]
         if not formats:
             return None
         texts = "\n".join(self._page_texts(webpage))
@@ -113,14 +122,21 @@ class DoodStreamIE(_ScannerMixin, InfoExtractor):
             # A /d/ download page (often after a redirect to a mirror) embeds the player in an iframe.
             frame = self._search_regex(r"""<iframe[^>]+src=["']([^"']*/e/[^"']+)""", webpage,
                                        "player", default=None)
-            if not frame:
-                raise ExtractorError("Video not found or removed (no player on the page)", expected=True)
-            webpage, urlh = self._download_webpage_handle(
-                urljoin(urlh.url, frame), video_id, "Opening player",
-                headers={**_UA_PAGE_HEADERS, "Referer": urlh.url}, impersonate=True)
+            if frame:
+                webpage, urlh = self._download_webpage_handle(
+                    urljoin(urlh.url, frame), video_id, "Opening player",
+                    headers={**_UA_PAGE_HEADERS, "Referer": urlh.url}, impersonate=True)
         base = urlh.url
         if "pass_md5" not in webpage:
-            raise ExtractorError("Video not found or removed (no player on the page)", expected=True)
+            # No pass_md5 path: the page may have changed, but a player may still be on it.
+            info = self._info_from_page(webpage, base, video_id)
+            if info:
+                if info.get("title") == video_id:
+                    info["title"] = title
+                return info
+            raise ExtractorError(
+                tr("DoodStream didn't serve a readable player page. The link may be gone, or the "
+                   "site changed and VidGrab needs an update to read it."), expected=True)
 
         pass_md5 = self._search_regex(r"""(/pass_md5/[^'"\s]+)""", webpage, "pass_md5 path")
         token = self._search_regex(r"""[?&]token=([a-zA-Z0-9]+)""", webpage, "token")
@@ -166,8 +182,9 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
                     raise
         info = self._info_from_page(webpage, urlh.url, video_id)   # the page after mirror redirects
         if not info:
-            raise ExtractorError("No video source found; the file may be removed or the site changed",
-                                 expected=True)
+            raise ExtractorError(
+                tr("No video source found; the file may be removed or the site changed"),
+                expected=True)
         # The download page has the real title and the file's size ("464x848, 34.7 MB").
         page = self._download_webpage(f"https://{host}/d/{video_id}", video_id, "Fetching details",
                                       fatal=False, impersonate=True) or ""
@@ -244,7 +261,7 @@ class VidaraIE(InfoExtractor):
         }
 
 
-class StreamtapeIE(InfoExtractor):
+class StreamtapeIE(_ScannerMixin, InfoExtractor):
     """streamtape.com and its mirrors. The page builds the video link in JS from string pieces
     (`'//streamtape.com/get_vid' + ('xcdeo?id=...').substring(1).substring(2)`), with decoy
     copies next to the real one, so neither yt-dlp nor the page scanner finds it."""
@@ -282,18 +299,24 @@ class StreamtapeIE(InfoExtractor):
             if webpage and "robotlink" in webpage:
                 host = h
                 break
-        if not webpage or "robotlink" not in webpage:
-            raise ExtractorError("Video not found or removed from Streamtape", expected=True)
-        page_url = urlh.url
+        page_url = (urlh.url if urlh else None) or f"https://{host}/e/{video_id}"
         # The real link is the last 'robotlink' assignment; the others are decoys.
-        links = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
-                 if "get_video" in self._eval(m.group("expr"))]
-        robot = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
-                 if m.group("el") == "robotlink"]
-        link = next((x for x in reversed(robot) if "get_video" in x), None) or (links[-1] if links else None)
+        link = None
+        if webpage and "robotlink" in webpage:
+            links = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
+                     if "get_video" in self._eval(m.group("expr"))]
+            robot = [self._eval(m.group("expr")) for m in self._ASSIGN.finditer(webpage)
+                     if m.group("el") == "robotlink"]
+            link = next((x for x in reversed(robot) if "get_video" in x), None) or (links[-1] if links else None)
         if not link:
-            raise ExtractorError("Streamtape changed its player page; VidGrab needs an update to read it",
-                                 expected=True)
+            # The page changed the way it builds that link: before calling the site broken, read
+            # a media link straight off the page (the player often still carries one).
+            info = self._info_from_page(webpage, page_url, video_id) if webpage else None
+            if info:
+                return info
+            raise ExtractorError(
+                tr("Streamtape didn't serve a readable player page. The link may be gone, or the "
+                   "site changed and VidGrab needs an update to read it."), expected=True)
         link = urljoin("https://", link.strip())
         if "&stream=" not in link:
             link += "&stream=1"
@@ -326,6 +349,10 @@ class StreamtapeIE(InfoExtractor):
         }
 
 
+_ABYSS_DATA = re.compile(r"""\bdatas\s*=\s*["'][A-Za-z0-9+/=]{40,}["']""")
+_CLOUDFLARE = ("just a moment", "cf-chl", "cf_chl", "checking your browser", "attention required")
+
+
 class AbyssIE(InfoExtractor):
     """abyss.to (Hydrax) players. The video list and each file's start are encrypted:
     vidgrab.abyss reads, downloads and decrypts them."""
@@ -335,30 +362,99 @@ class AbyssIE(InfoExtractor):
         r"(?P<host>abysscdn\.com|playhydrax\.com|hydrax\.net|abyss\.to)/?\?(?:.*&)?v=(?P<id>[\w-]{5,})"
         r"|(?P<host2>(?:player\.)?abyssplayer\.com|short\.(?:icu|ink))/(?:e/)?(?P<id2>[\w-]{5,}))"
     )
+    # Where the player is served today, most likely first. abysscdn.com and playhydrax.com answer a
+    # Cloudflare check instead of the player now, so they go last: on a network where that check is
+    # not served they still work, and one of them may come back.
+    _PLAYERS = ("https://abyssplayer.com/e/{id}", "https://player.abyssplayer.com/{id}",
+                "https://abysscdn.com/?v={id}", "https://playhydrax.com/?v={id}")
 
     def _real_extract(self, url):
         m = self._match_valid_url(url)
         video_id = m.group("id") or m.group("id2")
-        # abysscdn.com serves the player for every slug, whichever address the link used
-        candidates = [f"https://abysscdn.com/?v={video_id}", f"https://player.abyssplayer.com/{video_id}"]
-        if m.group("host") in ("abysscdn.com", "playhydrax.com") or m.group("host2"):
-            candidates.insert(0, url)
-        webpage = page_url = None
+        # The address the user pasted first when it is a player address, then every known one:
+        # a site that dies on one domain costs one attempt, not the whole site.
+        candidates = [url] if m.group("host2") else []
+        candidates += [p.format(id=video_id) for p in self._PLAYERS]
+        tried = []
         for cand in dict.fromkeys(candidates):
-            webpage, urlh = self._download_webpage_handle(
+            webpage, page_url, status = self._open_player(cand, video_id)
+            if webpage and self.is_player(webpage):
+                return self._info_from_player(self, webpage, page_url, video_id, url)
+            tried.append((cand, status, webpage))
+        raise ExtractorError(self._why(tried), expected=True)
+
+    def _open_player(self, cand, video_id):
+        """(page, final url, HTTP status) for one player address. Never raises: why a candidate
+        failed is what the final message reports, so it must not stop the chain."""
+        status = None
+        try:
+            # expected_status accepts every code, so a 403/503 (a Cloudflare check) comes back
+            # with its page and its status instead of being swallowed as "nothing here".
+            resp = self._request_webpage(
                 cand, video_id, "Opening player", fatal=False,
-                headers={**_UA_PAGE_HEADERS, "Referer": "https://abyss.to/"}) or (None, None)
-            if webpage and "datas" in webpage:
-                page_url = urlh.url
-                break
-        if not page_url:
-            raise ExtractorError("Video not found or removed", expected=True)
-        return self._info_from_player(self, webpage, page_url, video_id, url)
+                headers={**_UA_PAGE_HEADERS, "Referer": "https://abyss.to/"},
+                impersonate=True, expected_status=lambda s: True)
+        except ExtractorError as e:
+            return None, None, getattr(e.cause, "status", None)
+        if not resp:
+            return None, None, status
+        try:
+            status = resp.status
+            return self._webpage_read_content(resp, cand, video_id, fatal=False), resp.url, status
+        except Exception:
+            return None, None, status
+        finally:
+            resp.close()
+
+    @staticmethod
+    def _reason(status, webpage):
+        """What went wrong on one address, in the user's language."""
+        text = (webpage or "").lower()
+        if any(mark in text for mark in _CLOUDFLARE):
+            return tr("a Cloudflare check instead of the player")
+        if status is None:
+            return tr("no answer")
+        if status in (404, 410):
+            return tr("the video isn't there")
+        if status >= 400:
+            return tr("refused the request (HTTP {s})", s=status)
+        if webpage and _ABYSS_DATA.search(webpage):
+            return tr("a player VidGrab couldn't read")
+        return tr("a page without the player on it")
+
+    def _why(self, tried):
+        """The honest reason every player address failed. The message the user sees says which of
+        the three it is (blocked / changed / really gone); the per-address reasons go to the log
+        (engine writes yt-dlp's warnings to %APPDATA%\\VidGrab\\logs\\vidgrab.log), because
+        they are what a fix needs and they are too long to read in a download row."""
+        detail = "; ".join(
+            f"{re.sub(r'^https?://', '', c).split('?')[0].rstrip('/')}: {self._reason(s, w)}"
+            for c, s, w in tried[:6])
+        try:
+            self.report_warning(f"Abyss, every address tried -> {detail}")
+        except Exception:
+            pass
+        # The first address is the one that serves the player today (or the user's own link):
+        # when it says "not found", the video is gone, and no update will bring it back.
+        if tried and tried[0][1] in (404, 410):
+            return tr("Abyss has no video at this link: its player answered \"not found\", so the "
+                      "file was probably removed. If it still plays in your browser, the site has "
+                      "changed and VidGrab needs an update.")
+        if any(s in (403, 503) or any(m in (w or "").lower() for m in _CLOUDFLARE)
+               for c, s, w in tried):
+            return tr("Abyss is blocking VidGrab's request with a Cloudflare check, so it can't "
+                      "read the video. That is the site, not a deleted video: VidGrab needs an "
+                      "update to get past it.")
+        return tr("Abyss didn't serve its player to VidGrab, so it can't read this video. The site "
+                  "has probably changed: VidGrab needs an update to read it again.")
 
     @staticmethod
     def is_player(webpage: str) -> bool:
-        """An Abyss player page, on any domain (uploaders can serve it from their own)."""
-        return bool(webpage) and "SoTrym" in webpage and re.search(r"datas\s*=", webpage) is not None
+        """An Abyss player page, on any domain (uploaders can serve it from their own). Only the
+        encrypted data blob is required: the names around it are decoration and change, the blob
+        is the player."""
+        return bool(webpage) and bool(_ABYSS_DATA.search(webpage)) and (
+            "SoTrym" in webpage or "md5_id" in webpage or "abyss" in webpage.lower())
 
     @classmethod
     def _info_from_player(cls, ie, webpage, page_url, video_id, url):
@@ -369,17 +465,23 @@ class AbyssIE(InfoExtractor):
         except abyss.AbyssError as e:
             raise ExtractorError(str(e), expected=True)
         mp4 = (data.get("media") or {}).get("mp4") or {}
-        domains = mp4.get("domains") or []
+        domains = [d for d in (mp4.get("domains") or []) if d]
         origin = re.match(r"https?://[^/]+", page_url).group(0)
         formats = []
         for s in mp4.get("sources") or []:
-            if not (s.get("url") and s.get("path") and s.get("size")) or s.get("status") is False:
+            if not s.get("size") or s.get("status") is False:
                 continue
+            if s.get("url") and s.get("path"):      # older pages: the file's own address, in parts
+                base, part = f"{s['url'].rstrip('/')}/{s['path']}", int(s.get("partSize") or 0)
+            else:                                   # newer pages: a server name; one address for the whole file
+                base, part = abyss.stream_url(data, s), 0
+                if not base:
+                    continue
             height = int_or_none(re.sub(r"\D", "", s.get("label") or ""))
             codec = (s.get("codec") or "").lower()
             formats.append({
                 "format_id": f"{s.get('label') or s.get('res_id')}-{codec or 'mp4'}",
-                "url": f"{s['url'].rstrip('/')}/{s['path']}",
+                "url": base,
                 "protocol": "abyss", "ext": "mp4",
                 "height": height,
                 "vcodec": "av01" if codec == "av1" else "avc1" if codec in ("h264", "") else codec,
@@ -388,14 +490,23 @@ class AbyssIE(InfoExtractor):
                 # AV1 decodes slowly without hardware support: rank it below H.264 at the same height
                 "quality": -1 if codec == "av1" else 0,
                 "http_headers": {"Referer": origin + "/"},
-                "abyss_base": f"{s['url'].rstrip('/')}/{s['path']}",
-                "abyss_part": int(s.get("partSize") or 0),
+                "abyss_base": base,
+                # The site lists the other video domains that carry the same file: when one stops
+                # answering, the download moves to the next instead of failing. Older pages give
+                # the file's own address in s["url"]; newer ones only a server name, so the host
+                # is read off the address this format actually uses.
+                "abyss_fallbacks": [d for d in domains if d != urlparse(base).hostname][:3],
+                "abyss_part": part,
                 "abyss_referer": origin + "/",
             })
         if not formats:
+            if mp4.get("sources"):
+                raise ExtractorError(
+                    tr("Abyss lists this video's files, but none of them can be downloaded yet "
+                       "(it is probably still processing there)."), expected=True)
             raise ExtractorError(
-                "No playable file for this video yet (it may still be processing on Abyss)" if domains or
-                mp4 else "Video not found or removed", expected=True)
+                tr("Abyss returned no video files for this link. The site has probably changed: "
+                   "VidGrab needs an update to read it again."), expected=True)
         title = (ie._html_extract_title(webpage, default=None) or video_id).strip()
         title = re.sub(r"\.(?:mp4|mkv|mov|avi|webm|m4v)$", "", title, flags=re.I) or video_id
         thumbs = []
@@ -516,7 +627,9 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
                 if info:
                     info.setdefault("title", self._title_from(webpage, video_id))
                     return info
-        raise ExtractorError("No downloadable video found on this page", expected=True)
+        raise ExtractorError(
+            tr("No video was found on this page. If it plays in your browser, the site changed "
+               "and VidGrab needs an update to read it."), expected=True)
 
 
 from yt_dlp.extractor.twitter import TwitterIE as _TwitterIE  # noqa: E402
@@ -632,8 +745,16 @@ CUSTOM_IES = (DoodStreamIE, LuluStreamIE, StreamtapeIE, VidaraIE, AbyssIE, MegaI
 
 
 def register(ydl):
+    # A plugin file in the user's plugins folder can carry a newer copy of a host extractor (see
+    # engine._ytdlp): when one is already registered under the same key, it wins and the copy
+    # bundled in the app is skipped. That is how a site fix lands without a new release.
+    try:
+        present = set(ydl._ies)
+    except Exception:
+        present = set()
     for ie in CUSTOM_IES:
-        ydl.add_info_extractor(ie())
+        if ie.ie_key() not in present:
+            ydl.add_info_extractor(ie())
 
 
 def match(url: str):

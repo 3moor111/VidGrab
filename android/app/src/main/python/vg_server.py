@@ -145,6 +145,66 @@ def _warm():
     emit({"ev": "ready", "ytdlp": engine.ytdlp_version(), "ffmpeg": bool(engine.find_ffmpeg())})
 
 
+# --------------------------------------------------------------------------- audio lab
+# The desktop's vidgrab/audiolab.py, unchanged: the app copies the picked file into its cache,
+# asks for its length here, and gets the results in out_dir, which it then saves to Downloads.
+lab_cancels = {}
+
+
+def _lab_info(req, path):
+    from vidgrab import audiolab
+    try:
+        ff = engine.find_ffmpeg()
+        meta = audiolab.info(ff, path)
+        emit({"ev": "lab_info", "req": req, "ok": True, "duration": meta["duration"],
+              "has_audio": meta["has_audio"], "bitrate": meta["bitrate"],
+              "formats": audiolab.available_formats(ff)})
+    except Exception as e:
+        emit({"ev": "lab_info", "req": req, "ok": False, "error": i18n.tr(str(e))})
+
+
+def _lab_run(job_id, tool, path, out_dir, parts, level, fmt):
+    import time
+    from vidgrab import audiolab
+    cancel = lab_cancels[job_id] = threading.Event()
+    last = [0.0]
+
+    def progress(p):
+        now = time.monotonic()
+        if p < 1 and now - last[0] < 0.25:       # four updates a second is plenty for a bar
+            return
+        last[0] = now
+        emit({"ev": "lab", "id": job_id, "status": "running", "percent": round(p * 100, 1)})
+
+    try:
+        ff = engine.find_ffmpeg()
+        if not ff:
+            raise audiolab.AudioLabError("ffmpeg is needed for this and could not be found.")
+        os.makedirs(out_dir, exist_ok=True)
+        result = {}
+        if tool == "split":
+            outs = audiolab.split(ff, path, int(parts), out_dir, cancel, progress)
+        elif tool == "compress":
+            r = audiolab.compress(ff, path, level, out_dir, cancel, progress)
+            outs = [r["path"]]
+            result = {"before": r["before"], "after": r["after"], "kbps": r["kbps"]}
+        elif tool == "convert":
+            outs = [audiolab.convert(ff, path, fmt, out_dir, cancel, progress)]
+        else:
+            raise audiolab.AudioLabError("Pick a tool.")
+        emit({"ev": "lab", "id": job_id, "status": "done", "outs": outs, **result})
+    except audiolab.Cancelled:
+        emit({"ev": "lab", "id": job_id, "status": "cancelled"})
+    except audiolab.AudioLabError as e:
+        emit({"ev": "lab", "id": job_id, "status": "error", "error": i18n.tr(str(e))})
+    except Exception as e:
+        traceback.print_exc()
+        emit({"ev": "lab", "id": job_id, "status": "error",
+              "error": i18n.tr("Something went wrong: {why}", why=str(e)[-160:])})
+    finally:
+        lab_cancels.pop(job_id, None)
+
+
 def handle(msg):
     cmd = msg.get("cmd")
     if cmd == "settings":
@@ -168,6 +228,16 @@ def handle(msg):
         engine.clean_work_dir(msg.get("out_dir", ""))
     elif cmd == "log":          # the app's own notes (player errors…) for the same log file
         print("APP " + str(msg.get("msg"))[:2000], file=sys.stderr, flush=True)
+    elif cmd == "lab_info":
+        threading.Thread(target=_lab_info, args=(msg["req"], msg["path"]), daemon=True).start()
+    elif cmd == "lab_run":
+        threading.Thread(target=_lab_run, args=(msg["id"], msg.get("tool"), msg["path"], msg["out_dir"],
+                                                msg.get("parts", 2), msg.get("level", "medium"),
+                                                msg.get("fmt", "mp3")), daemon=True).start()
+    elif cmd == "lab_cancel":
+        ev = lab_cancels.get(msg.get("id"))
+        if ev:
+            ev.set()
     elif cmd == "ping":
         emit({"ev": "pong"})
 

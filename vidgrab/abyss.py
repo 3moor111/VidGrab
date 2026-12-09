@@ -34,20 +34,64 @@ class AbyssError(Exception):
 
 
 def _cipher(secret: str):
-    """The player's AES-CTR: key = md5 hex of `secret` (32 bytes), counter starts at its first 16."""
-    from Cryptodome.Cipher import AES
-    from Cryptodome.Util import Counter
+    """The player's AES-CTR: key = md5 hex of `secret` (32 bytes), counter starts at its first 16.
+
+    pycryptodomex is what the app ships (requirements.txt); `cryptography` is the fallback, so a
+    build without it can't take the whole host down with an ImportError.
+    """
     key = hashlib.md5(secret.encode()).hexdigest().encode()
+    try:
+        from Cryptodome.Cipher import AES
+        from Cryptodome.Util import Counter
+    except ImportError:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        class _Stream:
+            """The one method this module uses, over `cryptography`'s CTR object."""
+
+            def __init__(self):
+                self._d = Cipher(algorithms.AES(key), modes.CTR(key[:16])).decryptor()
+
+            def decrypt(self, data: bytes) -> bytes:
+                return self._d.update(data)
+
+        return _Stream()
     return AES.new(key, AES.MODE_CTR, counter=Counter.new(128, initial_value=int.from_bytes(key[:16], "big")))
+
+
+_DATA_PATTERNS = (
+    r"""\bdatas\s*=\s*["']([A-Za-z0-9+/=]{40,})["']""",
+    r"""["']datas["']\s*[:=]\s*["']([A-Za-z0-9+/=]{40,})["']""",
+    r"""atob\(\s*["']([A-Za-z0-9+/=]{40,})["']\s*\)""",
+)
+
+
+def _find_data(webpage: str):
+    """The encrypted player blob, however the page spells the variable around it."""
+    for pattern in _DATA_PATTERNS:
+        m = re.search(pattern, webpage)
+        if m:
+            return m.group(1)
+    # Last resort: any long base64 blob on the page that decodes to the player's own JSON. A
+    # renamed variable then costs this scan instead of the whole site.
+    for m in re.finditer(r"""["']([A-Za-z0-9+/=]{200,})["']""", webpage):
+        try:
+            data = json.loads(base64.b64decode(m.group(1)).decode("latin-1"))
+        except ValueError:
+            continue
+        if isinstance(data, dict) and ("media" in data or "slug" in data):
+            return m.group(1)
+    return None
 
 
 def page_data(webpage: str) -> dict:
     """The player page's data, with its "media" list decrypted."""
-    m = re.search(r"""\bdatas\s*=\s*["']([A-Za-z0-9+/=]+)["']""", webpage)
-    if not m:
-        raise AbyssError("Video not found or removed (no player data on the page)")
+    blob = _find_data(webpage)
+    if not blob:
+        raise AbyssError("Abyss didn't serve its player data on this page. The site has probably "
+                         "changed: VidGrab needs an update to read it again.")
     try:
-        data = json.loads(base64.b64decode(m.group(1)).decode("latin-1"))
+        data = json.loads(base64.b64decode(blob).decode("latin-1"))
     except ValueError:
         raise AbyssError("Abyss changed its player; this video can't be read yet")
     media = data.get("media")
@@ -58,6 +102,31 @@ def page_data(webpage: str) -> dict:
         except (KeyError, ValueError, UnicodeError):
             raise AbyssError("Abyss changed its player; this video can't be read yet")
     return data
+
+
+def _num_cipher(n: int):
+    """_cipher keyed with a number, as the player does it. The player's md5 library doesn't turn a
+    number into text first: each digit counts as its value (7 -> byte 7), not as the character "7"."""
+    from Cryptodome.Cipher import AES
+    from Cryptodome.Util import Counter
+    key = hashlib.md5(bytes(int(c) for c in str(n))).hexdigest().encode()
+    return AES.new(key, AES.MODE_CTR, counter=Counter.new(128, initial_value=int.from_bytes(key[:16], "big")))
+
+
+def stream_url(data: dict, source: dict) -> str | None:
+    """The whole file of one quality, for players that list a "sub" server instead of a file
+    path (Abyss's newer pages): https://SERVER/sora/SIZE/TOKEN, where TOKEN is
+    "/mp4/MD5_ID/RES_ID/SIZE?v=SLUG" encrypted with the size as key, base64 twice without "=".
+    That address serves the plain MP4 (start not encrypted) and answers range requests."""
+    domains = ((data.get("media") or {}).get("mp4") or {}).get("domains") or []
+    size, res_id, sub = source.get("size"), source.get("res_id"), source.get("sub")
+    if not (domains and size and res_id is not None and data.get("md5_id") and data.get("slug")):
+        return None
+    size = int(size)
+    host = next((d for d in domains if sub and sub in d), None) or domains[size % len(domains)]
+    path = f"/mp4/{data['md5_id']}/{res_id}/{size}?v={data['slug']}"
+    token = base64.b64encode(base64.b64encode(_num_cipher(size).encrypt(path.encode())).rstrip(b"="))
+    return f"https://{host}/sora/{size}/{token.rstrip(b'=').decode()}"
 
 
 def file_key(fmt: dict) -> str:
@@ -71,6 +140,11 @@ def parts(fmt: dict) -> list[tuple[str, int, int]]:
             for i, o in enumerate(range(0, size, part))]
 
 
+class RangeIgnored(OSError):
+    """The server sent the whole file instead of the byte range asked for. Writing that at an
+    offset overwrites pieces already marked done, so it is refused instead."""
+
+
 def _request(url: str, start: int, end: int, referer: str, timeout=30, tries=3):
     """GET bytes start..end-1 of one part (offsets inside that part). The file servers drop a
     request now and then (a reset, a 5xx, a name that won't resolve for a moment): ask again."""
@@ -78,27 +152,43 @@ def _request(url: str, start: int, end: int, referer: str, timeout=30, tries=3):
                                                "Range": f"bytes={start}-{end - 1}"})
     for attempt in range(tries):
         try:
-            return urllib.request.urlopen(req, timeout=timeout)
+            r = urllib.request.urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             if e.code < 500 and e.code != 429 or attempt == tries - 1:
                 raise
         except OSError:
             if attempt == tries - 1:
                 raise
+        else:
+            # A server that ignores Range answers 200 with the whole file: writing that at
+            # `start` would overwrite the pieces already downloaded. Refuse the answer.
+            cr = r.headers.get("Content-Range") or ""
+            if not ((r.status == 206 and cr.startswith(f"bytes {start}-"))
+                    or (r.status == 200 and start == 0)):
+                r.close()
+                raise RangeIgnored(
+                    f"the file server sent the whole file instead of bytes {start}-{end - 1} "
+                    f"({r.status} {cr.strip()!r}): download it again, or update VidGrab")
+            return r
         time.sleep(0.6 * (attempt + 1))
 
 
 _plain: dict[str, bool] = {}       # file -> its start is NOT encrypted (some older uploads)
+_plain_lock = threading.Lock()
 
 
 def head_encrypted(fmt: dict) -> bool:
     """Whether the file's first 64 KiB are encrypted. The player checks the same way: an MP4
     starts with an "ftyp" box, so readable "ftyp" at byte 4 means the file came unencrypted."""
     base = fmt["abyss_base"]
-    if base not in _plain:
-        with _request(base, 0, 16, fmt["abyss_referer"], timeout=20) as r:
-            _plain[base] = r.read(16)[4:8] == b"ftyp"
-    return not _plain[base]
+    with _plain_lock:
+        if base in _plain:
+            return not _plain[base]
+    with _request(base, 0, 16, fmt["abyss_referer"], timeout=20) as r:
+        plain = r.read(16)[4:8] == b"ftyp"
+    with _plain_lock:
+        _plain[base] = plain
+    return not plain
 
 
 class _Decryptor:
@@ -129,10 +219,12 @@ def read_range(fmt: dict, start: int, end: int):
             continue
         a, b = max(start, p0), min(end + 1, p1)
         with _request(url, a - p0, b - p0, referer, timeout=25) as r:
-            while True:
-                block = r.read(64 * 1024)
+            left = b - a
+            while left > 0:
+                block = r.read(min(64 * 1024, left))     # never past the range that was asked for
                 if not block:
                     break
+                left -= len(block)
                 yield dec(block)
 
 
@@ -195,16 +287,22 @@ def _downloader_class():
 
             def fetch(i):
                 url, p0, start, end = pieces[i]
+                # The site lists the other video domains that hold the same file: when one stops
+                # answering (403/404), move this piece to the next instead of failing the download.
+                urls = [url] + [re.sub(r"^https?://[^/]+", f"https://{d}", url)
+                                for d in info_dict.get("abyss_fallbacks") or []]
+                host = 0
                 for attempt in range(8):
                     if stop.is_set():
                         return
                     got = 0
                     try:
                         dec = _Decryptor(info_dict, start)
-                        with _request(url, start - p0, end - p0, referer) as r, open(tmp, "r+b") as out:
+                        with _request(urls[host], start - p0, end - p0, referer) as r, open(tmp, "r+b") as out:
                             out.seek(start)
-                            while not stop.is_set():
-                                block = r.read(64 * 1024)
+                            want = end - start
+                            while not stop.is_set() and got < want:
+                                block = r.read(min(64 * 1024, want - got))   # never past the piece
                                 if not block:
                                     break
                                 out.write(dec(block))
@@ -219,10 +317,18 @@ def _downloader_class():
                         if stop.is_set():
                             return
                         raise OSError("connection closed early")
+                    except RangeIgnored as e:
+                        # Retrying can't help: every attempt gets the whole file again.
+                        failure.append(str(e))
+                        stop.set()
+                        return
                     except (OSError, urllib.error.URLError) as e:
                         with lock:
                             received[0] -= got
                         code = getattr(e, "code", None)
+                        if code in (403, 404, 410) and host + 1 < len(urls):
+                            host += 1
+                            continue
                         if attempt == 7 or code in (404, 410):
                             failure.append(f"Abyss download failed (HTTP {code})" if code
                                            else f"Abyss download failed: {getattr(e, 'reason', e)}")
@@ -269,6 +375,18 @@ def _downloader_class():
                 raise DownloadError(failure[0])
             if len(done) != len(pieces):
                 raise DownloadError("Abyss download stopped before the end. Retry to resume it.")
+            # Sanity check before the file is handed over: an MP4 starts with an "ftyp" box. A
+            # scrambled start means the site changed how it encrypts, and this is not a video.
+            try:
+                with open(tmp, "rb") as f:
+                    head = f.read(12)
+                if len(head) >= 12 and head[4:8] != b"ftyp":
+                    raise DownloadError(
+                        "The file came out without a valid MP4 start (its first bytes are still "
+                        "scrambled). The site probably changed how it encrypts: try again later, "
+                        "or update VidGrab.")
+            except OSError:
+                pass
             try:
                 os.remove(state_path)
             except OSError:

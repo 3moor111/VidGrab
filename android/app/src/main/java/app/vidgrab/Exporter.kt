@@ -24,16 +24,36 @@ object Exporter {
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
 
-    /** Moves every finished file in [dir] (oldest first). Returns their new URIs. */
-    /** Saves every finished file in [dir]; returns each saved file's uri and the name it got there. */
-    fun exportAll(ctx: Context, dir: File, settings: Settings): List<Pair<Uri, String>> {
+    /** What [exportAll] did: what it saved, and what it could not save. */
+    data class Exported(val saved: List<Pair<Uri, String>>, val failed: List<String>) {
+        val clean: Boolean get() = failed.isEmpty()
+    }
+
+    /**
+     * Saves every finished file in [dir]; returns each saved file's uri and the name it got there.
+     *
+     * A file that fails to save is NOT deleted and the task folder is NOT wiped: it is the only
+     * copy of something the user waited for, and the save can be retried from it. This used to
+     * be `mapNotNull { runCatching { export(...) }.getOrNull() }` followed by an unconditional
+     * deleteRecursively(), so a failed file disappeared with the folder while the row said the
+     * download had finished.
+     */
+    fun exportAll(ctx: Context, dir: File, settings: Settings): Exported {
         val files = dir.walkTopDown().filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
             .sortedBy { it.name }.toList()
-        val out = files.mapNotNull { f ->
-            runCatching { export(ctx, f, settings) }.getOrNull()?.let { it to displayName(ctx, it, f.name) }
+        val saved = ArrayList<Pair<Uri, String>>()
+        val failed = ArrayList<String>()
+        for (f in files) {
+            try {
+                val uri = export(ctx, f, settings)       // export() deletes the source once it is saved
+                saved += uri to displayName(ctx, uri, f.name)
+            } catch (t: Throwable) {
+                failed += f.name
+                android.util.Log.w("VidGrab", "couldn't save ${f.name}", t)
+            }
         }
-        dir.deleteRecursively()
-        return out
+        if (failed.isEmpty()) dir.deleteRecursively()    // nothing left worth keeping
+        return Exported(saved, failed)
     }
 
     /** The name a saved file really got ("Song (1).mp3" when "Song.mp3" was taken). */
@@ -103,6 +123,24 @@ object Exporter {
         false
     } catch (_: IllegalArgumentException) {
         false
+    }
+
+    /**
+     * Delete the file behind a saved uri. True when it is gone afterwards (deleted now, or
+     * already gone); false when the system refused and the file is still there.
+     *
+     * A file saved into a folder the user picked is a SAF document: ContentResolver.delete()
+     * throws UnsupportedOperationException for those, so they go through DocumentsContract.
+     */
+    fun delete(ctx: Context, uri: Uri): Boolean {
+        val done = try {
+            if (DocumentsContract.isDocumentUri(ctx, uri)) DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+            else ctx.contentResolver.delete(uri, null, null) > 0
+        } catch (e: Exception) {
+            android.util.Log.w("VidGrab", "couldn't delete $uri", e)
+            false
+        }
+        return done || !exists(ctx, uri)
     }
 
     fun open(ctx: Context, uri: Uri, name: String) {

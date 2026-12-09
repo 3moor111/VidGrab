@@ -1,0 +1,8 @@
+# One link per site that you know works. tools/canary.py checks them and tells you which site
+# broke before a user does. Keep links to files you don't mind losing.
+#
+# https://abyssplayer.com/K8R6OOjS7
+# https://streamtape.com/e/XXXXXXXX
+# https://dood.to/e/XXXXXXXX
+# https://luluvdo.com/e/XXXXXXXX
+# https://vidara.to/e/XXXXXXXX

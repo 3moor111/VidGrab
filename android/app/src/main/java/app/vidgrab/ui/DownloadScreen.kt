@@ -130,6 +130,30 @@ fun DownloadScreen(wide: Boolean) {
         mutableStateOf(pickQuality(items, if (video) settings.videoQuality else settings.audioBitrate))
     }
 
+    // coming back to the app with an empty box: the link on the clipboard fills it, the way the
+    // browser extension shows the video you just copied. Android only allows reading the
+    // clipboard while this window has focus, which is exactly when this runs.
+    // Only a clip that is new since the last look is read: Android 12+ shows "VidGrab pasted from
+    // your clipboard" on every read, and the description (which carries the clip's time) can be
+    // checked without that notice. A clip that was already offered once is not put back either.
+    val tick by app.foregroundTick
+    LaunchedEffect(tick) {
+        if (link.isNotBlank()) return@LaunchedEffect
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val desc = cm.primaryClipDescription ?: return@LaunchedEffect
+        if (!desc.hasMimeType("text/*")) return@LaunchedEffect
+        val stamp = if (android.os.Build.VERSION.SDK_INT >= 26) desc.timestamp else 0L
+        if (stamp != 0L && stamp == app.lastClipStamp) return@LaunchedEffect
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+        app.lastClipStamp = stamp
+        val urls = URL_RE.findAll(text).map { it.value }.toList()
+        if (urls.isEmpty()) return@LaunchedEffect
+        val joined = urls.joinToString(" ")
+        if (joined == app.lastClipText) return@LaunchedEffect
+        app.lastClipText = joined
+        link = joined
+    }
+
     // a link arrived from the share sheet
     LaunchedEffect(shared) {
         shared?.let { s ->

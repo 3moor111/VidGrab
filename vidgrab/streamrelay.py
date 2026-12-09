@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _lock = threading.Lock()
 _server = None
-_routes: dict[str, dict] = {}      # key -> request headers for that stream
+_ROUTE_CAP = 400                   # routes kept at once; a long preview session used to grow forever
+_routes: dict[str, dict] = {}      # key -> that stream's request headers (and allowed hosts)
 _idle: list = []                   # curl_cffi sessions not in use: their connections stay open
 
 _PASS_BACK = ("Content-Type", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag")
@@ -73,7 +74,28 @@ def _give_back(s):
     s.close()
 
 
+def _store(key: str, value: dict) -> None:
+    """Remember a route, dropping the oldest once there are too many."""
+    with _lock:
+        _routes[key] = value
+        for old in list(_routes)[:-_ROUTE_CAP]:
+            _routes.pop(old, None)
+
+
+def _allow(key: str, url: str) -> None:
+    """Record a host this route may fetch: the one it was handed out for, plus every host the
+    site's own playlists point at (segments often sit on another host)."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not host:
+        return
+    with _lock:
+        route = _routes.get(key)
+        if route is not None:
+            route.setdefault("hosts", set()).add(host)
+
+
 def _relay_url(key: str, url: str) -> str:
+    _allow(key, url)
     return f"http://127.0.0.1:{_server.server_address[1]}/r/{key}?u={urllib.parse.quote(url, safe='')}"
 
 
@@ -300,12 +322,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._mega(src)
             return
         m = re.match(r"/r/([A-Za-z0-9_-]+)\?u=(.+)$", self.path)
-        headers = _routes.get(m.group(1)) if m else None
-        if headers is None:
+        route = _routes.get(m.group(1)) if m else None
+        if route is None:
             self.send_error(404)
             return
         key, url = m.group(1), urllib.parse.unquote(m.group(2))
-        req = dict(headers)
+        # Only the host this stream was handed out for, and the hosts its own playlists point at.
+        # The address comes from the query string, so an unchecked one turns the relay into an
+        # open proxy that carries the user's cookies.
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        with _lock:
+            allowed = set(route.get("hosts") or ())
+        if host not in allowed:
+            self.send_error(403)
+            return
+        req = dict(route.get("headers") or {})
         playlist_path = urllib.parse.urlsplit(url).path.endswith(".m3u8")
         if self.headers.get("Range") and not playlist_path:   # playlists are always fetched whole
             req["Range"] = self.headers["Range"]
@@ -384,18 +415,15 @@ def wrap(url: str, headers: dict) -> str:
     # navigate) on top makes LuluStream's video server answer 403.
     keep = ("referer", "origin", "cookie", "authorization")
     clean = {k: v for k, v in (headers or {}).items() if k.lower() in keep}
-    with _lock:
-        _routes[key] = clean
-    return _relay_url(key, url)
-
+    _store(key, {"headers": clean, "hosts": set()})
+    return _relay_url(key, url)      # also records the host it was handed out for
 
 def wrap_mega(fmt: dict) -> str:
     """A 127.0.0.1 URL that plays a MEGA file (a format from the MEGA extractor), decrypted."""
     _ensure()
     key = secrets.token_urlsafe(8)
-    with _lock:
-        _routes["m:" + key] = {k: fmt.get(k) for k in
-                               ("mega_handle", "mega_key", "mega_folder", "filesize", "ext")}
+    _store("m:" + key, {k: fmt.get(k) for k in
+                        ("mega_handle", "mega_key", "mega_folder", "filesize", "ext")})
     return f"http://127.0.0.1:{_server.server_address[1]}/m/{key}"
 
 
@@ -403,9 +431,8 @@ def wrap_abyss(fmt: dict) -> str:
     """A 127.0.0.1 URL that plays an Abyss file (a format from the Abyss extractor), decrypted."""
     _ensure()
     key = secrets.token_urlsafe(8)
-    with _lock:
-        _routes["a:" + key] = {k: fmt.get(k) for k in
-                               ("filesize", "abyss_base", "abyss_part", "abyss_referer")}
+    _store("a:" + key, {k: fmt.get(k) for k in
+                        ("filesize", "abyss_base", "abyss_part", "abyss_referer")})
     return f"http://127.0.0.1:{_server.server_address[1]}/a/{key}"
 
 
@@ -413,8 +440,7 @@ def _wrap_plain(url: str, headers: dict) -> str:
     """A 127.0.0.1 URL serving `url` through Python's HTTP (see _Handler._plain)."""
     _ensure()
     key = secrets.token_urlsafe(8)
-    with _lock:
-        _routes["p:" + key] = {"url": url, "headers": dict(headers or {})}
+    _store("p:" + key, {"url": url, "headers": dict(headers or {})})
     return f"http://127.0.0.1:{_server.server_address[1]}/p/{key}"
 
 
@@ -429,6 +455,5 @@ def wrap_transcode(url: str, headers: dict, audio_url: str | None = None) -> str
 
     src, audio = via_relay(url), via_relay(audio_url)     # (they take the lock themselves)
     key = secrets.token_urlsafe(8)
-    with _lock:
-        _routes["t:" + key] = {"url": src, "headers": {}, "audio": audio}
+    _store("t:" + key, {"url": src, "headers": {}, "audio": audio})
     return f"http://127.0.0.1:{_server.server_address[1]}/t/{key}"

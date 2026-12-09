@@ -1,0 +1,19 @@
+# The offline tests on every push: they read saved pages, so they catch a broken parser without
+# a network and without a user telling you. (The canary — real links, real sites — is
+# `tools/canary.py`, which needs links you're willing to keep in the repo.)
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q yt-dlp pycryptodomex pytest
+      - run: python -m pytest tests -q

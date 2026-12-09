@@ -121,6 +121,19 @@ def sources(info: dict) -> list[dict]:
 _DRM = re.compile(r'#EXT-X-(?:SESSION-)?KEY:[^\n]*(?:METHOD=SAMPLE-AES|KEYFORMAT="(?!identity")|URI="skd:)')
 
 
+def local_src(path: str) -> dict:
+    """A file already on this computer, as a source the player can open.
+
+    Same shape a probe returns, so the player, the seek bar and the ticks do not care where the
+    video came from. mpv opens a plain path directly; there is no relay and no header for a
+    file that is sitting on the disk, which is also why it starts instantly."""
+    import os
+    # the keys Player.open, default_source and the quality chip read on every source: without
+    # "video"/"res" the library's Play raised KeyError and fell back to the system player
+    return {"url": path, "video": {"url": path}, "audio": None, "res": 0, "headers": {},
+            "local": True, "label": os.path.basename(path)}
+
+
 def drm_locked(src: dict) -> bool:
     """True when an HLS source is DRM-encrypted (FairPlay/Widevine): no outside player can
     decode it, so the preview isn't offered. Plain AES-128 HLS (LuluStream) is fine."""
@@ -264,6 +277,10 @@ class Player:
         if name in _WATCHED:
             self._props[name] = value           # show it at once; mpv confirms through the observer
         self._later(lambda: setattr(self.m, name, value))
+
+    def command(self, *args):
+        """Run any mpv command off the window's thread (sub-add, aid, ...)."""
+        self._later(lambda: self.m.command(*args))
 
     def seek(self, seconds, mode="absolute"):
         self._later(lambda: self.m.seek(seconds, mode, "keyframes" if mode == "relative" else "exact"))

@@ -66,6 +66,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.vidgrab.ui.DownloadScreen
+import app.vidgrab.ui.LibraryScreen
+import app.vidgrab.ui.AudioLabScreen
 import app.vidgrab.ui.LocalPalette
 import app.vidgrab.ui.Mark
 import app.vidgrab.ui.PassCard
@@ -100,6 +102,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // the link box fills from the clipboard when the app comes back, the way the browser
+        // extension shows the video you just copied. Android 10+ hands the clipboard only to the
+        // app that has input focus, and onResume runs before the window gets it: the clip read
+        // there came back empty, so this waits for the focus itself.
+        if (hasFocus) app.foregroundTick.value = app.foregroundTick.value + 1
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
@@ -116,7 +127,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val TABS = listOf("Download", "Settings")
+private val TABS = listOf("Download", "Library", "Audio lab", "Settings")
 
 private val TIPS = listOf(
     Triple("Paste, then Download",
@@ -160,6 +171,8 @@ private fun Root(firstLaunch: Boolean) {
                 Crossfade(tab, label = "tab") { t ->
                     when (t) {
                         "Download" -> DownloadScreen(wide)
+                        "Library" -> LibraryScreen(wide)
+                        "Audio lab" -> AudioLabScreen(wide)
                         else -> SettingsScreen()
                     }
                 }
@@ -175,20 +188,27 @@ private fun Root(firstLaunch: Boolean) {
 private fun Header(tab: String, onTab: (String) -> Unit) {
     val p = LocalPalette.current
     val note by VidGrabApp.instance.engineNote.collectAsState()
-    Row(Modifier.fillMaxWidth().height(64.dp).background(p.header).padding(horizontal = 20.dp),
+    // Four tabs and the name don't fit across a phone held upright: there the mark stands alone
+    // and the tabs sit closer together
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val narrow = maxWidth < 600.dp
+    Row(Modifier.fillMaxWidth().height(64.dp).background(p.header).padding(horizontal = if (narrow) 12.dp else 20.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Mark(30.dp)
-        Spacer(Modifier.width(12.dp))
-        Text("VidGrab", style = Type.wordmark, color = p.headerText)
-        if (note.isNotEmpty()) {
+        if (!narrow) {
+            Spacer(Modifier.width(12.dp))
+            Text("VidGrab", style = Type.wordmark, color = p.headerText)
+        }
+        if (note.isNotEmpty() && !narrow) {
             Spacer(Modifier.width(14.dp))
             Text(note, style = Type.small, color = p.headerMuted)
         }
         Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 4.dp)) {
             TABS.forEach { t ->
                 val on = t == tab
-                Column(Modifier.clip(RControl).clickable { onTab(t) }.padding(horizontal = 14.dp, vertical = 8.dp)
+                Column(Modifier.clip(RControl).clickable { onTab(t) }
+                    .padding(horizontal = if (narrow) 8.dp else 14.dp, vertical = 8.dp)
                     .semantics { contentDescription = tr(t) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(tr(t), style = Type.control, color = if (on) p.headerText else p.headerMuted)
@@ -198,6 +218,7 @@ private fun Header(tab: String, onTab: (String) -> Unit) {
                 }
             }
         }
+    }
     }
 }
 

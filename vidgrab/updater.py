@@ -17,9 +17,10 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import hashlib
 from dataclasses import dataclass
 
-from . import APP_NAME, APP_VERSION, GITHUB_REPO
+from . import APP_NAME, APP_VERSION, EXE_NAME, GITHUB_REPO, TEST_BUILD
 from .i18n import tr
 
 API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -34,6 +35,7 @@ class Release:
     asset_url: str | None
     asset_size: int
     page: str
+    sums_url: str | None = None     # the release's SHA256SUMS.txt, when it publishes one
 
 
 def _parse(v: str) -> tuple:
@@ -49,6 +51,16 @@ def is_newer(remote: str, local: str = APP_VERSION) -> bool:
 # blip mid-download failed the whole update and threw the partial file away
 # (the next "Try again" started from byte 0). The helpers below give it the
 # same treatment the main engine already has (engine._backoff / .part files).
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Hand 30x back to the caller instead of following it: the chain is walked here, so
+    every hop can be counted and required to be https."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
 
 _MAX_DOWNLOAD_ATTEMPTS = 5
 _MAX_LATEST_ATTEMPTS = 3
@@ -92,6 +104,52 @@ def _accepts_waiting(progress) -> bool:
                for p in params)
 
 
+# --- update integrity ----------------------------------------------------
+# An update is code that runs on the user's machine with their permissions. The
+# download used to be trusted because it came from GitHub over HTTPS: the bytes
+# were never checked against anything the release published, and a redirect
+# chain had no limit (a hijacked or misconfigured host could bounce the request
+# anywhere, including down to plain HTTP).
+_MAX_REDIRECTS = 5
+
+
+def _require_https(url: str) -> None:
+    """Refuse anything that is not https. A release asset is fetched over the network and
+    then executed: a single plain-HTTP hop in a redirect chain is enough to swap it."""
+    scheme = urllib.parse.urlsplit(url or "").scheme.lower()
+    if scheme != "https":
+        raise ValueError(f"refusing a non-https update address: {scheme or 'none'}")
+
+
+def parse_sha256sums(text: str, name: str) -> str | None:
+    """The hex digest for ``name`` from a SHA256SUMS file ("<hex>  <name>" per line)."""
+    for line in (text or "").splitlines():
+        line = line.strip().lstrip("*")
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*").lstrip("./") == name:
+            digest = parts[0].lower()
+            if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                return digest
+    return None
+
+
+def file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_sha256(path: str, expected: str) -> None:
+    """Raise unless ``path`` hashes to ``expected``. Nothing runs before this passes."""
+    got = file_sha256(path)
+    if got != (expected or "").lower():
+        raise RuntimeError(f"the update package failed its SHA-256 check ({got[:12]}…)")
+
+
 def _resolve_final_url(url: str, timeout: float = 10) -> str:
     """Follow redirects once (no Range) and return the final download URL.
 
@@ -105,13 +163,25 @@ def _resolve_final_url(url: str, timeout: float = 10) -> str:
     Any failure here is non-fatal: the original URL is returned and the
     200-vs-206 handling in _fetch_once() copes (a lost Range just restarts).
     """
-    try:
+    for _hop in range(_MAX_REDIRECTS + 1):
+        _require_https(url)
         req = urllib.request.Request(
             url, method="HEAD", headers={"User-Agent": _HEADERS["User-Agent"]})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.geturl() or url
-    except Exception:  # noqa: BLE001 - HEAD unsupported/rejected: fall back
-        return url
+        try:
+            with _NO_REDIRECT.open(req, timeout=timeout) as r:
+                return url
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302, 303, 307, 308):
+                return url          # HEAD unsupported or rejected: fall back to the original
+            location = e.headers.get("Location") if e.headers else None
+            if not location:
+                return url
+            url = urllib.parse.urljoin(url, location)
+        except ValueError:
+            raise                   # non-https: never fall back to it
+        except Exception:  # noqa: BLE001 - network trouble: fall back
+            return url
+    raise ValueError("the update address redirected too many times")
 
 
 def _part_size(part: str, total: int) -> int:
@@ -215,17 +285,21 @@ def latest(timeout: float = 10) -> Release:
     else:  # pragma: no cover - only reached if the loop never breaks/raises
         raise last_exc  # type: ignore[misc]
     asset = next((a for a in data.get("assets", []) if a["name"].lower().endswith("-win64.zip")), None)
+    sums = next((a for a in data.get("assets", []) if a["name"].lower() in ("sha256sums.txt", "sha256sums")), None)
     return Release(
         version=data.get("tag_name", "").lstrip("vV"),
         notes=(data.get("body") or "").strip(),
         asset_url=asset["browser_download_url"] if asset else None,
         asset_size=asset["size"] if asset else 0,
         page=data.get("html_url") or RELEASES_PAGE,
+        sums_url=sums["browser_download_url"] if sums else None,
     )
 
 
 def check() -> Release | None:
     """The latest release if it is newer than this copy, else None."""
+    if TEST_BUILD:      # a test copy never replaces itself (or the install next to it)
+        return None
     rel = latest()
     return rel if rel.version and is_newer(rel.version) else None
 
@@ -247,6 +321,21 @@ def install_dir() -> str | None:
 
 def can_self_update() -> bool:
     return install_dir() is not None
+
+
+def _published_sha256(rel: Release, name: str) -> str:
+    """The digest the release publishes for this file. Refuses to continue without one."""
+    if not rel.sums_url:
+        raise RuntimeError(tr("This release doesn't publish a SHA-256 checksum, so it can't be "
+                              "installed. Ask for a release that includes SHA256SUMS.txt."))
+    url = _resolve_final_url(rel.sums_url)
+    req = urllib.request.Request(url, headers={"User-Agent": _HEADERS["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        text = r.read(65536).decode("utf-8", "replace")
+    digest = parse_sha256sums(text, name)
+    if not digest:
+        raise RuntimeError(tr("The release's checksum file has no entry for {name}", name=name))
+    return digest
 
 
 def download(rel: Release, progress=None) -> str:
@@ -330,6 +419,9 @@ def download(rel: Release, progress=None) -> str:
     if total and done != total:
         raise ConnectionError(f"download incomplete: {done} of {total} bytes")
     os.replace(part, zpath)
+    # Nothing is unpacked, and nothing runs, until the bytes match what the release published.
+    expected = _published_sha256(rel, os.path.basename(zpath))
+    verify_sha256(zpath, expected)
     out = os.path.join(work, rel.version)
     if os.path.isdir(out):
         subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", out], creationflags=0x08000000)
@@ -345,12 +437,14 @@ def download(rel: Release, progress=None) -> str:
 
 def apply(new_dir: str) -> None:
     """Start the swap script. The caller must quit right after so the files can be replaced."""
+    if TEST_BUILD:
+        raise RuntimeError(tr("This is a test copy: it doesn't update itself"))
     dest = install_dir()
     if not dest:
         raise RuntimeError(tr("VidGrab can't update itself from this folder"))
-    exe = os.path.join(dest, f"{APP_NAME}.exe")
-    script = os.path.join(tempfile.gettempdir(), f"{APP_NAME}-update", "apply-update.cmd")
-    log = os.path.join(tempfile.gettempdir(), f"{APP_NAME}-update", "update.log")
+    exe = os.path.join(dest, f"{EXE_NAME}.exe")
+    script = os.path.join(tempfile.gettempdir(), f"{EXE_NAME}-update", "apply-update.cmd")
+    log = os.path.join(tempfile.gettempdir(), f"{EXE_NAME}-update", "update.log")
     with open(script, "w", encoding="utf-8") as f:
         f.write(f"""@echo off
 chcp 65001 >nul
@@ -358,9 +452,9 @@ rem wait for VidGrab (pid {os.getpid()}) to close
 :wait
 tasklist /fi "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)
 robocopy "{new_dir}\\_internal" "{dest}\\_internal" /MIR /R:5 /W:1 /NFL /NDL /NP > "{log}"
-robocopy "{new_dir}" "{dest}" "{APP_NAME}.exe" /R:5 /W:1 /NFL /NDL /NP >> "{log}"
+robocopy "{new_dir}" "{dest}" "{EXE_NAME}.exe" /R:5 /W:1 /NFL /NDL /NP >> "{log}"
 start "" "{exe}"
-rmdir /s /q "{os.path.dirname(new_dir) if os.path.basename(new_dir) == APP_NAME else new_dir}"
+rmdir /s /q "{os.path.dirname(new_dir) if os.path.basename(new_dir) == EXE_NAME else new_dir}"
 (goto) 2>nul & del "%~f0"
 """)
     # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: a hidden console the copy tools share

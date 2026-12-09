@@ -292,6 +292,10 @@ fun BoardRow(item: Item) {
                     BoardAction(Icons.Default.Folder, "Show in folder") { Exporter.openFolder(ctx, app.settings.value) }
                     BoardAction(Icons.Default.Share, "Share") { ifStillThere { Exporter.share(ctx, uri, name) } }
                 }
+                if (item.pending.isNotEmpty()) {
+                    // the files are still in the task folder: save them again, do not download
+                    BoardAction(Icons.Default.Refresh, "Retry save") { app.retryExport(item.id) }
+                }
                 if (item.status == "error" || item.status == "cancelled") {
                     BoardAction(Icons.Default.Refresh, "Retry") { app.retry(item) }
                 } else if (item.status == "done" && item.uris.isEmpty()) {
@@ -311,7 +315,7 @@ fun BoardRow(item: Item) {
 }
 
 @Composable
-private fun BoardAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+fun BoardAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(
         Modifier.clip(RSmall).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)

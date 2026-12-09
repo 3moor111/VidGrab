@@ -2,18 +2,18 @@
 import json
 import os
 
-from . import APP_NAME
+from . import DATA_DIR_NAME, TEST_BUILD
 
 
 def app_data_dir() -> str:
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    path = os.path.join(base, APP_NAME)
+    path = os.path.join(base, DATA_DIR_NAME)
     os.makedirs(path, exist_ok=True)
     return path
 
 
 DEFAULTS = {
-    "download_dir": os.path.join(os.path.expanduser("~"), "Downloads", APP_NAME),
+    "download_dir": os.path.join(os.path.expanduser("~"), "Downloads", DATA_DIR_NAME),
     "mode": "Video (MP4)",
     "video_quality": "Best",
     "audio_bitrate": "320 kbps",
@@ -23,11 +23,19 @@ DEFAULTS = {
     "embed_thumbnail": True,
     "cookies_browser": "None",
     "appearance": "Light",
+    "animations": "auto",       # "auto" (follow Windows), "on" or "off": one switch for every motion
+    "player_speed": 1.0,        # last speed picked in the player (remembered across runs)
+    "player_fit": "-1",         # -1 fit, "16:9", "4:3" (mpv video-aspect-override)
     "settings_version": 2,
     "welcomed": False,          # first-run folder choice and tips have been shown
-    "check_updates": True,      # look for a new release on start
+    "check_updates": not TEST_BUILD,   # look for a new release on start (never in a test copy)
     "skipped_version": "",      # release the user said "Not now" to (not asked again on start)
     "language": "auto",         # "auto" (follow Windows), "en" or "ar"
+    # The browser extension's door (bridge.py). 127.0.0.1 only, one token per paired browser.
+    "bridge_enabled": True,
+    "bridge_port": 0,           # the port the bridge got last time (the extension tries them all)
+    "bridge_tokens": [],        # paired browsers; a token is only usable from this computer
+    "extension_guide_seen": False,   # the first-run install guide has been shown and put away
 }
 
 _PATH = os.path.join(app_data_dir(), "settings.json")

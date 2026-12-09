@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VidGrab</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="brand">VidGrab</span>
+    <button id="reconnect" class="link" hidden>ربط تاني</button>
+  </header>
+  <main id="view" aria-live="polite"></main>
+  <label class="opt" id="opt-row">
+    <input type="checkbox" id="overlay">
+    <span id="opt-label">الزرار على الفيديوهات</span>
+  </label>
+  <label class="opt" id="lang-row">
+    <span id="lang-label">اللغة</span>
+    <select id="lang" aria-label="language">
+      <option value="auto">تلقائي</option>
+      <option value="ar">عربي</option>
+      <option value="en">English</option>
+    </select>
+  </label>
+  <footer id="foot" hidden></footer>
+  <script src="bridge-client.js"></script>
+  <script src="strings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

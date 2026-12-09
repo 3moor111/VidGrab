@@ -9,6 +9,8 @@ import tkinter as tk
 
 import customtkinter as ctk
 
+from . import motion
+
 # --------------------------------------------------------------------------- tokens
 # (light, dark) pairs; single strings are the same in both modes.
 PAPER = ("#EDEDEB", "#1B1D20")
@@ -70,11 +72,24 @@ def fine_timer(on: bool):
 
 
 _ANIM = None
+_ANIM_SWITCH = os.environ.get("VIDGRAB_ANIMATIONS", "auto").lower()   # "auto" | "on" | "off"
+
+
+def set_animations(mode):
+    """The user's own switch (settings.json "animations"): "off" turns every tween, fade and
+    glide into a jump to the end state; "on" ignores Windows' setting; "auto" follows it."""
+    global _ANIM_SWITCH
+    _ANIM_SWITCH = mode if mode in ("auto", "on", "off") else "auto"
 
 
 def animations_on():
-    """Respect Windows 'Animation effects' (Settings > Accessibility > Visual effects)."""
+    """One switch for the whole app: the user's choice first, else Windows' 'Animation
+    effects' (Settings > Accessibility > Visual effects)."""
     global _ANIM
+    if _ANIM_SWITCH == "off":
+        return False
+    if _ANIM_SWITCH == "on":
+        return True
     if _ANIM is None:
         _ANIM = True
         if sys.platform == "win32":
@@ -136,13 +151,33 @@ def settle(widget):
     widget.update_idletasks()
     try:
         import _tkinter
-        flags = _tkinter.WINDOW_EVENTS | _tkinter.DONT_WAIT
+        # IDLE_EVENTS only. Tk does its redraws as idle callbacks, which is all this needs.
+        # WINDOW_EVENTS was pumping the user's queued clicks and keypresses from inside the
+        # handler that was mid-animation: a button could run its action twice, and a click
+        # that arrived during a settle could start a second animation over the first.
+        flags = _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT
         for _ in range(200):
             if not widget.tk.dooneevent(flags):
                 break
     except (AttributeError, tk.TclError):
         pass
     widget.update_idletasks()
+
+
+def stepped(levels, fn):
+    """Wrap an animation step so it only runs when the eased progress moves to a new one of
+    `levels` positions (and always on the last frame). For steps that are costly because they
+    rebuild an image or restyle many widgets: a fade has no use for 20 distinct frames in 220 ms
+    when the eye can only tell about a dozen apart, and every skipped step is time given back
+    to the frames that carry the movement."""
+    last = [None]
+
+    def step(p):
+        k = round(p * levels)
+        if p >= 1 or k != last[0]:
+            last[0] = k
+            fn(p)
+    return step
 
 
 class Animator:
@@ -156,6 +191,8 @@ class Animator:
     per frame and stalled the loop it was meant to keep smooth."""
 
     def __init__(self, widget, ms, step, ease=ease_out, done=None, flush=False, name=""):
+        if isinstance(ms, str):          # a name from motion.DURATIONS
+            ms = motion.duration(ms)
         self.widget, self.ms, self.step, self.ease, self.done = widget, ms * _SLOWMO, step, ease, done
         self.flush, self.name = flush, name
         self._flush_first_done = False
@@ -197,10 +234,13 @@ class Animator:
             self._frames += 1
             self._worst = max(self._worst, now - self._last)
             self._last = now
-        # aim each frame at the next 16 ms mark, minus the time this frame's work took
+        # Frame pacing lives in motion.next_delay: the grid stays anchored to the animation's
+        # start, and a frame that cost more than two slots waits for the next slot instead of
+        # firing 1 ms later (the burst that read as a stutter even though every frame drew).
         spent = (time.perf_counter() - now) * 1000
         if p < 1:
-            self.job = self.widget.after(max(1, round(16 - spent)), self._tick)
+            delay, _skip = motion.next_delay(spent, motion.FRAME_MS)
+            self.job = self.widget.after(max(1, delay), self._tick)
         else:
             self.job = None
             if _PROFILE and self.ms > 1:
@@ -226,7 +266,8 @@ class ColorFade:
     """Fades one colour property of a widget; a new target interrupts smoothly."""
 
     def __init__(self, widget, apply, ms=140):
-        self.widget, self.apply, self.ms = widget, apply, ms
+        self.widget, self.apply = widget, apply
+        self.ms = motion.duration(ms) if isinstance(ms, str) else ms
         self.current = None
         self.anim = None
 

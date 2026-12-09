@@ -1,0 +1,157 @@
+:root {
+  --paper: #ededeb;
+  --pass: #ffffff;
+  --ink: #101214;
+  --steel: #5c6166;
+  --line: #dcddd9;
+  --field: #f3f3f1;
+  --yellow: #f5c400;
+  --yellow-hover: #ffd633;
+  --red: #b3261e;
+  --green: #2e7d52;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  width: 360px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.55 "Segoe UI", Tahoma, system-ui, sans-serif;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px;
+}
+.brand { font-weight: 700; letter-spacing: .2px; }
+.link {
+  border: 0;
+  background: none;
+  color: var(--steel);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+}
+main { padding: 0 14px 14px; }
+footer {
+  padding: 0 14px 10px;
+  color: var(--steel);
+  font-size: 11px;
+}
+.card {
+  background: var(--pass);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+}
+.thumb {
+  width: 100%;
+  height: 150px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--field);
+  display: block;
+}
+.title { font-weight: 600; margin: 10px 0 2px; word-break: break-word; }
+.meta { color: var(--steel); font-size: 12px; }
+.tabs { display: flex; gap: 6px; margin: 12px 0 8px; }
+.tab {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--steel);
+  border-radius: 8px;
+  padding: 7px 0;
+  font: inherit;
+  cursor: pointer;
+}
+.tab[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+  font-weight: 600;
+}
+select, input[type="text"] {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font: inherit;
+}
+input[type="text"] { letter-spacing: 6px; text-align: center; font-size: 18px; }
+button.primary {
+  width: 100%;
+  margin-top: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--yellow);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  padding: 11px 0;
+  cursor: pointer;
+}
+button.primary:hover { background: var(--yellow-hover); }
+button.primary:disabled { opacity: .55; cursor: default; }
+.hint { color: var(--steel); font-size: 12px; margin: 8px 0 0; }
+.err { color: var(--red); font-size: 12px; margin: 8px 0 0; }
+.ok { color: var(--green); font-weight: 600; }
+.center { text-align: center; padding: 14px 4px; }
+.spinner {
+  width: 22px; height: 22px; margin: 6px auto 10px;
+  border: 2px solid var(--line);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.cand {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.cand:first-child { border-top: 0; }
+.cand .u { flex: 1; font-size: 12px; color: var(--steel); word-break: break-all; direction: ltr; text-align: left; }
+.cand button {
+  border: 1px solid var(--line);
+  background: var(--field);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+h2 { font-size: 15px; margin: 4px 0 6px; }
+p { margin: 6px 0; }
+
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 4px;
+  color: var(--steel);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.opt input { accent-color: var(--ink); width: 15px; height: 15px; margin: 0; }
+
+/* the language row: same shape as the overlay row, and a fixed width so the popup does not
+   resize when the language changes the words inside it */
+#lang-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#lang {
+  min-width: 96px;
+  font: inherit;
+  color: #101214;
+  background: #F3F3F1;
+  border: 1px solid #DCDDD9;
+  border-radius: 8px;
+  padding: 4px 6px;
+}

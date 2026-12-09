@@ -8,6 +8,7 @@ window handle) and without touching the main window.
 from __future__ import annotations
 
 import math
+import os
 import sys
 import time
 import tkinter as tk
@@ -15,13 +16,20 @@ import tkinter as tk
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
-from . import player
+from . import config, motion, player, subtitles
 from .i18n import has_rtl, tr, wrap_visual
 from .theme import (BOARD_MUTED, BOARD_TEXT, CHROME, CHROME_HOVER, CHROME_TRACK, ON_YELLOW, STAGE,
                     YELLOW, YELLOW_HOVER, Animator, ctk_icon, scale)
 
 SPEEDS = [("0.25×", 0.25), ("0.5×", 0.5), ("0.75×", 0.75), ("Normal", 1.0), ("1.25×", 1.25),
           ("1.5×", 1.5), ("1.75×", 1.75), ("2×", 2.0)]
+# How the picture fills the panel: mpv's video-aspect-override. "-1" keeps the file's own
+# shape and letterboxes it (fit); the other two force a shape.
+FITS = [("Fit", "-1"), ("16:9", "16:9"), ("4:3", "4:3")]
+KEYS = [("Space", "Play / pause"), ("\u2190  \u2192", "Back / forward 5 s"), ("F", "Fullscreen"),
+        ("Esc", "Leave fullscreen"), ("M", "Mute"), ("Double-click", "Fullscreen"),
+        ("Click", "Play / pause")]
+STALL_S = 4.0       # playing but the clock has not moved this long: say so
 BAR_H = 84
 
 
@@ -145,7 +153,7 @@ class SeekBar(tk.Canvas):
         def step(p):
             self.hover = start + (target - start) * p
             self._draw()
-        self._hover_anim = Animator(self, 140, step)
+        self._hover_anim = Animator(self, "quick", step)
 
     def _x_to_frac(self, x):
         w = self.winfo_width() - 2 * self.pad
@@ -306,6 +314,17 @@ class PlayerPanel(tk.Frame):
         self.speed = Chip(inner, fonts, [tr(s) for s, _ in SPEEDS], self._pick_speed)
         self.speed.show(tr("Normal"))
         self.speed.pack(side="right", padx=4)
+        self.keys = Chip(inner, fonts, ["%s    %s" % (k, tr(d)) for k, d in KEYS], lambda _v: None)
+        self.keys.show("?")
+        self.keys.pack(side="right", padx=4)
+        self.audio = Chip(inner, fonts, [], self._pick_audio)   # packed only for 2+ audio tracks
+        self._audio_ids = {}
+        self.fit = Chip(inner, fonts, [tr(k) for k, _ in FITS], self._pick_fit)
+        self.fit.show(tr(next((k for k, v in FITS if v == self._setting("player_fit", "-1")), "Fit")))
+        self.fit.pack(side="right", padx=4)
+        self.subs = Chip(inner, fonts, [tr("Off")], self._pick_subtitle)
+        self.subs.show(tr("Off"))
+        self.subs.pack(side="right", padx=4)
         self.vol = ctk.CTkSlider(inner, from_=0, to=100, width=80, height=16, button_length=0,
                                  fg_color=CHROME_TRACK, progress_color=BOARD_TEXT, button_color=BOARD_TEXT,
                                  button_hover_color="#FFFFFF", command=self._volume)
@@ -477,6 +496,34 @@ class PlayerPanel(tk.Frame):
     def undock(self):
         self.place_forget()
 
+    # ------------------------------------------------------------------ remembered choices
+    def _setting(self, key, default=None):
+        s = getattr(self.app, "settings", None)
+        return s.get(key, default) if isinstance(s, dict) else default
+
+    def _remember(self, key, value):
+        """Keep a player choice in settings.json: the next launch opens the same way."""
+        s = getattr(self.app, "settings", None)
+        if not isinstance(s, dict) or s.get(key) == value:
+            return
+        s[key] = value
+        try:
+            config.save(s)
+        except Exception:
+            pass
+
+    def _speed_value(self):
+        v = self._setting("player_speed", 1.0)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            v = 1.0
+        return v if any(abs(v - s) < 1e-6 for _, s in SPEEDS) else 1.0
+
+    def _speed_label(self):
+        v = self._speed_value()
+        return tr(next((k for k, s in SPEEDS if abs(s - v) < 1e-6), "Normal"))
+
     # ------------------------------------------------------------------ loading
     def prepare(self, srcs, poster=None):
         """Get ready for these sources while nothing is animating: rebuilding the quality menu
@@ -490,7 +537,8 @@ class PlayerPanel(tk.Frame):
             self.quality.set_values([s["label"] for s in srcs])
         idx = player.default_source(srcs)
         self.quality.show(srcs[idx]["label"] if srcs else "—")
-        self.speed.show(tr("Normal"))
+        self.speed.show(self._speed_label())
+        self.player.set("video-aspect-override", self._setting("player_fit", "-1"))
         if poster is not None and poster is not self._poster_src:
             self._set_poster_src(poster)
 
@@ -500,10 +548,55 @@ class PlayerPanel(tk.Frame):
         self.prepare(srcs, poster)
         self.srcs = srcs
         self.idx = player.default_source(srcs)
-        self.player.set("speed", 1.0)
+        self.player.set("speed", self._speed_value())
         self._retried = set()
         self._open(self.srcs[self.idx], 0.0)
         return True
+
+    def play_file(self, path):
+        """Play a file already on this computer, in this panel and with these controls.
+
+        The library's Play button comes here instead of handing the path to Windows: the
+        user keeps VidGrab's seek bar, speed, subtitles and fullscreen, and closing the
+        panel does not leave another player running behind the window."""
+        if not player.available():
+            return False
+        src = player.local_src(path)
+        self.prepare([src])
+        self.srcs, self.idx = [src], 0
+        self.quality.show(src["label"])
+        self._refresh_subs(path)
+        self._retried = set()
+        # the picker starts at Off: mpv must not load a sidecar on its own behind it
+        self.player.set("sub-auto", "no")
+        self._open(src, 0.0)
+        # A file from the library has no preview card to grow out of: give the panel a home to
+        # come back to and open it over the window. Esc or F brings it back down, and the app
+        # puts the library back on screen (see App._player_fs_exited).
+        stage = getattr(self.app, "stage", None)
+        if stage is not None:
+            try:
+                self.dock(stage)
+            except Exception:
+                pass
+        # the card is closed, so the usual "is the preview open" checks would refuse and
+        # leave the video playing unseen in a hidden slot
+        self.enter_fullscreen(force=True)
+        return True
+
+    def _refresh_subs(self, path=None):
+        """Fill the subtitle picker from the files sitting next to this video."""
+        files = subtitles.sidecars(path) if path else []
+        self._sub_files = {tr("Off"): None}
+        values = [tr("Off")]
+        for p in files:
+            name = subtitles.label(p)
+            if name in self._sub_files:
+                name = "%s (%s)" % (name, os.path.basename(p))
+            self._sub_files[name] = p
+            values.append(name)
+        self.subs.set_values(values)
+        self.subs.show(tr("Off"))
 
     def _retry_through_relay(self):
         """A stream that failed to open gets one more try through the local relay before the
@@ -558,6 +651,7 @@ class PlayerPanel(tk.Frame):
             if self.state == "loading":
                 self.state = "playing"
                 self._hide_poster()
+                self._refresh_audio()
         elif name == "error":
             if self._retry_through_relay():
                 return
@@ -671,8 +765,53 @@ class PlayerPanel(tk.Frame):
             self.time_lbl.configure(text=f"{_fmt(self._scrub)} / {_fmt(dur)}")
 
     def _pick_speed(self, label):
+        value = {tr(k): v for k, v in SPEEDS}.get(label)
+        if value is None:
+            return
+        self._remember("player_speed", value)
         if self.player:
-            self.player.set("speed", {tr(k): v for k, v in SPEEDS}[label])
+            self.player.set("speed", value)
+
+    def _refresh_audio(self):
+        """Fill the audio-track picker from mpv's track-list; hidden unless there is a choice."""
+        try:
+            tracks = [t for t in (self.player.get("track_list", []) or []) if t.get("type") == "audio"]
+        except Exception:
+            tracks = []
+        self._audio_ids = {}
+        if len(tracks) < 2:
+            self.audio.pack_forget()
+            return
+        for n, t in enumerate(tracks, 1):
+            name = " ".join(x for x in (t.get("title"), (t.get("lang") or "").upper()) if x) or "%s %d" % (tr("Audio"), n)
+            while name in self._audio_ids:
+                name += " "
+            self._audio_ids[name] = t.get("id")
+        self.audio.set_values(list(self._audio_ids))
+        cur = next((k for k, v in self._audio_ids.items() if v == self.player.get("aid")), next(iter(self._audio_ids)))
+        self.audio.show(cur)
+        self.audio.pack(side="right", padx=4, before=self.keys)
+
+    def _pick_audio(self, label):
+        i = self._audio_ids.get(label)
+        if i is not None and self.player:
+            self.player.set("aid", i)
+
+    def _pick_fit(self, label):
+        value = {tr(k): v for k, v in FITS}.get(label, "-1")
+        self._remember("player_fit", value)
+        if self.player:
+            self.player.set("video-aspect-override", value)
+
+    def _pick_subtitle(self, label):
+        if not self.player:
+            return
+        path = (getattr(self, "_sub_files", None) or {}).get(label)
+        if path is None:
+            self.player.set("sub-visibility", False)
+            return
+        self.player.set("sub-visibility", True)
+        self.player.command("sub-add", path, "select")
 
     def _pick_quality(self, label):
         i = next((i for i, s in enumerate(self.srcs) if s["label"] == label), None)
@@ -709,15 +848,18 @@ class PlayerPanel(tk.Frame):
         self.vol_btn.configure(image=ctk_icon("mute" if muted else "volume", 20, BOARD_TEXT))
 
     # ------------------------------------------------------------------ fullscreen
-    def _can_fullscreen(self):
+    def _can_fullscreen(self, force=False):
         """True when entering fullscreen makes sense: the preview is actually
         open (docked), a player exists, it is not idle/error, and no morph is
-        running. Loading is allowed — the player exists and the poster is up."""
+        running. Loading is allowed — the player exists and the poster is up.
+        force: a library file, which has no open preview card to wait for."""
         app = self.app
         if self.fullscreen:
             return True
         if self.player is None or self.state in ("idle", "error"):
             return False
+        if force:
+            return True
         if self.docked_in is None:
             return False
         if getattr(app, "_stage_anim", None) is not None:
@@ -734,7 +876,7 @@ class PlayerPanel(tk.Frame):
         else:
             self.enter_fullscreen()
 
-    def enter_fullscreen(self):
+    def enter_fullscreen(self, force=False):
         """The player in a window of its own, covering the monitor.
 
         The panel itself becomes a borderless top-level window the monitor's size (Tk's
@@ -744,7 +886,7 @@ class PlayerPanel(tk.Frame):
         and a half-drawn window for a moment on the way out), and Tk's -fullscreen sized
         it from the DPI-scaled screen: at 125% it covered only the top-left 80%.
         """
-        if self.fullscreen or not self._can_fullscreen():
+        if self.fullscreen or not self._can_fullscreen(force):
             return
         self._cancel_click()
         app = self.app
@@ -853,7 +995,8 @@ class PlayerPanel(tk.Frame):
         catches a menu closed by an outside click; the flag (set in Chip._open
         and cleared in Chip._pick) covers menus whose toplevel does not report
         itself as viewable."""
-        for chip in (getattr(self, "speed", None), getattr(self, "quality", None)):
+        for chip in (getattr(self, "speed", None), getattr(self, "quality", None), getattr(self, "fit", None),
+                     getattr(self, "subs", None), getattr(self, "audio", None), getattr(self, "keys", None)):
             if chip is None:
                 continue
             menu = getattr(chip, "menu", None)
@@ -1044,13 +1187,32 @@ class PlayerPanel(tk.Frame):
             txt = f"{_fmt(pos)} / {_fmt(dur)}"
             if p.get("paused_for_cache", False) and self.state == "playing":
                 txt = "Buffering…"
+            elif self.state == "playing" and self._is_stalled(pos, paused):
+                txt = "Stalled…"
             if self.time_lbl.cget("text") != txt:
                 self.time_lbl.configure(text=txt)
+
+    def _is_stalled(self, pos, paused):
+        """Playing, not paused for cache, and the clock has not moved for STALL_S seconds.
+
+        mpv keeps reporting the same time_pos while a link is dead but the demuxer has not
+        given up yet; without this the panel sits on a still frame with no sign that
+        anything is wrong."""
+        now = time.monotonic()
+        seen = getattr(self, "_pos_seen", None)
+        if paused or pos is None or pos != seen:
+            self._pos_seen, self._pos_at = pos, now
+            return False
+        at = getattr(self, "_pos_at", None)
+        return bool(at) and (now - at) >= STALL_S
 
     def _tick(self):
         self._sync()
         if self.state != "idle":
-            self._tick_job = self.after(120, self._tick)
+            # the seek bar moves a few pixels a second: at 120 ms it visibly steps. 50 ms while
+            # playing, the relaxed rate when nothing is moving.
+            busy = self.state == "playing" and self.player is not None and not self.player.get("pause", False)
+            self._tick_job = self.after(50 if busy else 120, self._tick)
         else:
             self._tick_job = None
 

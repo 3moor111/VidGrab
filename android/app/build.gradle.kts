@@ -24,7 +24,10 @@ val copyEngine by tasks.registering(Sync::class) {
     from("src/main/python")
     from(rootProject.file("../vidgrab")) {
         include("*.py")      // every engine module, so new site helpers come along
-        exclude("ui.py", "theme.py", "preview.py", "updater.py")   // the desktop window only
+        // the desktop window only: its screens and the browser-extension bridge (audiolab.py
+        // comes along: the Audio lab tab runs it through vg_server.py)
+        exclude("ui.py", "theme.py", "preview.py", "updater.py", "bridge.py",
+                "library.py", "install_guide.py", "clipboard.py", "motion.py", "subtitles.py")
         into("vidgrab")
     }
 }

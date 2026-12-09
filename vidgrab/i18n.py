@@ -165,6 +165,54 @@ def wrap_visual(text, font, px):
 
 # --------------------------------------------------------------------------- Arabic
 AR = {
+    # the library
+    "Library": "المكتبة",
+    "Back": "رجوع",
+    "Delete": "حذف",
+    "Search by name or site": "دوّر بالاسم أو الموقع",
+    "Everything": "كل حاجة",
+    "Any state": "أي حالة",
+    "On disk": "موجود",
+    "File is gone": "الملف مش موجود",
+    "Downloading": "بينزل",
+    "Paused": "موقوف",
+    "Failed": "فشل",
+    "Newest first": "الأحدث الأول",
+    "Oldest first": "الأقدم الأول",
+    "Largest first": "الأكبر الأول",
+    "Name": "الاسم",
+    "Show more": "اعرض أكتر",
+    "Find file": "دوّر على الملف",
+    "Remove row": "شيله من اللستة",
+    "{n} items": "{n} عنصر",
+    "{n} gone": "{n} مش موجود",
+    "{n} downloading": "{n} بينزل",
+    "{n} paused": "{n} موقوف",
+    "Nothing here yet. Download something and it will show up here.":
+        "مفيش حاجة هنا لسه. نزّل حاجة وهتلاقيها هنا.",
+    "Delete “{title}” from your disk?": "تحذف «{title}» من جهازك؟",
+    "File: {path}": "الملف: {path}",
+    "  ·  {size}": "  ·  {size}",
+    "“{title}” is already gone from the disk. Removing it only clears the row.":
+        "«{title}» مش موجود على الجهاز خلاص. شيله من اللستة بس.",
+    "VidGrab could not delete this file: {reason}": "VidGrab مش قادر يحذف الملف ده: {reason}",
+    "Browser extension": "إضافة المتصفح",
+    "Download the video you are watching in Chrome or Edge. It pairs with a code shown here, and only this computer can reach it.":
+        "نزّل الفيديو اللي بتتفرج عليه من Chrome أو Edge. بيتربط بكود بيظهر هنا، والجهاز ده بس اللي بيوصله.",
+    "Pair…": "الربط…",
+    "Disconnect": "فصل",
+    "No browser connected": "مفيش متصفح متوصل",
+    "One browser connected": "متصفح واحد متوصل",
+    "{n} browsers connected": "{n} متصفحات متوصلة",
+    "Couldn't start on this computer": "مش قادر يشتغل على الجهاز ده",
+    "VidGrab couldn't open its local door: another program is using the ports it needs. Close what's using them and try again.":
+        "VidGrab مش قادر يفتح الباب المحلي: برنامج تاني واخد البورتات اللي محتاجها. اقفل اللي واخدها وجرّب تاني.",
+    "In Chrome or Edge, open the VidGrab popup and type this code:": "في Chrome أو Edge، افتح نافذة VidGrab واكتب الكود ده:",
+    "The code changes when VidGrab closes. A new one costs nothing: press «New code».":
+        "الكود بيتغير لما VidGrab يتقفل. وتقدر تعمل واحد جديد في أي وقت: دوس «كود جديد».",
+    "New code": "كود جديد",
+    "Done": "تمام",
+    "OK": "تمام",
     # ---- header, link card
     "Download": "تنزيل",
     "Settings": "الإعدادات",
@@ -354,6 +402,53 @@ AR = {
 
     # ---- the player
     "Normal": "عادية",
+    "Audio lab": "مختبر الصوت",
+    "File": "الملف",
+    "Choose a file…": "اختر ملفًا…",
+    "Any audio or video file": "أي ملف صوت أو فيديو",
+    "Tool": "الأداة",
+    "Split": "تقسيم",
+    "Compress": "ضغط",
+    "Convert": "تحويل",
+    "Start": "ابدأ",
+    "Split into": "قسّم إلى",
+    "Level": "المستوى",
+    "Convert to": "حوّل إلى",
+    "Equal parts of the same format, cut without losing quality.": "أجزاء متساوية بنفس الصيغة، بدون فقد في الجودة.",
+    "Smaller file at a lower quality. A file that is already small is not made bigger.": "ملف أصغر بجودة أقل. الملف الصغير أصلًا لا يكبر.",
+    "The sound of the file, in the format you choose.": "صوت الملف بالصيغة التي تختارها.",
+    "Medium": "متوسط",
+    "High": "عالي",
+    "Small": "صغير",
+    "Tiny": "أصغر",
+    "Audio and video": "صوت وفيديو",
+    "All files": "كل الملفات",
+    "Cancelling…": "جارٍ الإلغاء…",
+    "Choose a file first.": "اختر ملفًا أولًا.",
+    "ffmpeg is needed for this and could not be found.": "هذه الأداة تحتاج ffmpeg ولم يُعثر عليه.",
+    "Working…": "جارٍ العمل…",
+    "Done: {n} files saved next to the original.": "تم: حُفظ {n} ملفات بجانب الأصلي.",
+    "Done: {before} → {after} ({kbps} kbps).": "تم: {before} ← {after} ({kbps} كيلوبت/ث).",
+    "Done: saved next to the original.": "تم: حُفظ بجانب الأصلي.",
+    "Cancelled.": "أُلغي.",
+    "Something went wrong: {why}": "حدث خطأ: {why}",
+    "That file is gone.": "الملف لم يعد موجودًا.",
+    "This file has no sound to work on.": "هذا الملف لا يحتوي على صوت.",
+    "Couldn't read how long this file is.": "تعذّرت قراءة مدة الملف.",
+    "Split into 2, 3 or 4 parts.": "قسّم إلى ٢ أو ٣ أو ٤ أجزاء.",
+    "Pick a level.": "اختر مستوى.",
+    "Pick a format.": "اختر صيغة.",
+    "This copy of ffmpeg can't write that format.": "نسخة ffmpeg هذه لا تستطيع كتابة هذه الصيغة.",
+    "ffmpeg could not process this file.": "تعذّرت معالجة هذا الملف.",
+    "Off": "إيقاف",
+    "Fit": "ملائم",
+    "Play / pause": "تشغيل / إيقاف مؤقت",
+    "Back / forward 5 s": "للخلف / للأمام ٥ ثوانٍ",
+    "Fullscreen": "ملء الشاشة",
+    "Leave fullscreen": "الخروج من ملء الشاشة",
+    "Mute": "كتم الصوت",
+    "Double-click": "نقر مزدوج",
+    "Click": "نقرة",
     "This video won't stream here. You can still download it.": "لا يمكن تشغيل هذا الفيديو هنا، لكن يمكنك تنزيله.",
 
     # ---- the download engine (its messages show under each title on the board)
@@ -398,4 +493,90 @@ AR = {
     "In Settings → Cookies, import a cookies.txt exported from a browser where you're signed in.":
         "من الإعدادات ← «تسجيل الدخول للفيديوهات الخاصة»، استورد ملف cookies.txt من متصفح "
         "سجّلت فيه الدخول.",
+    # ---- file hosts: the honest reason a site stopped working
+    "a Cloudflare check instead of the player": "فحص Cloudflare بدلًا من المشغّل",
+    "no answer": "لا يوجد رد",
+    "the video isn't there": "الفيديو غير موجود هناك",
+    "refused the request (HTTP {s})": "رفض الطلب (HTTP {s})",
+    "a player VidGrab couldn't read": "مشغّل تعذّر على VidGrab قراءته",
+    "a page without the player on it": "صفحة لا يوجد بها المشغّل",
+    "Abyss answered every address VidGrab tried with a Cloudflare check, so it can't read the "
+    "Abyss didn't serve its player to VidGrab, so it can't read this video. The site has "
+    "probably changed: VidGrab needs an update to read it again.":
+        "لم يقدّم Abyss مشغّله إلى VidGrab، فلا يستطيع قراءة هذا الفيديو. غالبًا تغيّر الموقع: "
+        "VidGrab يحتاج تحديثًا ليقرأه مجددًا.",
+    "Abyss lists this video's files, but none of them can be downloaded yet (it is probably "
+    "still processing there).":
+        "لدى Abyss ملفات هذا الفيديو، لكن لا يوجد ملف قابل للتنزيل بعد (غالبًا ما زال قيد "
+        "المعالجة هناك).",
+    "Abyss returned no video files for this link. The site has probably changed: VidGrab needs "
+    "an update to read it again.":
+        "لم يُرجع Abyss أي ملف فيديو لهذا الرابط. غالبًا تغيّر الموقع: VidGrab يحتاج تحديثًا "
+        "ليقرأه مجددًا.",
+    "Abyss didn't serve its player data on this page. The site has probably changed: VidGrab "
+    "needs an update to read it again.":
+        "لم يقدّم Abyss بيانات المشغّل في هذه الصفحة. غالبًا تغيّر الموقع: VidGrab يحتاج "
+        "تحديثًا ليقرأه مجددًا.",
+    "Abyss changed its player; this video can't be read yet":
+        "غيّر Abyss مشغّله؛ لا يمكن قراءة هذا الفيديو بعد.",
+    "Streamtape didn't serve a readable player page. The link may be gone, or the site changed "
+    "and VidGrab needs an update to read it.":
+        "لم يقدّم Streamtape صفحة مشغّل مقروءة. ربما انتهى الرابط، أو تغيّر الموقع ويحتاج "
+        "VidGrab تحديثًا ليقرأه.",
+    "DoodStream didn't serve a readable player page. The link may be gone, or the site changed "
+    "and VidGrab needs an update to read it.":
+        "لم يقدّم DoodStream صفحة مشغّل مقروءة. ربما انتهى الرابط، أو تغيّر الموقع ويحتاج "
+        "VidGrab تحديثًا ليقرأه.",
+    "No video was found on this page. If it plays in your browser, the site changed and VidGrab "
+    "needs an update to read it.":
+        "لم يُعثر على فيديو في هذه الصفحة. إذا كان يعمل في المتصفح، فتغيّر الموقع ويحتاج "
+        "VidGrab تحديثًا ليقرأه.",
+    "No video source found; the file may be removed or the site changed":
+        "لم يُعثر على مصدر فيديو؛ ربما حُذف الملف أو تغيّر الموقع.",
+    "This is a test copy: it doesn't update itself": "هذه نسخة تجريبية: لا تحدّث نفسها.",
+    "Abyss has no video at this link: its player answered \"not found\", so the file was "
+    "probably removed. If it still plays in your browser, the site has changed and VidGrab needs "
+    "an update.":
+        "لا يوجد فيديو على هذا الرابط عند Abyss: مشغّله أجاب «غير موجود»، أي أن الملف حُذف غالبًا. "
+        "إذا كان لا يزال يعمل في المتصفح، فتغيّر الموقع ويحتاج VidGrab تحديثًا.",
+    "Abyss is blocking VidGrab's request with a Cloudflare check, so it can't read the video. "
+    "That is the site, not a deleted video: VidGrab needs an update to get past it.":
+        "يمنع Abyss طلب VidGrab بفحص Cloudflare، فلا يستطيع قراءة الفيديو. هذا من الموقع وليس "
+        "حذفًا للفيديو: VidGrab يحتاج تحديثًا لتجاوزه.",
+    # --- the first-run extension guide (install_guide.py) -----------------------------------
+    "Install the browser extension": "تركيب إضافة المتصفح",
+    "One time setup. The button then appears on any video you point at.":
+        "مرة واحدة بس. بعد كده الزرار بيظهر على أي فيديو تحوم عليه.",
+    "Pairing code": "كود الربط",
+    "Copy code": "انسخ الكود",
+    "Copied": "اتنسخ",
+    "Couldn't copy": "مش قادر أنسخ",
+    "Click the code to copy it": "دوس على الكود ينتسخ",
+    "The code changes when VidGrab closes. A new one comes from Settings.":
+        "الكود بيتغير لما VidGrab يتقفل. تقدر تجيب واحد جديد من الإعدادات.",
+    "More browsers": "باقي المتصفحات",
+    "Got it": "تمام",
+    "Install guide": "دليل التركيب",
+    "Type this address in the browser": "اكتب العنوان ده في شريط العنوان",
+    "Turn on {dev}": "شغّل «{dev}»",
+    "Top right of the page.": "من أعلى يمين الصفحة.",
+    "Press «{load}»": "دوس «{load}»",
+    "Choose the «{folder}» folder from the zip you unpacked. Keep the folder where it is: the "
+    "browser reads the extension from that path every time.":
+        "اختار فولدر «{folder}» اللي فكيته من الزيب. سيب الفولدر في مكانه: المتصفح بيقرا الإضافة "
+        "من المسار ده كل مرة.",
+    "Pin the icon": "ثبّت الأيقونة",
+    "Click the puzzle piece in the toolbar, then the pin next to VidGrab.":
+        "دوس على حتة البازل في شريط الأدوات، وبعدها الدبوس اللي جنب VidGrab.",
+    "Type this code in the VidGrab icon": "اكتب الكود ده في أيقونة VidGrab",
+    "Firefox is not covered yet": "فايرفوكس مش مدعوم لسه",
+    "Firefox does not load an unpacked extension the way Chrome does, and VidGrab does not ship a "
+    "signed Firefox build. Nothing to install here yet.":
+        "فايرفوكس مش بيحمّل إضافة غير موقّعة زي كروم، وVidGrab مش بينزل نسخة موقّعة لفايرفوكس. "
+        "مفيش حاجة تتركب هنا دلوقتي.",
+    "Use Chrome, Edge, Brave, Opera or Vivaldi": "استخدم كروم أو إيدج أو بريف أو أوبرا أو فيفالدي",
+    "One of those gets the button on videos today. When a Firefox build exists it will be listed "
+    "here.":
+        "أي واحد من دول بيجيب الزرار على الفيديوهات دلوقتي. ولما تبقى فيه نسخة لفايرفوكس هتلاقيها هنا.",
+
 }

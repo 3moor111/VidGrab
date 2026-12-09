@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>موقع تجريبي - فيديو</title>
+<style>
+  body { margin: 0; font: 15px/1.6 "Segoe UI", Tahoma, system-ui, sans-serif; background: #f4f5f7; color: #14181c; }
+  header { background: #14181c; color: #fff; padding: 10px 18px; font-weight: 700; }
+  nav { background: #fff; border-bottom: 1px solid #e3e5e8; padding: 8px 18px; color: #5b636b; }
+  main { max-width: 760px; margin: 18px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #e3e5e8; border-radius: 12px; overflow: hidden; margin-bottom: 18px; }
+  .player { position: relative; background: #000; }
+  video { display: block; width: 100%; height: auto; }
+  .strip {
+    position: absolute; inset: auto 0 0 0; display: flex; gap: 8px; align-items: center;
+    padding: 8px 10px; background: linear-gradient(transparent, rgba(0,0,0,.72));
+  }
+  .strip button {
+    border: 0; border-radius: 6px; background: rgba(255,255,255,.16); color: #fff;
+    padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  #tlbtn {
+    position: absolute; top: 8px; left: 8px; z-index: 2;
+    border: 0; border-radius: 6px; background: rgba(255,255,255,.18); color: #fff;
+    padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  .muted { color: #5b636b; font-size: 13px; margin: 0 0 14px; }
+  iframe { width: 100%; height: 240px; border: 0; display: block; }
+  .row { display: flex; gap: 8px; margin: 10px 0; }
+  .row button { border: 1px solid #cfd3d8; background: #fff; border-radius: 8px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  #clicks { color: #2e7d52; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>موقع تجريبي</header>
+<main>
+  <div class="card">
+    <div class="player">
+      <video id="real" src="https://www.w3schools.com/html/mov_bbb.mp4?vg=unreadable" controls muted preload="auto"></video>
+    </div>
+  </div>
+  <p class="muted">صفحة VidGrab مش عارف يقرا الفيديو منها.</p>
+</main>
+</body>
+</html>
