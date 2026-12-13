@@ -658,7 +658,7 @@ class TwitterRelayIE(_TwitterIE):
     _TESTS = []
     # FxTwitter's API, under its two domains: if one is blocked or down, the other usually works.
     # A relay that changes or dies only needs its entry here replaced.
-    _RELAYS = ("https://api.fxtwitter.com/status/{id}", "https://api.fixupx.com/status/{id}")
+    _RELAYS = ("https://api.fxtwitter.com/status/{id}",)   # api.fixupx.com stopped resolving (Dec 2026)
 
     def _real_extract(self, url):
         try:
