@@ -32,7 +32,7 @@ from . import (APP_NAME, APP_TITLE, APP_VERSION, TEST_BUILD, bridge, clipboard, 
                 history, install_guide, library,
                i18n, player, updater)
 from .i18n import tr
-from .preview import PlayerPanel
+from .preview import PlayerPanel, poster_parts
 from .theme import (BOARD, BOARD_HOVER, CHROME, BOARD_LINE, BOARD_MUTED, BOARD_TEXT, ERROR_TEXT, FIELD, FIELD_HOVER,
                     FOCUS, GREEN, HEADER, HOVER_PAPER, INK, LINE, LINE_STRONG, LIT, ON_YELLOW, PAPER, PASS,
                     R_CARD, R_CTL, R_SMALL, RED, SELECT, STAGE, STEEL, YELLOW, YELLOW_HOVER, Animator, ColorFade,
@@ -2369,6 +2369,9 @@ class App(ctk.CTk):
     def _ready(self):
         """The window is fully on screen: start the work that would compete with it."""
         self.intro = None
+        if os.environ.get("VIDGRAB_PROFILE"):
+            self._lag_last = time.perf_counter()
+            self.after(100, self._lag_watch)
         self._move_indicator(animate=False)
         if not getattr(self, "welcome", None) or not self.welcome.winfo_exists():
             self.url_entry.focus_set()
@@ -2380,6 +2383,18 @@ class App(ctk.CTk):
         # dozens of widgets made the last loading step several seconds longer
         if install_guide.is_first_run(self.settings):
             self.after(1200, self._guide_if_new)
+
+    def _lag_watch(self):
+        """VIDGRAB_PROFILE only: a heartbeat every 100 ms that reports when the window's thread
+        was blocked (the heartbeat came late). A late beat of 50 ms or more is a visible
+        hitch; this is how the freezes are found and measured, not guessed."""
+        now = time.perf_counter()
+        late = (now - self._lag_last) * 1000 - 100
+        if late >= 50:
+            print(f"[lag] window thread blocked ~{late:.0f} ms (view {self._current})", flush=True)
+            log.warning("window thread blocked ~%.0f ms (view %s)", late, self._current)
+        self._lag_last = time.perf_counter()
+        self.after(100, self._lag_watch)
 
     def _place_window(self, w, h):
         """Centre on the screen's work area. Tk takes the position in real pixels, while
@@ -2949,7 +2964,8 @@ class App(ctk.CTk):
                         "User-Agent": "Mozilla/5.0", **(info.get("thumbnail_headers") or {})})
                     img = Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=10).read())).convert("RGB")
                     img.thumbnail((1280, 720))
-                    self._call(lambda: token == self._preview_token and self._set_thumb(img))
+                    parts = poster_parts(img)      # the player's dimmed copies, made here
+                    self._call(lambda: token == self._preview_token and self._set_thumb(img, parts))
                 except Exception as e:      # the card keeps its placeholder; say why in the log
                     log.info("thumbnail not loaded for %s: %s", url, e)
 
@@ -3014,12 +3030,12 @@ class App(ctk.CTk):
         t = round_corners(t, R_CTL * sc)
         return ctk.CTkImage(light_image=t, dark_image=t, size=(192, 108))
 
-    def _set_thumb(self, img):
+    def _set_thumb(self, img, parts=None):
         first = self._preview_img is None
         self._poster = img
         self._preview_img = self._thumb_image(img)
         self._stop_pulse()
-        self.player_panel.set_poster(img)
+        self.player_panel.set_poster(img, parts)
         if self._thumb_anim:
             self._thumb_anim.cancel()
             self._thumb_anim = None

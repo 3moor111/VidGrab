@@ -1,0 +1,38 @@
+# A Windows build of a branch or pull request, to try a change before it is released.
+#
+# It is built as the TEST copy (vidgrab/__init__.py TEST_BUILD = True, switched on here only, in
+# the runner's checkout): it runs next to the installed VidGrab without touching it, keeps its
+# data in %APPDATA%\VidGrabTest and never updates itself. Nothing is published or released: the
+# folder is attached to the workflow run as an artifact (kept 14 days). release.ps1 and the
+# update channel are not involved.
+name: windows test build
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build it as the test copy
+        shell: pwsh
+        run: |
+          $init = "vidgrab\__init__.py"
+          (Get-Content $init -Raw) -replace '(?m)^TEST_BUILD = False', 'TEST_BUILD = True' | Set-Content $init -NoNewline
+          if (-not (Select-String -Path $init -Pattern '^TEST_BUILD = True' -Quiet)) { throw "TEST_BUILD switch not found" }
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VidGrab-test-build
+          path: dist/VidGrab
+          retention-days: 14

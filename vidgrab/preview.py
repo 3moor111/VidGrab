@@ -202,6 +202,17 @@ class SeekBar(tk.Canvas):
         self.coords(self.knob, xp - r, cy - r, xp + r, cy + r)
 
 
+def poster_parts(img):
+    """(dimmed poster, small copy of it) for PlayerPanel. Pure PIL, safe on any thread: about
+    10 ms for a 1280×720 thumbnail, which the link check now spends on its own thread instead
+    of the window's (it landed while the preview card was opening)."""
+    from PIL import ImageEnhance
+    dim = ImageEnhance.Brightness(img).enhance(0.45)
+    small = dim.copy()
+    small.thumbnail((480, 270))
+    return dim, small
+
+
 def _panel_for(widget):
     """Walk up the master chain to the enclosing PlayerPanel, if any."""
     w = widget
@@ -611,15 +622,13 @@ class PlayerPanel(tk.Frame):
         self.player.open(src, getattr(self, "_current_start", 0.0), False)
         return True
 
-    def _set_poster_src(self, img):
-        """Dim the poster once; keep a small copy to scale from while the player is resizing."""
+    def _set_poster_src(self, img, parts=None):
+        """Dim the poster once; keep a small copy to scale from while the player is resizing.
+        parts: poster_parts(img), made ahead on a worker thread (see there)."""
         self._poster_src, self._poster_dim, self._poster_small = img, None, None
         self._poster_bright = None
         if img is not None:
-            from PIL import ImageEnhance
-            self._poster_dim = ImageEnhance.Brightness(img).enhance(0.45)
-            self._poster_small = self._poster_dim.copy()
-            self._poster_small.thumbnail((480, 270))
+            self._poster_dim, self._poster_small = parts if parts is not None else poster_parts(img)
 
     def _poster_resized(self):
         """Mid-animation: a quick draw from the small copy now, the sharp one once it settles."""
@@ -628,8 +637,8 @@ class PlayerPanel(tk.Frame):
             self.after_cancel(self._poster_hq_job)
         self._poster_hq_job = self.after(140, self._draw_poster)
 
-    def set_poster(self, img):
-        self._set_poster_src(img)
+    def set_poster(self, img, parts=None):
+        self._set_poster_src(img, parts)
         if self.state in ("loading", "error"):
             self._draw_poster()
 
