@@ -181,6 +181,15 @@ def download(url, settings, info):
     return second
 
 
+def log_tail(n=12):
+    """The app's own log for the job that just failed (yt-dlp's warnings and errors)."""
+    try:
+        path = pathlib.Path(engine.app_data_dir()) / "logs" / "vidgrab.log"
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
 def run_job(url, settings, mode, quality):
     out = tempfile.mkdtemp(prefix="vg-site-")
     done = threading.Event()
@@ -204,7 +213,7 @@ def run_job(url, settings, mode, quality):
             return {"ok": True, "mode": mode, "quality": quality, "bytes": size,
                     "secs": round(time.monotonic() - t0, 1)}
         return {"ok": False, "why": engine.clean_error(job.detail) or job.status, "mode": mode,
-                "quality": quality}
+                "quality": quality, "log": log_tail()}
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

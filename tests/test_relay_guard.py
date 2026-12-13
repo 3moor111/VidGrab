@@ -43,3 +43,27 @@ def test_routes_are_bounded():
     for _ in range(streamrelay._ROUTE_CAP + 20):
         streamrelay.wrap("https://cdn.example/x.m3u8", {})
     assert len(streamrelay._routes) <= streamrelay._ROUTE_CAP
+
+
+def test_signed_pieces_get_the_playlists_signature():
+    """Loom signs only the playlist's address; every piece needs the same parameters (yt-dlp's
+    extra_param_to_segment_url). Without them each piece answered 403 and the preview failed."""
+    sig = "Policy=abc&Signature=x%2By&Key-Pair-Id=K1"
+    relay = streamrelay.wrap("https://luna.example/hls/v.m3u8?" + sig, {}, sig)
+    key = _key(relay)
+    text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\nseg-0.ts\nhttps://luna.example/hls/seg-1.ts?n=1\n"
+    out = streamrelay._rewrite_playlist(text, "https://luna.example/hls/v.m3u8?" + sig, key)
+    pieces = [urllib.parse.unquote(ln.split("?u=")[1].split('"')[0])
+              for ln in out.splitlines() if "?u=" in ln]
+    assert len(pieces) == 3
+    for p in pieces:
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(p).query))
+        assert q["Policy"] == "abc" and q["Signature"] == "x+y" and q["Key-Pair-Id"] == "K1", p
+    assert "n=1" in pieces[2]                      # the piece's own parameters are kept
+
+
+def test_an_unsigned_stream_is_left_as_it_was():
+    relay = streamrelay.wrap("https://cdn.example/v.m3u8", {})
+    out = streamrelay._rewrite_playlist("#EXTM3U\nseg-0.ts\n", "https://cdn.example/v.m3u8", _key(relay))
+    piece = urllib.parse.unquote(out.splitlines()[1].split("?u=")[1])
+    assert piece == "https://cdn.example/seg-0.ts"

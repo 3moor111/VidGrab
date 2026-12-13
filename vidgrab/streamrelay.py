@@ -99,15 +99,29 @@ def _relay_url(key: str, url: str) -> str:
     return f"http://127.0.0.1:{_server.server_address[1]}/r/{key}?u={urllib.parse.quote(url, safe='')}"
 
 
+def _with_query(url: str, extra: str) -> str:
+    """`url` with the site's signing parameters added (yt-dlp's extra_param_to_segment_url):
+    Loom signs only its playlist address, and every piece needs the same signature."""
+    if not extra:
+        return url
+    parts = urllib.parse.urlsplit(url)
+    have = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    have.update(urllib.parse.parse_qsl(extra, keep_blank_values=True))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(have)))
+
+
 def _rewrite_playlist(text: str, base: str, key: str) -> str:
+    with _lock:
+        extra = (_routes.get(key) or {}).get("extra", "")
     out = []
     for line in text.splitlines():
         s = line.strip()
         if s and not s.startswith("#"):
-            out.append(_relay_url(key, urllib.parse.urljoin(base, s)))
+            out.append(_relay_url(key, _with_query(urllib.parse.urljoin(base, s), extra)))
         elif 'URI="' in s:       # EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA
             out.append(re.sub(r'URI="([^"]+)"',
-                              lambda m: f'URI="{_relay_url(key, urllib.parse.urljoin(base, m.group(1)))}"', line))
+                              lambda m: f'URI="{_relay_url(key, _with_query(urllib.parse.urljoin(base, m.group(1)), extra))}"',
+                              line))
         else:
             out.append(line)
     return "\n".join(out) + "\n"
@@ -406,8 +420,9 @@ def _ensure():
             threading.Thread(target=_server.serve_forever, daemon=True, name="stream-relay").start()
 
 
-def wrap(url: str, headers: dict) -> str:
-    """A 127.0.0.1 URL that plays `url` through the relay with the given request headers."""
+def wrap(url: str, headers: dict, extra: str = "") -> str:
+    """A 127.0.0.1 URL that plays `url` through the relay with the given request headers.
+    extra: query parameters every piece of an HLS stream needs (see _with_query)."""
     _ensure()
     key = secrets.token_urlsafe(8)
     # Only who-is-asking headers. curl_cffi sends Chrome's own User-Agent, Accept and Sec-Fetch-*
@@ -415,7 +430,7 @@ def wrap(url: str, headers: dict) -> str:
     # navigate) on top makes LuluStream's video server answer 403.
     keep = ("referer", "origin", "cookie", "authorization")
     clean = {k: v for k, v in (headers or {}).items() if k.lower() in keep}
-    _store(key, {"headers": clean, "hosts": set()})
+    _store(key, {"headers": clean, "hosts": set(), "extra": extra or ""})
     return _relay_url(key, url)      # also records the host it was handed out for
 
 def wrap_mega(fmt: dict) -> str:

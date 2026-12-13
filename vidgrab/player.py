@@ -233,7 +233,9 @@ class Player:
                            demuxer_cache_time=0.0, paused_for_cache=False, pause=paused)
         video, audio = src["video"]["url"], src["audio"]["url"] if src["audio"] else None
         props = {}
-        if src.get("relay"):
+        # pieces that need the playlist's signature added (Loom): mpv can't do that, the relay can
+        extra = src["video"].get("extra_param_to_segment_url") or ""
+        if src.get("relay") or extra:
             # file hosts: the relay sends the headers and passes their browser check
             from . import streamrelay
             if src["video"].get("mega_key"):   # encrypted: the relay decrypts it while playing
@@ -241,8 +243,9 @@ class Player:
             elif src["video"].get("abyss_base"):   # its start is encrypted, and it may come in parts
                 video = streamrelay.wrap_abyss(src["video"])
             else:
-                video = streamrelay.wrap(video, src["headers"])
-            audio = audio and streamrelay.wrap(audio, src["headers"])
+                video = streamrelay.wrap(video, src["headers"], extra)
+            audio = audio and streamrelay.wrap(
+                audio, src["headers"], (src["audio"] or {}).get("extra_param_to_segment_url") or "")
             props = {"referrer": "", "http-header-fields": []}
         else:
             h = dict(src["headers"])
