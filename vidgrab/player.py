@@ -93,16 +93,17 @@ def sources(info: dict) -> list[dict]:
     formats = [f for f in info.get("formats") or [] if f.get("url")]
     if not formats and info.get("url"):
         formats = [info]
-    audios = [f for f in formats if _has(f, "acodec") and not _has(f, "vcodec")]
+    audios = [f for f in formats if _has(f, "acodec") and not _has(f, "vcodec") and not engine._res(f)]
     audios.sort(key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0))
     best_audio = audios[-1] if audios else None
-    videos = [f for f in formats if _has(f, "vcodec") and engine._res(f)
+    # a site that names no codec still has a picture when it has a size (engine._is_video)
+    videos = [f for f in formats if engine._is_video(f)
               and "watermark" not in (f.get("format_note") or "").lower()]
     out = []
     for res in sorted({engine._res(f) for f in videos}, reverse=True):
         at = [f for f in videos if engine._res(f) == res]
         # complete files beat split streams, then the cheapest codec, then direct over HLS
-        pick = min(at, key=lambda f: (not _has(f, "acodec") and best_audio is not None, _codec_rank(f),
+        pick = min(at, key=lambda f: (not engine._has_audio(f) and best_audio is not None, _codec_rank(f),
                                       "m3u8" in (f.get("protocol") or ""), -(f.get("fps") or 0),
                                       -(f.get("tbr") or 0)))
         fps = round(pick.get("fps") or 0)
@@ -110,7 +111,7 @@ def sources(info: dict) -> list[dict]:
             "label": f"{res}p" + (str(fps) if fps > 30 else ""),
             "res": res,
             "video": pick,
-            "audio": None if _has(pick, "acodec") else best_audio,
+            "audio": None if engine._has_audio(pick) else best_audio,
             "headers": _headers(pick, info),
         })
     if not out and formats:   # unknown resolution (some file hosts): still playable

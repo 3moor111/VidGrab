@@ -758,6 +758,19 @@ def _size(f, duration) -> float:
     return size or 0
 
 
+def _is_video(f) -> bool:
+    """A format with a picture. yt-dlp writes vcodec "none" for audio-only and leaves it None
+    when the site did not say (Twitch and Kick clips, Streamable, Loom, Imgur): those still
+    have a picture when they have a resolution, and dropping them left only MP3 to choose."""
+    return f.get("vcodec") != "none" and bool(_res(f))
+
+
+def _has_audio(f) -> bool:
+    """Sound in this format. Neither codec named means one ordinary file with both in it."""
+    a = f.get("acodec")
+    return a not in (None, "none") or (a is None and f.get("vcodec") is None)
+
+
 def _is_h264(f) -> bool:
     return (f.get("vcodec") or "").startswith(("avc", "h264"))
 
@@ -766,10 +779,10 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
     """One entry per real resolution of this video, best first, with the size it will download at."""
     formats = info.get("formats") or []
     duration = info.get("duration")
-    videos = [f for f in formats if f.get("vcodec") not in (None, "none") and _res(f)
+    videos = [f for f in formats if _is_video(f)
               and "watermark" not in (f.get("format_note") or "").lower()]
     if not videos:
-        videos = [f for f in formats if f.get("vcodec") not in (None, "none") and _res(f)]
+        videos = [f for f in formats if _is_video(f)]
     audios = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
     if prefer_h264:   # what the download's sort order (acodec:aac, ext:m4a) will pick
         audios.sort(key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0))
@@ -784,7 +797,7 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
             at = [f for f in at if _is_h264(f)]
         pick = max(at, key=lambda f: (f.get("fps") or 0, f.get("tbr") or 0))
         fps = round(pick.get("fps") or 0)
-        has_audio = pick.get("acodec") not in (None, "none")
+        has_audio = _has_audio(pick)
         size = _size(pick, duration) + (0 if has_audio else _size(audio, duration))
         label = f"{res}p" + (str(fps) if fps > 30 else "")
         if (pick.get("dynamic_range") or "SDR") != "SDR":
@@ -795,7 +808,7 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
 
 def _best_video(info: dict, prefer_h264: bool) -> dict:
     """The format a "Best" video download will most likely use (for the preview's details)."""
-    formats = [f for f in info.get("formats") or [] if f.get("vcodec") not in (None, "none") and _res(f)]
+    formats = [f for f in info.get("formats") or [] if _is_video(f)]
     if not formats:
         return info if _res(info) else {}
     top = max(_res(f) for f in formats)

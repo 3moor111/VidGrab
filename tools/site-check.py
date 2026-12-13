@@ -86,9 +86,11 @@ class HeadlessPlayer(player.Player):
         import queue
         mpv = player.load()
         self._mpv = mpv
+        self.said = []                       # mpv's own warnings and errors, for the report
         self.m = mpv.MPV(vo="null", ao="null", input_default_bindings=False, osc=False,
                          keep_open="yes", idle="yes", force_window="no", cache="yes",
-                         ytdl=False, terminal=False)
+                         ytdl=False, terminal=False, loglevel="warn",
+                         log_handler=lambda lvl, comp, msg: self.said.append(f"{comp}: {msg.strip()}"))
         self.on_event = on_event
         self._jobs = queue.Queue()
         threading.Thread(target=self._work, daemon=True, name="mpv-commands").start()
@@ -147,23 +149,39 @@ def preview(url, settings, info):
         if moved:
             return {"ok": True, "label": src["label"], "relay": bool(src.get("relay")), "secs": took}
         why = "mpv could not open the stream" if "error" in events else "it never started playing"
-        return {"ok": False, "why": why, "label": src["label"], "relay": bool(src.get("relay"))}
+        said = [ln for ln in p.said if ln][-3:]
+        v = src["video"]
+        return {"ok": False, "why": why + (": " + " / ".join(said) if said else ""), "label": src["label"],
+                "relay": bool(src.get("relay")), "protocol": v.get("protocol"), "ext": v.get("ext"),
+                "split_audio": bool(src.get("audio"))}
     finally:
         p.close()
 
 
 # --------------------------------------------------------------------------- download
 def download(url, settings, info):
+    """The smallest quality first (quick); when that fails, 720p or the best below it, so the
+    report can say whether the site fails or only that one quality does."""
     vids = info.get("video_options") or []
     if info.get("is_live"):
         return {"ok": None, "why": "live stream: not downloaded in a check"}
     if vids:
         smallest = min(vids, key=lambda o: o.get("res") or 99999)
-        mode, quality = "video", str(smallest.get("res") or "best")
-        if quality == "0":
-            quality = "best"
-    else:
-        mode, quality = "audio", "128"
+        first = run_job(url, settings, "video", str(smallest.get("res") or "best"))
+        if first["ok"]:
+            return first
+        second = run_job(url, settings, "video", "720")
+        second["first_try"] = f"{first['quality']}: {first.get('why', '')}"
+        return second
+    first = run_job(url, settings, "video", "best")       # no sizes known: the app's "Best"
+    if first["ok"]:
+        return first
+    second = run_job(url, settings, "audio", "128")
+    second["first_try"] = f"video best: {first.get('why', '')}"
+    return second
+
+
+def run_job(url, settings, mode, quality):
     out = tempfile.mkdtemp(prefix="vg-site-")
     done = threading.Event()
 
@@ -213,6 +231,8 @@ def table(rows):
             dtxt += f" {dl['quality']} {engine.fmt_bytes(dl['bytes'])}"
         elif dl:
             dtxt += f" {dl.get('why', '')[:70]}"
+        if dl and dl.get("first_try"):
+            dtxt += f" (first try {dl['first_try'][:60]})"
         out.append(f"| {row['name']} | {rtxt} | {ptxt} | {dtxt} |")
     return "\n".join(out)
 
