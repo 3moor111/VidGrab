@@ -6,6 +6,7 @@ read from vendor/mpv. Without it the preview simply isn't offered.
 from __future__ import annotations
 
 import os
+import logging
 import queue
 import re
 import sys
@@ -13,6 +14,7 @@ import threading
 
 from . import engine
 
+log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _mpv = None
 _tried = False
@@ -214,7 +216,9 @@ class Player:
             try:
                 fn()
             except Exception:
-                pass
+                # a refused property or a stream mpv couldn't open: the player carries on with
+                # the next command, but the reason is on record (it was dropped)
+                log.warning("mpv command failed", exc_info=True)
 
     def _later(self, fn):
         self._jobs.put(fn)

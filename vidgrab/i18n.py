@@ -434,6 +434,7 @@ AR = {
     "Something went wrong: {why}": "حدث خطأ: {why}",
     "That file is gone.": "الملف لم يعد موجودًا.",
     "This file has no sound to work on.": "هذا الملف لا يحتوي على صوت.",
+    "This file can't be read.": "تعذّرت قراءة هذا الملف.",
     "Couldn't read how long this file is.": "تعذّرت قراءة مدة الملف.",
     "Split into 2, 3 or 4 parts.": "قسّم إلى ٢ أو ٣ أو ٤ أجزاء.",
     "Pick a level.": "اختر مستوى.",

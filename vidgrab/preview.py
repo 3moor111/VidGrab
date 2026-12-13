@@ -7,6 +7,7 @@ window handle) and without touching the main window.
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 import sys
@@ -29,6 +30,7 @@ FITS = [("Fit", "-1"), ("16:9", "16:9"), ("4:3", "4:3")]
 KEYS = [("Space", "Play / pause"), ("\u2190  \u2192", "Back / forward 5 s"), ("F", "Fullscreen"),
         ("Esc", "Leave fullscreen"), ("M", "Mute"), ("Double-click", "Fullscreen"),
         ("Click", "Play / pause")]
+log = logging.getLogger(__name__)
 STALL_S = 4.0       # playing but the clock has not moved this long: say so
 BAR_H = 84
 
@@ -507,10 +509,7 @@ class PlayerPanel(tk.Frame):
         if not isinstance(s, dict) or s.get(key) == value:
             return
         s[key] = value
-        try:
-            config.save(s)
-        except Exception:
-            pass
+        config.save(s)               # logs its own failure; the choice still holds this run
 
     def _speed_value(self):
         v = self._setting("player_speed", 1.0)
@@ -653,6 +652,11 @@ class PlayerPanel(tk.Frame):
                 self._hide_poster()
                 self._refresh_audio()
         elif name == "error":
+            if self.state not in ("loading", "playing"):
+                # mpv reports a failure of the stream that stop() just closed (Hide, a new
+                # link): it isn't this panel's news any more, and it used to put "won't stream
+                # here" over the next video's poster
+                return
             if self._retry_through_relay():
                 return
             self.state = "error"
@@ -987,8 +991,8 @@ class PlayerPanel(tk.Frame):
         if self.on_close_fullscreen is not None:
             try:
                 self.on_close_fullscreen()
-            except Exception:
-                pass
+            except Exception:        # the panel is restored either way; the app's refit failed
+                log.exception("re-fitting the window after fullscreen failed")
 
     def _any_menu_open(self):
         """True when a speed/quality Chip dropdown is open. The viewable check

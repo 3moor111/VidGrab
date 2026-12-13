@@ -5,11 +5,15 @@ Downloads that were still going when the app closed come back paused: Resume han
 link to the engine, and yt-dlp continues the partial file it left in engine.work_dir.
 """
 import json
+import logging
 import os
+import threading
 
 from . import engine
 from .config import app_data_dir
 from .i18n import tr
+
+log = logging.getLogger(__name__)
 
 LIMIT = 200          # finished downloads kept; unfinished ones are always kept
 _PATH = os.path.join(app_data_dir(), "history.json")
@@ -39,8 +43,11 @@ def load() -> list[tuple[engine.Job, str]]:
     return rows
 
 
-def save(rows) -> None:
-    """rows: (job, badge) in board order (oldest first)."""
+def snapshot(rows) -> list[dict]:
+    """rows: (job, badge) in board order (oldest first) -> what history.json holds.
+
+    Cheap (attribute reads): taken on the window's thread, so the jobs are read while nothing
+    else changes them; the slow part, the disk, is write()'s."""
     rows = list(rows)
     keep = {id(job) for job, _ in [r for r in rows if r[0].finished][-LIMIT:]}
     out = []
@@ -50,10 +57,68 @@ def save(rows) -> None:
         d = {k: getattr(job, k) for k in _FIELDS}
         d["badge"] = badge
         out.append(d)
+    return out
+
+
+def write(out: list[dict]) -> bool:
+    """Write a snapshot whole, atomically (a crash never leaves half a file). False on failure,
+    which is logged: the board stays as it is and the next save tries again."""
     tmp = _PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=1)
         os.replace(tmp, _PATH)
-    except OSError:
-        pass
+        return True
+    except OSError as e:
+        log.warning("could not save the board to %s: %s", _PATH, e)
+        return False
+
+
+def save(rows) -> None:
+    """rows: (job, badge) in board order (oldest first). Writes now, on the calling thread."""
+    write(snapshot(rows))
+
+
+class Writer:
+    """Writes snapshots on a thread of its own, newest first, one at a time.
+
+    Rewriting up to 200 rows on the window's thread took tens of milliseconds on a slow or
+    busy disk (an antivirus scan, a cloud-synced profile) every time a row started or finished:
+    the board stuttered exactly when it changed. Only the newest waiting snapshot is written;
+    older ones are out of date before they reach the disk."""
+
+    def __init__(self, write_fn=None):
+        self._write = write_fn or write
+        self._cond = threading.Condition()
+        self._pending = None
+        self._busy = False
+        self._thread = None
+
+    def submit(self, out: list[dict]) -> None:
+        with self._cond:
+            self._pending = out
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True, name="history-writer")
+                self._thread.start()
+            self._cond.notify()
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while self._pending is None:
+                    self._cond.wait()
+                out, self._pending = self._pending, None
+                self._busy = True
+            try:
+                self._write(out)
+            except Exception:
+                log.exception("saving the board failed")
+            finally:
+                with self._cond:
+                    self._busy = False
+                    self._cond.notify_all()
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until every submitted snapshot is on disk (quitting). False on timeout."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self._pending is None and not self._busy, timeout)

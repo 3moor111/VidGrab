@@ -1,5 +1,6 @@
 """Settings persisted to %APPDATA%\\VidGrab\\settings.json."""
 import json
+import logging
 import os
 
 from . import DATA_DIR_NAME, TEST_BUILD
@@ -39,6 +40,7 @@ DEFAULTS = {
 }
 
 _PATH = os.path.join(app_data_dir(), "settings.json")
+log = logging.getLogger(__name__)
 
 
 def load() -> dict:
@@ -56,8 +58,13 @@ def load() -> dict:
 
 
 def save(settings: dict) -> None:
+    """Write settings.json whole and atomically: a crash or a full disk mid-write used to leave
+    a truncated file, and the next start silently fell back to every default. A failure is
+    logged and the settings stay in memory; the next save tries again."""
+    tmp = _PATH + ".tmp"
     try:
-        with open(_PATH, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(settings, f, indent=2)
-    except OSError:
-        pass
+        os.replace(tmp, _PATH)
+    except (OSError, TypeError, ValueError) as e:
+        log.warning("could not save settings to %s: %s", _PATH, e)

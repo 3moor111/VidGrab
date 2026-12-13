@@ -836,9 +836,21 @@ class BoardRow(ctk.CTkFrame):
         self._fill.current = _mode_pick(LIT)
         self.configure(fg_color=self._fill.current)
         self.refresh()
-        self.after(60, lambda: self._fill.to(self._base()))
+        self._settle_job = self.after(60, self._settle)
+
+    def _settle(self):
+        self._settle_job = None
+        self._fill.to(self._base())
 
     def destroy(self):
+        # a row removed within 60 ms of arriving (Clear finished, a failed link) still had its
+        # settle-in fade queued: it ran on the destroyed row and raised
+        if getattr(self, "_settle_job", None):
+            try:
+                self.after_cancel(self._settle_job)
+            except tk.TclError:
+                pass
+            self._settle_job = None
         if self._bar_job:
             try:
                 self.after_cancel(self._bar_job)
@@ -1036,7 +1048,15 @@ class Board(ctk.CTkFrame):
         self.rows.append(row)
         self.empty.pack_forget()
         if not defer:
-            self.resort(force=True)
+            if self._order and self._order[-1].seq < row.seq and len(self._order) == len(self.rows) - 1:
+                # the newest row always sorts last (seq only grows): pack it under the others
+                # instead of unpacking and re-packing every row on the board for each new link
+                row.pack(fill="x")
+                self._order.append(row)
+                self._sync_idle()
+                self._update_counts()
+            else:
+                self.resort(force=True)
         return row
 
     def commit(self):
@@ -1054,7 +1074,18 @@ class Board(ctk.CTkFrame):
         if not self.rows:
             self.empty.pack(fill="x", padx=20, pady=26)
         self._update_counts()
-        self.after_idle(self._sync_scrollbar)
+        self._sync_idle()
+
+    def _sync_idle(self):
+        """The scrollbar check once the current burst of changes is done. It lays out the
+        whole list (two update_idletasks, ~18 ms with a full board): "Clear finished" on 50
+        rows queued it 50 times, almost a second with the window frozen."""
+        if getattr(self, "_sync_idle_job", None) is None:
+            self._sync_idle_job = self.after_idle(self._sync_idle_run)
+
+    def _sync_idle_run(self):
+        self._sync_idle_job = None
+        self._sync_scrollbar()
 
     def _sync_soon(self):
         if self._sync_job:
@@ -1099,7 +1130,7 @@ class Board(ctk.CTkFrame):
             for r in order:
                 r.pack(fill="x")
             self._order = order
-            self.after_idle(self._sync_scrollbar)
+            self._sync_idle()
         self._update_counts()
 
     def _update_counts(self):
@@ -1110,7 +1141,12 @@ class Board(ctk.CTkFrame):
             n = cats.count(cat)
             if n:
                 parts.append(tr("{n} " + word, n=n))
-        self.counts.configure(text=_visual("  ·  ".join(parts)))
+        text = _visual("  ·  ".join(parts))
+        # called on every poll tick that brought news (up to 60 a second while downloading):
+        # re-configuring a CTkLabel redraws it even when the text is the same
+        if text != getattr(self, "_counts_text", None):
+            self._counts_text = text
+            self.counts.configure(text=text)
 
 
 class _Curtain:
@@ -1699,7 +1735,8 @@ class AskCard(ctk.CTkFrame):
                            text_color=ON_YELLOW, font=f.button, border_color=YELLOW)
         _focusable(go, go.invoke, ON_YELLOW)
         go.pack(side=_R)
-        text_button(bar, T(cancel_text), self._cancel, f).pack(side=_R, padx=_px(10, 0))
+        if cancel_text:      # a notice ("OK" only) has no second button, not an empty one
+            text_button(bar, T(cancel_text), self._cancel, f).pack(side=_R, padx=_px(10, 0))
         self.place(relx=0.5, rely=0.42, anchor="center")
         self.lift()
         # focus sits on the button's canvas, and Tk does not walk up the widget tree for
@@ -1713,7 +1750,8 @@ class AskCard(ctk.CTkFrame):
         if not self.winfo_exists():
             return
         self.destroy()
-        self.on_ok()
+        if self.on_ok is not None:   # a notice's OK only closes it (it raised TypeError here)
+            self.on_ok()
 
     def _cancel(self):
         if self.winfo_exists():
@@ -1835,6 +1873,8 @@ class UpdateCard(ctk.CTkFrame):
 
     def _ease(self):
         self._ease_job = None
+        if getattr(self, "_bar", None) is None:   # failed() took the bar away mid-glide
+            return
         gap = self._target - self._shown_frac
         self._shown_frac = self._target if abs(gap) < 0.002 else self._shown_frac + gap * (0.2 if _animations_on() else 1.0)
         try:
@@ -1845,15 +1885,25 @@ class UpdateCard(ctk.CTkFrame):
         if self._shown_frac != self._target:
             self._ease_job = self.after(motion.FRAME_MS, self._ease)
 
+    def _stop_ease(self):
+        job, self._ease_job = getattr(self, "_ease_job", None), None
+        if job:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
     def installing(self):
         self._waiting = False
         self._target = 1.0
+        self._stop_ease()            # one glide at a time (a second loop ran at double speed)
         self._ease()
         self.title.configure(text=T("Installing"))
         self._set_sub(tr("VidGrab restarts in a moment."))
 
     def failed(self, msg):
         self._waiting = False
+        self._stop_ease()            # its next frame read the bar this sets to None and raised
         self._bar = None
         self.title.configure(text=T("The update didn't finish"))
         self._set_sub(msg, ERROR_TEXT)
@@ -1929,6 +1979,7 @@ class Intro(tk.Canvas):
         self._fonts = {}
         self._job = None
         self._done = None
+        self._finished = False
         self._on_hold = None
         self.t0 = None
         self.vt = 0.0               # virtual time
@@ -2023,6 +2074,16 @@ class Intro(tk.Canvas):
         try:
             self._draw(self.vt)
         except tk.TclError:
+            # the window is closing: nothing left to draw on, but the collector must not stay off
+            import gc
+            gc.enable()
+            return
+        except Exception:
+            # A failed frame used to stop the intro where it was: the sheet covered the window
+            # for good and Python's garbage collector stayed switched off. Log it and hand the
+            # app over without the rest of the animation.
+            log.exception("launch intro failed; skipping to the app")
+            self.finish()
             return
         if self.vt < self.END:
             self._job = self.after(16, self._frame)
@@ -2135,8 +2196,14 @@ class Intro(tk.Canvas):
         import gc
         gc.enable()
         done, self._done = self._done, None
-        self.destroy()
-        self.app.update_idletasks()
+        if self._finished:
+            return
+        self._finished = True
+        try:
+            self.destroy()
+            self.app.update_idletasks()
+        except tk.TclError:
+            return                      # the window went first
         if done:
             done()
 
@@ -2193,6 +2260,10 @@ class App(ctk.CTk):
         self._video_opts: list[dict] = []   # real qualities of the checked link
         self._audio_opts: list[dict] = []
         self._probed_url = None
+        # the checked link's thumbnail address, kept with its download row in the library;
+        # "" until the check finds one (pressing Download before it did raised AttributeError
+        # here, so the button seemed to do nothing)
+        self._poster_url = ""
         self._typing_after = None
         self._preview_img = None
         self._preview_token = 0
@@ -2263,10 +2334,19 @@ class App(ctk.CTk):
             self._ready()
 
     def _build_step(self, steps, i):
-        steps[i]()
-        if self.intro:
-            tk.Misc.lift(self.intro)       # new top-level children (player, cards) stay under it
-        self.update()                      # draw this part now, hidden under the intro
+        try:
+            steps[i]()
+        except Exception:
+            # A step that raised used to stop the build here: the intro's loading line waited
+            # for the rest forever and covered a window that never appeared. Log it and go on,
+            # so the window opens (with that part missing) and the failure is on record.
+            log.exception("building the window failed at step %d", i)
+        try:
+            if self.intro:
+                tk.Misc.lift(self.intro)   # new top-level children (player, cards) stay under it
+            self.update()                  # draw this part now, hidden under the intro
+        except tk.TclError:
+            return                         # the window was closed while it was being built
         if not self.intro:
             return
         if i == 0:
@@ -2463,8 +2543,29 @@ class App(ctk.CTk):
                 self.player_panel.exit_fullscreen()
             self.player_panel.pause()
         self._move_indicator(animate=prev is not None)
+        if getattr(self, "_focus_job", None):
+            self.after_cancel(self._focus_job)
+            self._focus_job = None
         if name == "Download":
-            self.after(50, self.url_entry.focus_set)
+            self._focus_job = self.after(50, self._focus_link)
+
+    def _focus_link(self):
+        """The link box takes the keyboard after a switch to Download, if that is still where
+        the user is. Unconditional, a quick switch on to another tab within 50 ms sent the
+        typing to the hidden link box, and an open question card lost its Enter/Esc keys."""
+        self._focus_job = None
+        if self._current != "Download" or getattr(self, "intro", None):
+            return
+        ask = getattr(self, "_ask", None)
+        if ask is not None and ask.winfo_exists():
+            return
+        panel = getattr(self, "player_panel", None)
+        if panel is not None and panel.fullscreen:
+            return
+        try:
+            self.url_entry.focus_set()
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------ download view
     def _build_download(self, v):
@@ -2799,6 +2900,7 @@ class App(ctk.CTk):
         self._preview_token += 1
         token = self._preview_token
         self._play_srcs, self._poster = [], None
+        self._poster_url = ""          # never the previous link's thumbnail
         self._show_stub(tr("Checking the link…"), "", None, error=False, loading=True)
         settings = dict(self.settings, playlist=self.playlist_var.get())
         self._probe_settings = settings
@@ -2837,7 +2939,10 @@ class App(ctk.CTk):
             # show title and qualities now; the thumbnail follows when it arrives
             self._call(lambda: token == self._preview_token and self._preview_ok(info, None, srcs))
             if info.get("thumbnail"):
-                self._poster_url = info["thumbnail"]      # the library caches it with the row
+                thumb_url = info["thumbnail"]
+                # the library caches it with the row; set on the window's thread and only for
+                # the link still being previewed (a slow check used to tag the next link)
+                self._call(lambda: token == self._preview_token and setattr(self, "_poster_url", thumb_url))
                 try:
                     from PIL import Image
                     req = urllib.request.Request(info["thumbnail"], headers={
@@ -2845,8 +2950,8 @@ class App(ctk.CTk):
                     img = Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=10).read())).convert("RGB")
                     img.thumbnail((1280, 720))
                     self._call(lambda: token == self._preview_token and self._set_thumb(img))
-                except Exception:
-                    pass
+                except Exception as e:      # the card keeps its placeholder; say why in the log
+                    log.info("thumbnail not loaded for %s: %s", url, e)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -3158,6 +3263,7 @@ class App(ctk.CTk):
         self._stop_pulse()
         self._video_opts, self._audio_opts, self._play_srcs = [], [], []
         self._probed_url, self._poster = None, None
+        self._poster_url = ""
         self._last_urls = URL_RE.findall(self.url_entry.get())
         self._on_format(self.format_btn.get(), save=False)
         if not self.stub_wrap.winfo_manager():
@@ -3754,8 +3860,9 @@ class App(ctk.CTk):
     def _save_history(self, force=False):
         """Write the board when a row starts, stops, finishes or goes away; progress every 15 s.
 
-        The file is rewritten whole (up to 200 rows), on the UI thread: every 5 s was more
-        disk work than a progress percentage is worth."""
+        The rows are read here, on the UI thread (a cheap copy); the file is written by
+        history.Writer on its own thread, so a slow disk no longer stalls the window. force
+        (quitting, restarting) writes now and waits for any write already under way."""
         if not hasattr(self, "_history_shape"):
             return
         shape = self._board_shape()
@@ -3763,7 +3870,15 @@ class App(ctk.CTk):
         busy = any(not r.job.finished and r.job.status != "paused" for r in self.board.rows)
         if force or shape != self._history_shape or (busy and now - self._history_saved > 15):
             self._history_shape, self._history_saved = shape, now
-            history.save((r.job, r.badge) for r in self.board.rows)
+            out = history.snapshot((r.job, r.badge) for r in self.board.rows)
+            writer = getattr(self, "_history_writer", None)
+            if writer is None:
+                writer = self._history_writer = history.Writer()
+            if force:
+                writer.flush()          # an older snapshot must not land after this one
+                history.write(out)
+            else:
+                writer.submit(out)
 
     # ------------------------------------------------------------------ library
     def _open_library(self):
@@ -4158,6 +4273,13 @@ class App(ctk.CTk):
     def _call(self, fn):
         self._events.put(("call", fn))
 
+    def report_callback_exception(self, exc, val, tb):
+        """A button, binding or timer that raised: Tk prints the traceback to stderr, which the
+        windowed build doesn't have, so the failure vanished. Log it (logs/app.log)."""
+        log.error("window callback failed", exc_info=(exc, val, tb))
+        if sys.stderr is not None:
+            super().report_callback_exception(exc, val, tb)
+
     def _poll(self):
         """Apply what the download threads reported. Never lets one failing update stop the
         loop: if it did, every row would freeze where it was (a finished file still 'downloading')."""
@@ -4336,7 +4458,9 @@ class App(ctk.CTk):
         self._ask = AskCard(self, title, body, ok_text, cancel_text, on_ok, code=code)
 
     def _on_close(self):
-        active = [r for r in self.rows.values() if not r.job.finished and r.job.status != "paused"]
+        # getattr: the window can be closed while it is still being built, before the board exists
+        active = [r for r in getattr(self, "rows", {}).values()
+                  if not r.job.finished and r.job.status != "paused"]
         if active:
             self._confirm(
                 APP_NAME,
@@ -4381,7 +4505,29 @@ class App(ctk.CTk):
         self.destroy()
 
 
+def _setup_logging():
+    """Send the app's own log (warnings and failures, and every exception a window callback
+    raises) to %APPDATA%\\VidGrab\\logs\\app.log. Nothing was configured before: in the
+    windowed build there is no console, so those messages and tracebacks went nowhere and a
+    button that "did nothing" left no trace. VIDGRAB_DEBUG=1 adds the info-level lines."""
+    import logging.handlers
+    root = logging.getLogger("vidgrab")
+    if root.handlers:
+        return
+    root.setLevel(logging.INFO if os.environ.get("VIDGRAB_DEBUG") else logging.WARNING)
+    try:
+        folder = os.path.join(config.app_data_dir(), "logs")
+        os.makedirs(folder, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(os.path.join(folder, "app.log"), maxBytes=1 << 20,
+                                                       backupCount=2, encoding="utf-8", delay=True)
+    except OSError:
+        return                        # no log file: messages still reach a console if there is one
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(handler)
+
+
 def run():
+    _setup_logging()
     App().mainloop()
 
 
@@ -4391,6 +4537,17 @@ def run():
 # re-bound to the visible items, so narrowing the list never lays the list out again.
 
 PAGE = 40                      # rows built at a time; "show more" adds another page
+
+
+_BLANK_TILE = None
+
+
+def _blank_tile():
+    global _BLANK_TILE
+    if _BLANK_TILE is None:
+        from PIL import Image
+        _BLANK_TILE = ctk.CTkImage(Image.new("RGBA", (4, 4), (0, 0, 0, 0)), size=(104, 58))
+    return _BLANK_TILE
 
 
 class LibraryRow(ctk.CTkFrame):
@@ -4444,7 +4601,10 @@ class LibraryRow(ctk.CTkFrame):
         if img is not None:
             self.tile.configure(image=img, text="")
         else:
-            self.tile.configure(image=None, text=(item.badge if item is not None else ""))
+            # CTkLabel ignores image=None: a row re-bound to an item without a picture kept the
+            # previous item's thumbnail (and Tk kept pointing at it after the cache let it go).
+            # A clear picture the tile's size takes its place; the badge text sits over it.
+            self.tile.configure(image=_blank_tile(), text=(item.badge if item is not None else ""))
 
     @staticmethod
     def _state_word(item):
@@ -4768,14 +4928,20 @@ class AudioLabView(ctk.CTkFrame):
         self.open_btn.pack_forget()
         self.bar.pack_forget()
         ff = engine.find_ffmpeg()
-        if not ff:
+        if not ff:      # said now, not only after the user presses the button
+            self._say(tr("ffmpeg is needed for this and could not be found."), error=True)
             return
         # read the length off the window's thread, and learn which formats this ffmpeg can write
         def work():
             try:
                 meta = audiolab.info(ff, path)
                 fmts = self._formats or audiolab.available_formats(ff)
-            except Exception:
+            except Exception as e:
+                # it used to stop here without a word: the file looked chosen but nothing
+                # about it ever appeared
+                log.warning("reading %s for the audio lab failed: %s", path, e)
+                self.app._call(lambda: path == self.path and self._say(
+                    tr("This file can't be read."), error=True))
                 return
             self.app._call(lambda: self._file_ready(path, meta, fmts))
         threading.Thread(target=work, daemon=True).start()

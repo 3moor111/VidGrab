@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import sys
 import time
@@ -10,6 +11,8 @@ import tkinter as tk
 import customtkinter as ctk
 
 from . import motion
+
+log = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- tokens
 # (light, dark) pairs; single strings are the same in both modes.
@@ -228,6 +231,14 @@ class Animator:
                 self._cost.append(((t1 - now) * 1000, (time.perf_counter() - t1) * 1000))
         except tk.TclError:          # widget went away mid-animation
             return
+        except Exception:
+            # A step that raised used to end the animation without done(): whatever done()
+            # resets (an "animating" flag the next click checks) stayed set, and the button or
+            # key that waits for it stopped answering until the app was restarted. Log the
+            # bug, skip the remaining frames and still finish.
+            log.exception("animation %r failed at p=%.2f", self.name or "?", p)
+            self._finish()
+            return
         if self.cancelled:           # a click handled while settling turned it round
             return
         if _PROFILE:
@@ -251,6 +262,17 @@ class Animator:
                       flush=True)
             if self.done:
                 self.done()
+
+    def _finish(self):
+        self.job = None
+        if self.cancelled or not self.done:
+            return
+        try:
+            self.done()
+        except tk.TclError:
+            pass                     # widget went away
+        except Exception:
+            log.exception("animation %r: done() failed after a failed frame", self.name or "?")
 
     def cancel(self):
         self.cancelled = True
