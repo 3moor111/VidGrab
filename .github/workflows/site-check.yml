@@ -16,6 +16,10 @@ on:
         description: "Windows too runs the newest yt-dlp instead of the pinned one"
         type: boolean
         default: false
+      x_probe:
+        description: "TEMPORARY: also print the shape of X's answers for X links"
+        type: boolean
+        default: false
       links:
         description: "Links to check instead of the list, with spaces between them. They are masked in the log and never written to the summary or an artifact."
         required: false
@@ -94,6 +98,12 @@ jobs:
       - name: Check the links that were sent
         if: github.event.inputs.links != ''
         run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private --detail
+      - name: "TEMPORARY: X probe"
+        if: github.event.inputs.links != '' && github.event.inputs.x_probe == 'true' && runner.os == 'Linux'
+        run: |
+          for u in $(jq -r .inputs.links "$GITHUB_EVENT_PATH"); do
+            case "$u" in *x.com/*|*twitter.com/*) X_LINK="$u" python tools/x-probe.py ;; esac
+          done
       - name: Check every site
         if: github.event.inputs.links == ''
         env:
