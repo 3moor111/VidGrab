@@ -169,32 +169,42 @@ def fresh_look(url, settings):
     import urllib.request
     from curl_cffi import requests as creq
     yt_dlp = engine._ytdlp()
+    from yt_dlp.networking.impersonate import ImpersonateTarget
     out = {}
 
     def look():
-        ydl = yt_dlp.YoutubeDL({"quiet": True, "skip_download": True, "js_runtimes": engine.JS_RUNTIMES})
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        ydl = yt_dlp.YoutubeDL({"quiet": True, "skip_download": True, "js_runtimes": engine.JS_RUNTIMES,
+                                "impersonate": ImpersonateTarget()})     # as engine.probe does
         extractors.register(ydl)
         info = ydl.extract_info(url, download=False, ie_key=extractors.ie_for(url))
         f = info["requested_formats"][0] if info.get("requested_formats") else info
         return ydl, f["url"], dict(f.get("http_headers") or {})
 
-    def relayish(h):
-        return {k: v for k, v in h.items() if k.lower() in ("referer", "origin", "cookie")}
+    def relayish(h, also=()):
+        return {k: v for k, v in h.items() if k.lower() in ("referer", "origin", "cookie", *also)}
     ways = {
-        "ydl all": lambda ydl, u, h: ydl.urlopen(yt_dlp.networking.Request(u, headers=h)).status,
+        "ydl as download": lambda ydl, u, h: ydl.urlopen(yt_dlp.networking.Request(
+            u, headers=h, extensions={"impersonate": ImpersonateTarget()})).status,
+        "chrome relay+lang": lambda ydl, u, h: creq.get(
+            u, headers=relayish(h, ("accept-language",)), impersonate="chrome", timeout=15).status_code,
+        "chrome relay+lang+cookies": lambda ydl, u, h: creq.get(
+            u, headers={**relayish(h, ("accept-language",)),
+                        "Cookie": ydl.cookiejar.get_cookie_header(u) or ""}, impersonate="chrome",
+            timeout=15).status_code,
         "urllib all": lambda ydl, u, h: urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=15).status,
         "chrome all": lambda ydl, u, h: creq.get(u, headers=h, impersonate="chrome", timeout=15).status_code,
         "chrome relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), impersonate="chrome", timeout=15).status_code,
         "plain curl relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), timeout=15).status_code,
-        "ydl all twice": lambda ydl, u, h: [ydl.urlopen(yt_dlp.networking.Request(u, headers=h)).status
-                                            for _ in range(2)],
+
     }
     for name, way in ways.items():
         try:
             ydl, u, h = look()
             out[name] = way(ydl, u, h)
-            if name == "ydl all":
+            if name == "ydl as download":
                 out["sent"] = sorted(h)
+                out["shape"] = u.split("?")[0].rsplit("/", 1)[-1]
         except Exception as e:      # noqa: BLE001 - reported
             out[name] = str(getattr(e, "status", "") or getattr(e, "code", "") or type(e).__name__)
     return out
