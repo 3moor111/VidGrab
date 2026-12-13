@@ -30,3 +30,12 @@ def test_page_scanner_asks_plainly_first(monkeypatch):
     except extractors.ExtractorError:
         pass
     assert calls == [None, True]
+
+
+def test_phone_engine_finds_blocked_hosts_too():
+    """vidara.to is blocked by name by an Egyptian provider: the phone's engine asks
+    DNS-over-HTTPS when its own lookup fails, before anything opens a connection."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "android/app/src/main/python/vg_server.py").read_text("utf-8")
+    assert "dnsfix.install()" in src
+    assert src.index("dnsfix.install()") < src.index("from vidgrab import engine")

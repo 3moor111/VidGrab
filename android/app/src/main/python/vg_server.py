@@ -67,6 +67,10 @@ def emit(obj):
         print("EV " + line[:1500], file=sys.stderr, flush=True)
 
 
+from vidgrab import dnsfix  # noqa: E402
+# Some providers answer "no such site" for file hosts they block by name (vidara.to in Egypt):
+# when the phone's own lookup fails, ask a public DNS-over-HTTPS resolver, as the desktop app does.
+dnsfix.install()
 from vidgrab import engine, i18n, player  # noqa: E402
 
 

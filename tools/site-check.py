@@ -297,7 +297,10 @@ def x_relays(url):
     import urllib.request
     twid = extractors.TwitterRelayIE._match_valid_url(url).group("id")
     out = []
-    for template in extractors.TwitterRelayIE._RELAYS:
+    templates = list(extractors.TwitterRelayIE._RELAYS) + [
+        t for t in ("https://api.vxtwitter.com/i/status/{id}", "https://api.fxtwitter.com/i/status/{id}")
+        if t not in extractors.TwitterRelayIE._RELAYS]
+    for template in templates:
         host = re.sub(r"^https?://([^/]+).*", r"\1", template)
         req = urllib.request.Request(template.format(id=twid),
                                      headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
@@ -314,9 +317,14 @@ def x_relays(url):
         except ValueError:
             out.append(f"relay {host}: HTTP {status}, not JSON: {body[:120]!r}")
             continue
+        if isinstance(data, dict) and "media_extended" in data:          # vxtwitter's shape
+            out.append(f"relay {host}: HTTP {status} keys={sorted(data)[:12]} "
+                       f"media={[m.get('type') for m in data.get('media_extended') or []]} "
+                       f"sensitive={data.get('possibly_sensitive')}")
+            continue
         tweet = data.get("tweet") if isinstance(data, dict) else None
         media = ((tweet or {}).get("media") or {})
-        out.append(f"relay {host}: HTTP {status} code={data.get('code')} message={data.get('message')!r} "
+        out.append(f"relay {host}: HTTP {status} code={data.get('code')} message={data.get('message') or data.get('error')!r} "
                    f"tweet={'yes' if tweet else 'no'} media keys={sorted(media)} "
                    f"all={[m.get('type') for m in media.get('all') or []]} "
                    f"videos={[m.get('type') for m in media.get('videos') or []]} "
