@@ -17,7 +17,7 @@ For each link, three separate answers, each with the real reason when it fails:
 
 The links file: `Name | url` per line; blank lines and lines starting with # are ignored.
 Writes a Markdown table to stdout (and to $GITHUB_STEP_SUMMARY when it is set) and the raw
-results as JSON next to it with --json. Exit code 1 when any link fails to be read.
+results as JSON next to it with --json. With --strict, exit code 1 when any link fails to be read.
 """
 from __future__ import annotations
 
@@ -254,6 +254,9 @@ def main(argv):
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--only", default="", help="only names containing this (case-insensitive)")
     ap.add_argument("--json", default="")
+    ap.add_argument("--strict", action="store_true",
+                    help="exit 1 when any link can't be read (off by default: sites that block data "
+                         "centres would make every run red)")
     a = ap.parse_args(argv[1:])
 
     links = []
@@ -299,7 +302,7 @@ def main(argv):
             f.write("## Sites\n\n" + md + "\n" + summary)
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
-    return 0 if read_ok == len(rows) else 1
+    return 1 if a.strict and read_ok < len(rows) else 0
 
 
 if __name__ == "__main__":
