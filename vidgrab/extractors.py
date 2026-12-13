@@ -163,7 +163,8 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
     IE_NAME = "LuluStream"
     _MIRRORS = ("lplaygo.com", "luluvdo.com")
     _VALID_URL = (
-        r"https?://(?:www\.)?(?P<host>(?:lulu[a-z]*|lplaygo?)\.[a-z]{2,6})/(?:e/|d/|v/)?"
+        # lulustream.com, luluvdo.com, lplaygo.com, luplaylu.com, ...: the mirrors keep changing
+        r"https?://(?:www\.)?(?P<host>(?:lulu[a-z]*|lu[a-z]{0,8}lu|lplaygo?)\.[a-z]{2,6})/(?:e/|d/|v/)?"
         r"(?P<id>[a-zA-Z0-9]{8,16})(?=[/?#.]|$)"
     )
 
@@ -588,7 +589,15 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
 
     def _real_extract(self, url):
         video_id = self._generic_id(url)
-        webpage, urlh = self._download_webpage_handle(url, video_id, headers=_UA_PAGE_HEADERS, impersonate=True)
+        # Ask as a plain client first: the stream links a page hands out are often signed for the
+        # client that asked, and the download of a page found here is a plain request too (only
+        # known file hosts are downloaded as a browser, engine.build_options). A page that refuses
+        # plain clients (a browser check) is asked again as a browser.
+        try:
+            webpage, urlh = self._download_webpage_handle(url, video_id, headers=_UA_PAGE_HEADERS)
+        except ExtractorError:
+            webpage, urlh = self._download_webpage_handle(
+                url, video_id, "Downloading webpage as a browser", headers=_UA_PAGE_HEADERS, impersonate=True)
         page_url = urlh.url
         if AbyssIE.is_player(webpage):
             return AbyssIE._info_from_player(self, webpage, page_url, video_id, url)

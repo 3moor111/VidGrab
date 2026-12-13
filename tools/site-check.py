@@ -291,6 +291,39 @@ def table(rows):
     return "\n".join(out)
 
 
+def x_relays(url):
+    """What X's public relays answer for a post the app couldn't read (for --detail)."""
+    import urllib.error
+    import urllib.request
+    twid = extractors.TwitterRelayIE._match_valid_url(url).group("id")
+    out = []
+    for template in extractors.TwitterRelayIE._RELAYS:
+        host = re.sub(r"^https?://([^/]+).*", r"\1", template)
+        req = urllib.request.Request(template.format(id=twid),
+                                     headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                status, body = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, body = e.code, e.read()
+        except Exception as e:          # noqa: BLE001 - reported
+            out.append(f"relay {host}: {type(e).__name__}: {e}")
+            continue
+        try:
+            data = json.loads(body)
+        except ValueError:
+            out.append(f"relay {host}: HTTP {status}, not JSON: {body[:120]!r}")
+            continue
+        tweet = data.get("tweet") if isinstance(data, dict) else None
+        media = ((tweet or {}).get("media") or {})
+        out.append(f"relay {host}: HTTP {status} code={data.get('code')} message={data.get('message')!r} "
+                   f"tweet={'yes' if tweet else 'no'} media keys={sorted(media)} "
+                   f"all={[m.get('type') for m in media.get('all') or []]} "
+                   f"videos={[m.get('type') for m in media.get('videos') or []]} "
+                   f"sensitive={(tweet or {}).get('possibly_sensitive')}")
+    return out
+
+
 def secret_parts(urls):
     """What --private keeps out of the output: each whole link, and every piece of it that names
     the file (path parts, MEGA's key after #), longest first so a part never hides half a word."""
@@ -343,6 +376,8 @@ def main(argv):
     def say(text):
         for part in hide:
             text = text.replace(part, "…")
+        if a.private:   # a stream's own address is signed for this one file: keep it out too
+            text = re.sub(r"https?://[^\s\"'<>]+", "<address>", text)
         return text
 
     settings = dict(config.DEFAULTS)
@@ -375,6 +410,9 @@ def main(argv):
         if a.detail:
             for r in RAW:
                 print(say("   raised: " + r), flush=True)
+            if not rd["ok"] and extractors.TwitterRelayIE.suitable(url):
+                for line in x_relays(url):
+                    print(say("   " + line), flush=True)
         rows.append(row)
 
     md = say(table(rows))
