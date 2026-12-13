@@ -6,6 +6,11 @@ name: site check
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Only sites whose name contains this (empty: all)"
+        required: false
+        default: ""
   push:
     paths: ["tools/site-check.py", "tools/site-links.txt", ".github/workflows/site-check.yml",
             "vidgrab/engine.py", "vidgrab/extractors.py", "vidgrab/player.py", "vidgrab/streamrelay.py",
@@ -27,7 +32,9 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q libmpv2 ffmpeg >/dev/null
       - run: pip install -q -r requirements.txt
       - name: Check every site
-        run: python tools/site-check.py tools/site-links.txt --json site-results.json
+        env:
+          ONLY: ${{ github.event.inputs.only }}
+        run: python tools/site-check.py tools/site-links.txt --json site-results.json --only "$ONLY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

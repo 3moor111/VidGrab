@@ -172,6 +172,7 @@ def download(url, settings, info):
             return first
         second = run_job(url, settings, "video", "720")
         second["first_try"] = f"{first['quality']}: {first.get('why', '')}"
+        second["first_log"] = first.get("log", [])
         return second
     first = run_job(url, settings, "video", "best")       # no sizes known: the app's "Best"
     if first["ok"]:
