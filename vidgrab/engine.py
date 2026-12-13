@@ -591,8 +591,11 @@ class DownloadManager:
                 opts["impersonate"] = ImpersonateTarget()
         else:
             # Plain file links come down in 10 MB ranges: some CDNs (Bilibili's) refuse a request
-            # for the whole file with "403 Forbidden", and others throttle it.
-            opts["http_chunk_size"] = 10 << 20
+            # for the whole file with "403 Forbidden", and others throttle it. Not yt-dlp's own
+            # http_chunk_size: that also reaches the pieces of DASH streams that are byte ranges
+            # of one file (VK's low qualities), where yt-dlp asks past the piece's end ("Conflicting
+            # range") and the download ends empty. parallel.py applies it to whole files only.
+            opts["vidgrab_chunk_size"] = 10 << 20
             if job.gentle:
                 opts["concurrent_fragment_downloads"] = 2
         browser = s.get("cookies_browser", "None")

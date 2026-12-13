@@ -62,3 +62,26 @@ def test_audio_only_stays_audio_only():
 def test_a_file_with_no_size_at_all_still_has_nothing_to_choose():
     bare = {"formats": [{"format_id": "0", "url": "https://x/f.mp4", "ext": "mp4"}]}
     assert engine.video_options(bare, True) == []      # the app offers "Best" for these
+
+
+# ---- VK's low qualities came down empty: "Conflicting range" ----------------------------------
+def test_the_range_size_reaches_whole_files_only():
+    """http_chunk_size was a global yt-dlp option, so it also applied to DASH pieces that are
+    byte ranges of one file (VK 144p): yt-dlp then asked past the piece's end and gave up with
+    an empty file. The size is now VidGrab's own option, applied by the whole-file downloader."""
+    from vidgrab import parallel
+    whole = {"url": "https://x/v.mp4", "http_headers": {"User-Agent": "UA"}}
+    got = parallel.whole_file_chunks(whole, 10 << 20)
+    assert got["downloader_options"]["http_chunk_size"] == 10 << 20
+    assert "downloader_options" not in whole                     # the format itself is untouched
+    piece = {"url": "https://x/v.mp4", "http_headers": {"Range": "bytes=0-855"}}
+    assert parallel.whole_file_chunks(piece, 10 << 20) is piece
+    own = {"url": "https://x/v.mp4", "downloader_options": {"http_chunk_size": 1 << 20}}
+    assert parallel.whole_file_chunks(own, 10 << 20) is own      # YouTube sets its own
+    assert parallel.whole_file_chunks(whole, None) is whole
+
+
+def test_yt_dlps_global_chunk_size_is_not_set():
+    import inspect
+    src = inspect.getsource(engine.DownloadManager.build_options)
+    assert '"http_chunk_size"' not in src and '"vidgrab_chunk_size"' in src
