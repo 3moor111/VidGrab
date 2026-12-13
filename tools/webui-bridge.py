@@ -17,6 +17,7 @@ import os
 import queue
 import sys
 import tempfile
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -48,7 +49,10 @@ def main():
     def probe(url, s, *a, **kw):
         if "example.com" not in url:
             return real_probe(url, s, *a, **kw)
-        return {"title": "Sample video — رحلة إلى الأقصر", "domain": "example.com", "uploader": "VidGrab test",
+        if "slow" in url:                 # a link that takes a while to read
+            time.sleep(2.5)
+        thumb = {"thumbnail": "https://example.com/thumb/" + ("blue" if "blue" in url else "red")} if "thumb" in url else {}
+        return {**thumb, "title": "Sample video — رحلة إلى الأقصر", "domain": "example.com", "uploader": "VidGrab test",
                 "duration": 245, "width": 1920, "height": 1080, "fps": 30, "vcodec": "H.264",
                 "best_size": 52_000_000, "audio_source_kbps": 160,
                 "video_options": [{"label": "1080p", "res": 1080, "size": 52_000_000},
@@ -58,6 +62,15 @@ def main():
     engine.probe = probe
 
     api = webapp.Api()
+
+    def fetch_thumb(url, headers):       # a plain coloured picture for the example.com thumbnails
+        from PIL import Image
+        import base64
+        import io
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 180), (40, 90, 220) if url.endswith("blue") else (220, 40, 40)).save(buf, "JPEG")
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    api._fetch_thumb = fetch_thumb
     events: "queue.Queue[list]" = queue.Queue()
     errors: list = []
     api._send = lambda batch: events.put(batch)

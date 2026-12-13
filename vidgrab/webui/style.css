@@ -248,6 +248,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .poster { position: absolute; inset: 0; display: grid; place-items: center; transition: opacity 200ms; }
 .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 260ms; }
 .poster img.on { opacity: 1; }
+.stub.loading .poster img, .stub.error .poster img { opacity: 0; visibility: hidden; transition: none; }
 .poster .spinner { position: relative; opacity: 0; transition: opacity 200ms; }
 .stub.loading .poster .spinner { opacity: 1; }
 .playbadge { position: relative; width: 42px; height: 42px; border-radius: 50%; background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity 200ms, transform 260ms var(--ease-out); }
@@ -512,6 +513,35 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .welcome-dir { display: flex; align-items: center; gap: 10px; background: var(--field); border-radius: var(--r-ctl); padding: 12px 14px; margin: 14px 0 6px; }
 .welcome-dir .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; unicode-bidi: plaintext; }
 .guide { width: min(640px, calc(100vw - 60px)); }
+
+/* --------------------------------------------------------------------------- what's new */
+.whatsnew { width: min(760px, calc(100vw - 60px)); }
+.whatsnew .sh-body { overflow-y: auto; }
+.wn-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+.wn-card {
+  background: var(--paper); border-radius: var(--r-card); padding: 10px 10px 14px; box-shadow: inset 0 0 0 1px var(--line);
+  opacity: 0; transform: translateY(10px); animation: wn-in 420ms var(--ease-out) forwards;
+}
+.wn-card b { display: block; margin: 12px 6px 4px; font: 600 16px/1.25 "Barlow", "Segoe UI", sans-serif; }
+.wn-card p { margin: 0 6px; color: var(--steel); font-size: 14px; line-height: 1.4; }
+.wn-art { border-radius: 10px; background: var(--board); overflow: hidden; }
+.wn-art svg { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; }
+.wn-art .a-d { fill: var(--board-hover); }
+.wn-art .a-l2 { fill: var(--board-track); }
+.wn-art .a-l2f { fill: var(--board-track); }
+.wn-art .a-m { fill: var(--board-muted); opacity: .45; }
+.wn-art .a-t { fill: var(--board-text); }
+.wn-art .a-y { fill: var(--yellow); }
+.wn-art .a-k { fill: var(--on-yellow); }
+.wn-art .a-yi { color: var(--yellow); }
+.wn-art .a-sy { fill: none; stroke: var(--yellow); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.wn-art .a-sk { fill: none; stroke: var(--on-yellow); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.wn-art .a-sl { fill: none; stroke: var(--board-muted); stroke-opacity: .5; stroke-width: 1.5; }
+.wn-art .a-st { fill: none; stroke: var(--board-text); stroke-width: 2; stroke-dasharray: 4 4; }
+.wn-art .a-tx { fill: var(--board-text); font: 700 16px/1 "Barlow", "Segoe UI", sans-serif; text-anchor: middle; }
+@keyframes wn-in { to { opacity: 1; transform: none; } }
+.still .wn-card { opacity: 1; transform: none; }
+@media (max-width: 760px) { .wn-grid { grid-template-columns: minmax(0, 1fr); } }
 .bchips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
 .bchips button { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--field); font: 500 14px/1 "Barlow"; transition: background var(--t-fast), color var(--t-fast); }
 .bchips button:hover { background: var(--field-hover); }

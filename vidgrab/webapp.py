@@ -537,7 +537,7 @@ class Api:
             "settings": {k: s.get(k) for k in (
                 "download_dir", "mode", "video_quality", "audio_bitrate", "concurrent", "prefer_h264",
                 "embed_thumbnail", "cookies_browser", "appearance", "language", "check_updates",
-                "animations", "welcomed", "player_speed", "player_fit", "player_volume",
+                "animations", "welcomed", "whats_new_seen", "player_speed", "player_fit", "player_volume",
                 "audiolab_out_dir", "playlist")},
             "system_dark": _system_dark(),
             "browsers": BROWSERS, "video_qualities": VIDEO_QUALITIES, "audio_qualities": AUDIO_QUALITIES,
@@ -578,6 +578,7 @@ class Api:
     def set_setting(self, key, value):
         allowed = {"mode", "video_quality", "audio_bitrate", "concurrent", "prefer_h264", "embed_thumbnail",
                    "cookies_browser", "appearance", "animations", "check_updates", "welcomed", "playlist",
+                   "whats_new_seen",
                    install_guide.SEEN_KEY}
         if key not in allowed:
             return False
@@ -839,6 +840,9 @@ class Api:
                                            title=info.get("title") or url,
                                            name=engine.clean_filename(info.get("title") or ""),
                                            qualities=self.qualities()))
+            if self._video_opts and not info.get("is_playlist"):
+                threading.Thread(target=self._measure_sizes, args=(token, url, settings, info, note),
+                                 name="vidgrab-sizes", daemon=True).start()
             if info.get("thumbnail"):
                 self._poster_url = info["thumbnail"]
                 data = self._fetch_thumb(info["thumbnail"], info.get("thumbnail_headers") or {})
@@ -846,6 +850,24 @@ class Api:
                     self.pump.emit("preview-thumb", {"token": token, "src": data})
         threading.Thread(target=work, name="vidgrab-probe", daemon=True).start()
         return token
+
+    def _measure_sizes(self, token, url, settings, info, note):
+        """Ask the servers how big the files really are, then put those sizes in the menus."""
+        try:
+            sizes = engine.measure_sizes(url, settings, self._video_opts)
+        except Exception:
+            log.exception("measuring the sizes failed")
+            return
+        if not sizes or token != self._preview_token:
+            return
+        opts = engine.apply_sizes([dict(o) for o in self._video_opts], sizes)
+        if token != self._preview_token:
+            return
+        self._video_opts = opts
+        info = dict(info, best_size=opts[0]["size"] if opts else info.get("best_size"),
+                    best_exact=bool(opts and opts[0].get("exact")))
+        self.pump.emit("preview-sizes", {"token": token, "qualities": self.qualities(),
+                                         "details": self._preview_text(info, note)["details"]})
 
     def _fetch_thumb(self, url, headers):
         try:
@@ -883,7 +905,7 @@ class Api:
             details.append(tr("{n} fps", n=info["fps"]))
         details.append(info.get("vcodec"))
         if info.get("best_size"):
-            details.append(f"~{engine.fmt_bytes(info['best_size'])}")
+            details.append(("" if info.get("best_exact") else "~") + engine.fmt_bytes(info["best_size"]))
         if info.get("audio_source_kbps"):
             details.append(tr("audio {n} kbps", n=info["audio_source_kbps"]))
         if note:

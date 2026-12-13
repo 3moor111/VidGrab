@@ -263,7 +263,7 @@ const VG = (() => {
     playerClose();
     const stub = $("#stub");
     stub.className = "stub loading";
-    $("#posterimg").classList.remove("on"); $("#posterimg").removeAttribute("src");
+    clearPoster();
     $("#stubtitle").textContent = t("Checking the link…"); $("#stubmeta").textContent = ""; $("#stubdetails").textContent = "";
     $("#stubwrap").classList.add("on");
     state.token = -1;
@@ -274,9 +274,17 @@ const VG = (() => {
       if (early) early.forEach(([fn, d]) => fn(d));
     });
   }
+  // Nothing of the previous link may stay on the card while the next one is read: its
+  // picture, its last video frame, or a picture of it still on its way in.
+  function clearPoster() {
+    const img = $("#posterimg");
+    img.onload = null; img.classList.remove("on"); img.removeAttribute("src");
+    state.poster = "";
+    $("#still").classList.remove("on"); $("#still").removeAttribute("src");
+  }
   function forgetPreview(clearName = true) {
     state.previewUrl = null; state.token = -2; state.playable = false; state.autoName = "";
-    playerClose();
+    playerClose(); clearPoster();
     $("#stubwrap").classList.remove("on");
     if (clearName) { nameEl.value = ""; state.nameTouched = false; }
     call("forget_preview").then(setQualities);
@@ -304,10 +312,16 @@ const VG = (() => {
       nameEl.setSelectionRange(0, 0); nameEl.scrollLeft = 0;   // the start of the name shows
     }
   }
+  // the servers' real file sizes arrive a moment after the preview: same menus, truer sizes
+  function onPreviewSizes(d) {
+    if (d.token !== state.token) { stash(onPreviewSizes, d); return; }
+    state.quals = d.qualities; drawQuality();
+    if (d.details) $("#stubdetails").textContent = d.details;
+  }
   function onPreviewThumb(d) {
     if (d.token !== state.token) { stash(onPreviewThumb, d); return; }
-    const img = $("#posterimg"); state.poster = d.src;
-    img.onload = () => img.classList.add("on"); img.src = d.src;
+    const img = $("#posterimg"), token = d.token; state.poster = d.src;
+    img.onload = () => { if (token === state.token) img.classList.add("on"); }; img.src = d.src;
   }
 
   let noteTimer = 0;
@@ -1082,6 +1096,9 @@ const VG = (() => {
       const b = el("button", "textbtn", t("Check now")); b.id = "updbtn"; b.onclick = updateClicked; c.appendChild(b);
     });
     row("Check for updates on start", null, sw("check_updates"));
+    row("What's new", "What changed in this version, with a picture for each.", c => {
+      const b = el("button", "textbtn", t("Show")); b.onclick = () => whatsNew(); c.appendChild(b);
+    });
     drawExt(B.extension);
   }
   function drawExt(x) { if (!x) return; const s = $("#extstate"); if (s) s.textContent = x.text; const d = $("#extunpair"); if (d) d.disabled = !x.paired; B.extension = x; }
@@ -1175,7 +1192,8 @@ const VG = (() => {
   function welcome(step = 0) {
     const w = $("#welcome"); w.textContent = "";
     const body = el("div", "sh-body stepslide"), foot = el("div", "sh-foot");
-    const finish = () => { closeSheet(w); call("set_setting", "welcomed", true); S.welcomed = true; maybeGuide(); linkEl.focus(); };
+    const finish = () => { closeSheet(w); call("set_setting", "welcomed", true); S.welcomed = true;
+      S.whats_new_seen = baseVersion(); call("set_setting", "whats_new_seen", S.whats_new_seen); maybeGuide(); linkEl.focus(); };
     if (step === 0) {
       body.appendChild(el("div", "label kicker", t("WELCOME TO VIDGRAB")));
       body.appendChild(el("h2", null, t("Where should your downloads go?")));
@@ -1196,6 +1214,73 @@ const VG = (() => {
     }
     w.append(body, foot); openSheet(w);
   }
+  // ================================================================== WHAT'S NEW
+  // Cards for what changed in this version, each with a small drawing. Shown once after an
+  // update (not on a fresh install), and any time from Settings.
+  const ART = {
+    window: '<rect x="30" y="14" width="180" height="92" rx="9" class="a-d"/><rect x="30" y="14" width="180" height="20" rx="9" class="a-l2"/>' +
+      '<rect x="60" y="21" width="26" height="6" rx="3" class="a-m"/><rect x="98" y="21" width="26" height="6" rx="3" class="a-t"/><rect x="136" y="21" width="26" height="6" rx="3" class="a-m"/>' +
+      '<rect x="98" y="30" width="26" height="3" rx="1.5" class="a-y"/><rect x="74" y="46" width="118" height="48" rx="6" class="a-l2"/>' +
+      '<rect x="84" y="56" width="60" height="7" rx="3.5" class="a-t"/><rect x="84" y="70" width="90" height="5" rx="2.5" class="a-m"/><rect x="84" y="80" width="70" height="5" rx="2.5" class="a-m"/>' +
+      '<path d="M44 56h20M40 68h24M46 80h18" class="a-sy"/>',
+    preview: '<rect x="44" y="12" width="152" height="86" rx="8" class="a-d"/><circle cx="120" cy="50" r="17" class="a-y"/><path d="M114 41v18l15-9z" class="a-k"/>' +
+      '<rect x="56" y="86" width="128" height="4" rx="2" class="a-l2"/><rect x="56" y="86" width="72" height="4" rx="2" class="a-y"/><circle cx="128" cy="88" r="5" class="a-t"/>' +
+      '<rect x="150" y="20" width="36" height="12" rx="6" class="a-l2"/><rect x="156" y="24.5" width="24" height="3" rx="1.5" class="a-t"/>',
+    library: '<path d="M38 22c18 0 28 6 34 18" class="a-sy"/><path d="M66 34l7 7 2-10" class="a-sy"/>' +
+      [0, 1, 2, 3].map(i => `<rect x="82" y="${14 + i * 24}" width="124" height="18" rx="5" class="a-d"/><rect x="86" y="${17 + i * 24}" width="20" height="12" rx="3" class="${i ? "a-l2" : "a-y"}"/><rect x="112" y="${19 + i * 24}" width="${64 - i * 8}" height="4" rx="2" class="a-t"/><rect x="112" y="${26 + i * 24}" width="36" height="3" rx="1.5" class="a-m"/>`).join(""),
+    lab: Array.from({ length: 34 }, (_, i) => { const h = 8 + Math.round(Math.abs(Math.sin(i * 0.7) * 30 + Math.sin(i * 1.9) * 12)); return `<rect x="${34 + i * 5.2}" y="${60 - h / 2}" width="3" height="${h}" rx="1.5" class="${i > 11 && i < 22 ? "a-y" : "a-m"}"/>`; }).join("") +
+      '<path d="M95 18v84M152 18v84" class="a-st"/><circle cx="95" cy="18" r="4" class="a-t"/><circle cx="152" cy="18" r="4" class="a-t"/>',
+    extension: '<rect x="28" y="14" width="184" height="92" rx="9" class="a-d"/><rect x="28" y="14" width="184" height="22" rx="9" class="a-l2"/>' +
+      '<rect x="40" y="21" width="110" height="8" rx="4" class="a-m"/><g transform="translate(178 16)" class="a-yi"><use href="#i-puzzle" width="20" height="20"/></g>' +
+      '<rect x="44" y="46" width="152" height="50" rx="5" class="a-l2"/><path d="M110 61v20l16-10z" class="a-t"/>' +
+      '<rect x="150" y="80" width="40" height="11" rx="5.5" class="a-y"/><path d="M164 83v5M161 86l3 3 3-3" class="a-sk"/>',
+    paste: '<rect x="70" y="20" width="100" height="86" rx="8" class="a-d"/><rect x="100" y="13" width="40" height="14" rx="5" class="a-t"/>' +
+      [0, 1, 2].map(i => `<rect x="80" y="${36 + i * 22}" width="80" height="16" rx="4" class="${i === 1 ? "a-y" : "a-l2"}"/><rect x="87" y="${42 + i * 22}" width="${i === 1 ? 52 : 44}" height="4" rx="2" class="${i === 1 ? "a-k" : "a-m"}"/>`).join("") +
+      '<path d="M176 64h22M190 57l8 7-8 7" class="a-sy"/>',
+    globe: '<circle cx="84" cy="60" r="38" class="a-d"/><ellipse cx="84" cy="60" rx="16" ry="38" class="a-sl"/><path d="M46 60h76M52 40h64M52 80h64" class="a-sl"/>' +
+      '<path d="M112 38C140 16 170 22 184 44" class="a-sy"/><rect x="168" y="46" width="34" height="44" rx="6" class="a-l2"/><rect x="175" y="54" width="20" height="4" rx="2" class="a-y"/><rect x="175" y="63" width="20" height="4" rx="2" class="a-m"/><rect x="175" y="72" width="20" height="4" rx="2" class="a-m"/>',
+    size: '<path d="M64 14h52l20 20v72H64z" class="a-d"/><path d="M116 14v20h20" class="a-l2f"/><rect x="74" y="48" width="52" height="6" rx="3" class="a-m"/><rect x="74" y="60" width="40" height="6" rx="3" class="a-m"/>' +
+      '<rect x="146" y="30" width="54" height="64" rx="8" class="a-l2"/><text x="173" y="58" class="a-tx">MB</text><rect x="154" y="70" width="38" height="5" rx="2.5" class="a-m"/><rect x="154" y="70" width="27" height="5" rx="2.5" class="a-y"/><path d="M181 66v13" class="a-st"/>',
+  };
+  const WHATS_NEW = [
+    ["window", "A new, smoother window", "Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter."],
+    ["preview", "Watch before you download", "The preview plays right in the card or full screen, with quality, speed and subtitle menus."],
+    ["library", "Every download in the library", "Finished downloads slide into the library, which keeps all of them with search, filters and sorting."],
+    ["lab", "A clearer Audio Lab", "Split, compress or convert a file from one page, with the parts and their sizes shown before you save."],
+    ["extension", "Easier extension setup", "Four short steps for your browser, and a code to pair it with VidGrab."],
+    ["paste", "Paste any link", "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in."],
+    ["globe", "Sites your internet blocks", "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again."],
+    ["size", "Truer file sizes", "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch."],
+  ];
+  const baseVersion = () => String(B.version || "").replace(/-test$/, "");
+  function whatsNew(after) {
+    const w = $("#whatsnew"); w.textContent = "";
+    const x = el("button", "iconbtn closex"); x.innerHTML = '<svg><use href="#i-x"/></svg>'; x.setAttribute("aria-label", t("Close"));
+    const body = el("div", "sh-body");
+    body.appendChild(el("div", "label kicker", t("WHAT'S NEW · VERSION {v}", { v: baseVersion() })));
+    const h = el("h2", null, t("What's new in VidGrab")); h.id = "wntitle"; body.appendChild(h);
+    const grid = el("div", "wn-grid");
+    WHATS_NEW.forEach(([art, title, text], i) => {
+      const c = el("div", "wn-card"); c.style.animationDelay = Math.min(60 + i * 45, 400) + "ms";
+      const pic = el("div", "wn-art"); pic.innerHTML = `<svg viewBox="0 0 240 120" aria-hidden="true">${ART[art]}</svg>`;
+      c.append(pic, el("b", null, t(title)), el("p", null, t(text)));
+      grid.appendChild(c);
+    });
+    body.appendChild(grid);
+    const foot = el("div", "sh-foot"), ok = el("button", "btn primary", t("Got it"));
+    foot.appendChild(ok);
+    const done = () => {
+      document.removeEventListener("keydown", key, true);
+      closeSheet(w); S.whats_new_seen = baseVersion(); call("set_setting", "whats_new_seen", S.whats_new_seen);
+      if (after) after();
+    };
+    const key = e => { if (e.key === "Escape" && sheets[sheets.length - 1] === w) { e.stopPropagation(); done(); } };
+    x.onclick = done; ok.onclick = done;
+    document.addEventListener("keydown", key, true);
+    w.append(x, body, foot); openSheet(w); setTimeout(() => ok.focus(), 30);
+  }
+  function whatsNewDue() { return S.welcomed && S.whats_new_seen !== baseVersion(); }
+
   function maybeGuide() { if (B.first_guide && !guide.seen) setTimeout(() => guide.open(), state.still ? 0 : 600); }
 
   // ================================================================== EXTENSION GUIDE
@@ -1255,7 +1340,7 @@ const VG = (() => {
 
   // ================================================================== EVENTS FROM PYTHON
   const handlers = {
-    jobs: onJobs, "row-removed": onRowRemoved, preview: onPreview, "preview-thumb": onPreviewThumb,
+    jobs: onJobs, "row-removed": onRowRemoved, preview: onPreview, "preview-thumb": onPreviewThumb, "preview-sizes": onPreviewSizes,
     player: onPlayer, "player-pointer": onPointer,
     "player-tracks": d => { state.player.audio = d.audio || []; state.player.audioCur = d.current; },
     "player-available": v => { B.player = v; },
@@ -1342,6 +1427,7 @@ const VG = (() => {
       call("ready");
       if (B.smoke) { runSmoke(); return; }
       if (!S.welcomed) setTimeout(() => welcome(0), state.still ? 0 : 500);
+      else if (whatsNewDue()) setTimeout(() => whatsNew(() => { maybeGuide(); linkEl.focus(); }), state.still ? 0 : 400);
       else { maybeGuide(); linkEl.focus(); }
     }));
     document.addEventListener("keydown", e => {

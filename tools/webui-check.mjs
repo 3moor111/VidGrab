@@ -126,6 +126,17 @@ try {
     }
     ok("the welcome closes after its last tip", !(await cls("#welcome", "on")));
   } else info("no welcome (already welcomed)");
+  // after an update (a welcomed run): the What's new cards come first, then the guide
+  if (await until(() => cls("#whatsnew", "on"), 1500)) {
+    await sleep(700); await shot("02b-whats-new");
+    const cards = await page.$$eval("#whatsnew .wn-card", cs => cs.map(c => {
+      const r = c.getBoundingClientRect(); return [getComputedStyle(c).opacity, r.height, c.querySelector("svg") ? 1 : 0];
+    }));
+    ok("What's new shows its cards, each with a picture", cards.length >= 6 && cards.every(([o, h, s]) => s && h > 120), JSON.stringify(cards.slice(0, 2)));
+    await page.click("#whatsnew .sh-foot .btn.primary"); await sleep(400);
+    ok("What's new closes", !(await cls("#whatsnew", "on")));
+    ok("What's new isn't shown again", await page.evaluate(() => fetch("/api/boot", { method: "POST", body: "[]" }).then(r => r.json()).then(x => !!x.result.settings.whats_new_seen)));
+  } else info("no What's new (fresh install)");
   if (await until(() => cls("#guide", "on"), 2000)) {
     await sleep(400); await shot("03-guide");
     ok("the extension guide shows steps", (await page.$$("#guide .gstep")).length >= 3);
@@ -191,6 +202,19 @@ try {
     ok(`the ${v} tab opens`, await page.$eval(`#v-${v}`, e => e.classList.contains("on")));
     checkMotion(`switch to ${v}`, m);
     if (v !== "download") await shot(`10-${v}`);
+  }
+
+  // No flash between tabs: halfway through the change the view going out is still fully drawn
+  // under the one coming in, so the window's background never shows through.
+  {
+    await page.click('.tab[data-view="lab"]'); await sleep(90);
+    const mid = await page.$$eval(".view", vs => vs.map(v => [v.dataset.view, v.classList.contains("on"), +getComputedStyle(v).opacity, getComputedStyle(v).visibility]));
+    const out = mid.find(([n]) => n === "download");
+    ok("tab change: the view going out stays fully drawn underneath", out && out[2] === 1 && out[3] === "visible", JSON.stringify(mid));
+    await sleep(500);
+    const after = await page.$$eval(".view", vs => vs.map(v => [v.dataset.view, getComputedStyle(v).visibility]));
+    ok("tab change: only the new view is left showing", after.filter(([, vis]) => vis === "visible").map(([n]) => n).join() === "lab", JSON.stringify(after));
+    await page.click('.tab[data-view="download"]'); await sleep(500);
   }
 
   // Audio Lab tools

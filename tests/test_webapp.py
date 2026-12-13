@@ -194,3 +194,24 @@ def test_the_still_switch_stops_every_animation():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert re.search(r"\.still \*[^{]*\{[^}]*animation: none !important", css)
     assert re.search(r"\.still \*[^{]*\{[^}]*transition: none !important", css)
+
+
+def test_whats_new_cards_have_arabic_and_art():
+    from vidgrab import i18n
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    block = js[js.index("const WHATS_NEW = ["):js.index("];", js.index("const WHATS_NEW = ["))]
+    cards = re.findall(r'\["(\w+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\]', block)
+    assert len(cards) >= 6
+    art = js[js.index("const ART = {"):js.index("const WHATS_NEW")]
+    for key, title, text in cards:
+        assert f"{key}:" in art, key
+        assert title in i18n.AR and text in i18n.AR, title
+    for k in ("WHAT'S NEW · VERSION {v}", "What's new in VidGrab", "Show",
+              "What changed in this version, with a picture for each."):
+        assert k in i18n.AR, k
+
+
+def test_whats_new_seen_is_kept(api):
+    assert "whats_new_seen" in api.boot()["settings"]
+    assert api.set_setting("whats_new_seen", "0.1.14") is not False
+    assert api.settings["whats_new_seen"] == "0.1.14"

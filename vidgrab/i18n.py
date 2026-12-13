@@ -719,4 +719,44 @@ AR = {
     "Animations": "الحركة",
     "{n} item": "عنصر واحد",
     "Off makes every change instant. Automatic follows Windows' own setting.": "الإيقاف يجعل كل تغيير فوريًا. التلقائي يتبع إعداد ويندوز نفسه.",
+    "WHAT'S NEW · VERSION {v}":
+        'الجديد · الإصدار {v}',
+    "What's new in VidGrab":
+        'الجديد في VidGrab',
+    'What changed in this version, with a picture for each.':
+        'ما الذي تغيّر في هذا الإصدار، مع صورة لكل تغيير.',
+    'Show':
+        'عرض',
+    'A new, smoother window':
+        'نافذة جديدة أكثر سلاسة',
+    'Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter.':
+        'أُعيد بناء كل الشاشات. التبويبات والمكتبة والمشغّل تتحرك الآن بثبات بمعدل 60 إطارًا في الثانية، دون تقطيع.',
+    'Watch before you download':
+        'شاهِد قبل أن تنزّل',
+    'The preview plays right in the card or full screen, with quality, speed and subtitle menus.':
+        'تعمل المعاينة داخل البطاقة نفسها أو بملء الشاشة، مع قوائم للجودة والسرعة والترجمة.',
+    'Every download in the library':
+        'كل التنزيلات في المكتبة',
+    'Finished downloads slide into the library, which keeps all of them with search, filters and sorting.':
+        'تنتقل التنزيلات المكتملة إلى المكتبة، التي تحتفظ بها كلها مع البحث والتصفية والترتيب.',
+    'A clearer Audio Lab':
+        'معمل صوت أوضح',
+    'Split, compress or convert a file from one page, with the parts and their sizes shown before you save.':
+        'قسّم ملفًا أو اضغطه أو حوّله من صفحة واحدة، مع عرض الأجزاء وأحجامها قبل الحفظ.',
+    'Easier extension setup':
+        'إعداد أسهل للإضافة',
+    'Four short steps for your browser, and a code to pair it with VidGrab.':
+        'أربع خطوات قصيرة لمتصفحك، ورمز لربطه بـ VidGrab.',
+    'Paste any link':
+        'الصق أي رابط',
+    "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in.":
+        'الروابط الأقدم من سجل حافظة Windows \u200f(Win+V)، والروابط المنسوخة بدون https://، تُلصق الآن مباشرة.',
+    'Sites your internet blocks':
+        'مواقع يحجبها اتصالك',
+    "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
+        'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Truer file sizes':
+        'أحجام ملفات أدق',
+    "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch.":
+        'الأحجام في قائمة الجودة تأتي الآن من خادم الموقع نفسه، للملفات نفسها التي سيجلبها التنزيل.',
 }
