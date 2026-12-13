@@ -192,12 +192,28 @@ def fresh_look(url, settings):
             u, headers={**relayish(h, ("accept-language",)),
                         "Cookie": ydl.cookiejar.get_cookie_header(u) or ""}, impersonate="chrome",
             timeout=15).status_code,
+        "chrome ytdlp-target relay+lang": lambda ydl, u, h: creq.get(
+            u, headers=relayish(h, ("accept-language",)), impersonate=yt_target(), timeout=15,
+            stream=True).status_code,
+        "session ytdlp-target relay+lang": lambda ydl, u, h: creq.Session().get(
+            u, headers=relayish(h, ("accept-language",)), impersonate=yt_target(), timeout=15,
+            stream=True, max_redirects=5).status_code,
         "urllib all": lambda ydl, u, h: urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=15).status,
         "chrome all": lambda ydl, u, h: creq.get(u, headers=h, impersonate="chrome", timeout=15).status_code,
         "chrome relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), impersonate="chrome", timeout=15).status_code,
         "plain curl relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), timeout=15).status_code,
 
     }
+    out["ytdlp_target"] = yt_target()
+    try:
+        echo = "https://httpbin.org/headers"
+        ydl, u, h = look()
+        out["echo ydl"] = sorted(json.loads(ydl.urlopen(yt_dlp.networking.Request(
+            echo, headers=h, extensions={"impersonate": ImpersonateTarget()})).read())["headers"].items())
+        out["echo relay"] = sorted(creq.get(echo, headers=relayish(h, ("accept-language",)),
+                                            impersonate="chrome", timeout=15).json()["headers"].items())
+    except Exception as e:      # noqa: BLE001 - reported
+        out["echo"] = type(e).__name__
     for name, way in ways.items():
         try:
             ydl, u, h = look()
@@ -208,6 +224,11 @@ def fresh_look(url, settings):
         except Exception as e:      # noqa: BLE001 - reported
             out[name] = str(getattr(e, "status", "") or getattr(e, "code", "") or type(e).__name__)
     return out
+
+
+def yt_target():
+    from yt_dlp.networking._curlcffi import CurlCFFIRH
+    return next(iter(CurlCFFIRH._SUPPORTED_IMPERSONATE_TARGET_MAP.values()))
 
 
 def which_headers(url, headers):
