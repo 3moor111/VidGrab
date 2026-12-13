@@ -276,8 +276,13 @@ def clean_error(msg: str) -> str:
     # reports as a missing video. Hidden posts are usually rescued by the relay fallback
     # (extractors.TwitterRelayIE), so reaching here mostly means deleted, private or no video.
     if re.match(r"video #\d+ is unavailable", low) or "no video could be found in this tweet" in low:
-        return tr("X wouldn't show this video: the post may be deleted, from a private account, or have no "
-                  "video. If you can watch it in the X app: {hint}", hint=tr(COOKIE_HINT))
+        from . import xlogin
+        if not xlogin.signed_in():
+            # what usually happened: X keeps posts marked sensitive for signed-in people
+            return tr("X shows this post only to people who are signed in (or it was deleted). "
+                      "Sign in to X in Settings, then try again.")
+        return tr("X wouldn't show this video: the post may be deleted, from a private account you "
+                  "don't follow, or have no video.")
     if any(m in low for m in _SIGN_IN) or "login" in low and "cookies" in low:
         # yt-dlp's advice is for its command line ("Use --cookies…"): keep only what happened
         first = re.split(r"\s*[Uu]se --|\s*See\s+https?://", msg)[0].strip().rstrip(".,")

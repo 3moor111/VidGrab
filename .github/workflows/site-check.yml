@@ -1,5 +1,6 @@
 # Every sample link in tools/site-links.txt, read, previewed (libmpv with no window) and
-# downloaded at the smallest quality, the same way the app does it. GitHub's machines are in a
+# downloaded at the smallest quality, the same way the app does it, on Windows and as the
+# Android app runs the engine. GitHub's machines are in a
 # data centre, so a site that blocks data centres fails here and may still work at home: the
 # table says which step failed and the site's own words.
 name: site check
@@ -11,6 +12,10 @@ on:
         description: "Only sites whose name contains this (empty: all)"
         required: false
         default: ""
+      newest_ytdlp:
+        description: "Windows too runs the newest yt-dlp instead of the pinned one"
+        type: boolean
+        default: false
       links:
         description: "Links to check instead of the list, with spaces between them. They are masked in the log and never written to the summary or an artifact."
         required: false
@@ -18,12 +23,31 @@ on:
   push:
     paths: ["tools/site-check.py", "tools/site-links.txt", ".github/workflows/site-check.yml",
             "vidgrab/engine.py", "vidgrab/extractors.py", "vidgrab/player.py", "vidgrab/streamrelay.py",
-            "requirements.txt"]
+            "requirements.txt", "vidgrab/dnsfix.py"]
 
 jobs:
   sites:
-    runs-on: ubuntu-latest
+    # Two runs of the same check: the desktop engine on a real Windows machine, and the engine the
+    # way the Android app runs it (the same vidgrab/ code with the newest yt-dlp, which the phone
+    # downloads on start, and without curl_cffi, which the phone doesn't have, so no browser
+    # TLS fingerprint). The phone previews with its own player, so the preview column there is the
+    # desktop player opening the same streams with the same headers, not the phone's player.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+          - name: android engine
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"          # the table has ✅/❌; Windows' console code page can't print them
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,9 +56,29 @@ jobs:
       - uses: actions/setup-node@v4        # YouTube's player needs a JavaScript runtime
         with:
           node-version: "20"
-      - name: libmpv and ffmpeg
+      - name: libmpv and ffmpeg (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libmpv2 ffmpeg >/dev/null
+      - name: libmpv (Windows, the same build the app ships)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = (Select-String -Path build.ps1 -Pattern '\$mpvUrl = "([^"]+)"').Matches[0].Groups[1].Value
+          $tmp = Join-Path $env:RUNNER_TEMP "mpv.7z"
+          Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+          New-Item -ItemType Directory -Force vendor\mpv | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $tmp -C vendor\mpv libmpv-2.dll
+          if (-not (Test-Path vendor\mpv\libmpv-2.dll)) { throw "libmpv-2.dll not unpacked" }
       - run: pip install -q -r requirements.txt
+      - name: Newest yt-dlp on Windows too
+        if: matrix.name == 'windows' && github.event.inputs.newest_ytdlp == 'true'
+        run: pip install -q -U yt-dlp
+      - name: The engine as the phone runs it
+        if: matrix.name == 'android engine'
+        run: |
+          pip uninstall -y -q curl_cffi
+          pip install -q -U yt-dlp
+          python -c "import yt_dlp.version as v; print('yt-dlp', v.__version__)"
       - name: Hide the links from the log
         if: github.event.inputs.links != ''
         # Read from the event file, not passed through env: a step's env is printed in its log
@@ -49,7 +93,7 @@ jobs:
           true
       - name: Check the links that were sent
         if: github.event.inputs.links != ''
-        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private
+        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private --detail
       - name: Check every site
         if: github.event.inputs.links == ''
         env:
@@ -58,6 +102,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && github.event.inputs.links == ''
         with:
-          name: site-results
+          name: site-results-${{ runner.os }}
           path: site-results.json
           retention-days: 14

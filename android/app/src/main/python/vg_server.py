@@ -67,6 +67,10 @@ def emit(obj):
         print("EV " + line[:1500], file=sys.stderr, flush=True)
 
 
+from vidgrab import dnsfix  # noqa: E402
+# Some providers answer "no such site" for file hosts they block by name (vidara.to in Egypt):
+# when the phone's own lookup fails, ask a public DNS-over-HTTPS resolver, as the desktop app does.
+dnsfix.install()
 from vidgrab import engine, i18n, player  # noqa: E402
 
 
@@ -118,6 +122,19 @@ def _probe(req, url, playlist):
                     relay = streamrelay.wrap_mega(v) if mega else streamrelay.wrap_abyss(v)
                     srcs.append({"label": src["label"], "res": src["res"], "video": relay, "audio": None,
                                  "headers": {}, "hls": False, "audio_hls": False})
+                    continue
+                extra = v.get("extra_param_to_segment_url") or ""
+                if extra and v.get("url"):
+                    # Loom signs only its playlist; every piece needs the same signature, which
+                    # the player can't add. The engine's local relay adds it, as on the desktop.
+                    from vidgrab import streamrelay
+                    a = src["audio"] or {}
+                    srcs.append({"label": src["label"], "res": src["res"],
+                                 "video": streamrelay.wrap(v["url"], src["headers"], extra),
+                                 "audio": a.get("url") and streamrelay.wrap(
+                                     a["url"], src["headers"], a.get("extra_param_to_segment_url") or ""),
+                                 "headers": {}, "hls": True,
+                                 "audio_hls": "m3u8" in (a.get("protocol") or "")})
                     continue
                 srcs.append({"label": src["label"], "res": src["res"], "video": src["video"].get("url"),
                              "audio": (src["audio"] or {}).get("url"), "headers": src["headers"],

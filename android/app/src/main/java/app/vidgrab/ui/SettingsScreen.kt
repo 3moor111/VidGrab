@@ -33,6 +33,9 @@ import androidx.documentfile.provider.DocumentFile
 import app.vidgrab.BuildConfig
 import app.vidgrab.Engine
 import app.vidgrab.VidGrabApp
+import app.vidgrab.XLogin
+import app.vidgrab.XLoginActivity
+import android.widget.Toast
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -71,6 +74,12 @@ fun SettingsScreen() {
                 app.settings.update { it.copy(cookieFile = f.absolutePath, cookieLabel = name) }
             }
         }
+    }
+
+    var xSignedIn by remember { mutableStateOf(XLogin.signedIn(ctx)) }
+    val xLogin = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        xSignedIn = XLogin.signedIn(ctx)
+        Toast.makeText(ctx, tr(if (xSignedIn) "Signed in to X ✓" else "X sign-in closed before it finished."), Toast.LENGTH_SHORT).show()
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
@@ -118,6 +127,17 @@ fun SettingsScreen() {
                             app.settings.update { it.copy(cookieFile = "", cookieLabel = "") }
                         })
                         TextBtn(tr("Import"), { pickCookies.launch(arrayOf("text/*", "*/*")) })
+                    }
+                }
+                row("X account", tr("Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.") +
+                    " · " + tr(if (xSignedIn) "Signed in" else "Not signed in")) {
+                    Row {
+                        if (xSignedIn) TextBtn(tr("Sign out"), {
+                            XLogin.signOut(ctx)
+                            xSignedIn = false
+                            Toast.makeText(ctx, tr("Signed out of X"), Toast.LENGTH_SHORT).show()
+                        })
+                        else TextBtn(tr("Sign in…"), { xLogin.launch(Intent(ctx, XLoginActivity::class.java)) })
                     }
                 }
                 row("Appearance", null) {

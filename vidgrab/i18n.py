@@ -506,10 +506,23 @@ AR = {
         "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
     "This site isn't supported (no video found on the page).":
         "هذا الموقع غير مدعوم (لم يُعثر على فيديو في الصفحة).",
-    "X wouldn't show this video: the post may be deleted, from a private account, or have no "
-    "video. If you can watch it in the X app: {hint}":
-        "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص، أو لا يحتوي على فيديو. "
-        "إذا كنت تستطيع مشاهدته في تطبيق X: {hint}",
+    "X shows this post only to people who are signed in (or it was deleted). "
+    "Sign in to X in Settings, then try again.":
+        "X يعرض هذا المنشور للمسجّلين فقط (أو أنه حُذف). سجّل الدخول إلى X من الإعدادات، ثم حاول مرة أخرى.",
+    "X wouldn't show this video: the post may be deleted, from a private account you "
+    "don't follow, or have no video.":
+        "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص لا تتابعه، أو لا يحتوي على فيديو.",
+    "X account": "حساب X",
+    "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.":
+        "بعض منشورات X تظهر للمسجّلين فقط. سجّل الدخول مرة واحدة بحسابك؛ كلمة المرور تذهب إلى X فقط.",
+    "Sign in…": "تسجيل الدخول…",
+    "Sign out": "تسجيل الخروج",
+    "Signed in": "تم تسجيل الدخول",
+    "Not signed in": "غير مسجّل",
+    "Sign in to X": "تسجيل الدخول إلى X",
+    "Signed in to X ✓": "تم تسجيل الدخول إلى X ✓",
+    "X sign-in closed before it finished.": "أُغلقت نافذة X قبل أن ينتهي تسجيل الدخول.",
+    "Signed out of X": "تم تسجيل الخروج من X",
     "Try Settings → 'Use cookies from browser'.": "جرّب: الإعدادات ← «استخدام تسجيل الدخول من المتصفح».",
     "In Settings → Cookies, import a cookies.txt exported from a browser where you're signed in.":
         "من الإعدادات ← «تسجيل الدخول للفيديوهات الخاصة»، استورد ملف cookies.txt من متصفح "
@@ -755,6 +768,18 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Sign in to X once':
+        'سجّل الدخول إلى X مرة واحدة',
+    'Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open.':
+        'بعض منشورات X لا تظهر إلا لمن سجّل الدخول. من الإعدادات ← حساب X تسجّل الدخول بحسابك، فتفتح هذه المنشورات.',
+    'More file-host links work':
+        'روابط أكثر من مواقع الملفات تعمل',
+    'Newer LuluStream addresses open and download, and Loom previews play.':
+        'عناوين LuluStream الأحدث تُفتح وتُنزَّل، ومعاينات Loom تعمل.',
+    'A steadier library while downloading':
+        'مكتبة أثبت أثناء التنزيل',
+    'The library updates in place as downloads move on, without jumping back to the top.':
+        'تتحدّث المكتبة في مكانها مع تقدّم التنزيلات، دون أن تقفز إلى الأعلى.',
     'Truer file sizes':
         'أحجام ملفات أدق',
     "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch.":

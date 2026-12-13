@@ -517,11 +517,15 @@ const VG = (() => {
   }
 
   // ================================================================== LIBRARY
-  let libTimer = 0;
-  function libRefreshSoon() { clearTimeout(libTimer); libTimer = setTimeout(libRefresh, 250); }
+  let libTimer = 0, libAsked = new Set();   // pictures already asked for, so a refresh doesn't fetch them again
+  // At most one refresh every 300 ms while downloads run. (It used to restart a 250 ms wait on
+  // every progress event, so with several downloads it either never ran or rebuilt the list
+  // a few times a second.)
+  function libRefreshSoon() { if (libTimer) return; libTimer = setTimeout(() => { libTimer = 0; libRefresh(); }, 300); }
+  function setText(node, v) { if (node.textContent !== v) node.textContent = v; }
   function openLibrary() {
     if (state.player.open && !state.player.theater) playerPause();
-    state.libOpen = true; state.libLimit = 40;
+    state.libOpen = true; state.libLimit = 40; libAsked = new Set();
     $("#v-download").classList.add("libopen"); $("#library").setAttribute("aria-hidden", "false");
     stage.sync(true);
     libRefresh(); call("library_scan");
@@ -556,43 +560,58 @@ const VG = (() => {
   }
   let libSeq = 0;
   async function libRefresh() {
-    const my = ++libSeq, f = state.libFilter;
-    const res = await call("library_list", f.text, f.kind, f.state, f.sort, state.libLimit);
+    const my = ++libSeq, f = state.libFilter, t0 = performance.now();
+    const have = $$(".libthumb[data-shown]", $("#liblist")).map(th => th.dataset.shown);
+    const res = await call("library_list", f.text, f.kind, f.state, f.sort, state.libLimit, have);
     if (my !== libSeq) return;
     const c = res.counts, parts = [t(res.all === 1 ? "{n} item" : "{n} items", { n: res.all })];
     if (c.missing) parts.push(t("{n} gone", { n: c.missing }));
     if (c.running) parts.push(t("{n} downloading", { n: c.running }));
     if (c.paused) parts.push(t("{n} paused", { n: c.paused }));
-    $("#libcounts").textContent = parts.join("  ·  ");
+    setText($("#libcounts"), parts.join("  ·  "));
     const host = $("#liblist"), keep = new Map($$(".libitem", host).map(e => [e.dataset.id, e]));
-    const frag = document.createDocumentFragment(), want = [];
+    const order = [], want = [];
     for (const it of res.items) {
       let e = keep.get(it.id);
       if (!e) {
         e = el("div", "libitem"); e.dataset.id = it.id;
         e.innerHTML = '<div class="libthumb"><svg><use href="#i-play"/></svg></div><div class="libtext"><div class="t1"></div><div class="t2"></div></div><span class="libstate"></span><div class="libacts"></div>';
-      } else { e.style.animation = "none"; keep.delete(it.id); }
-      e.querySelector(".t1").textContent = it.title; e.querySelector(".t1").title = it.title;
-      e.querySelector(".t2").textContent = [it.site, it.badge, it.size, it.when].filter(Boolean).join("  ·  ");
-      const [w, cls] = libStateWord(it); const s = e.querySelector(".libstate"); s.textContent = w; s.className = "libstate " + cls;
+      } else { keep.delete(it.id); }
+      const t1 = e.querySelector(".t1"); setText(t1, it.title); if (t1.title !== it.title) t1.title = it.title;
+      setText(e.querySelector(".t2"), [it.site, it.badge, it.size, it.when].filter(Boolean).join("  ·  "));
+      const [w, cls] = libStateWord(it); const st = e.querySelector(".libstate"); setText(st, w);
+      if (st.className !== "libstate " + cls) st.className = "libstate " + cls;
       const th = e.querySelector(".libthumb");
-      if (it.thumb_src && !th.querySelector("img")) { th.textContent = ""; const i = el("img"); i.src = it.thumb_src; th.appendChild(i); }
-      else if (!it.thumb_src && it.thumb) { th.dataset.url = it.thumb; want.push(it.thumb); }
+      if (th.dataset.shown !== it.thumb || !it.thumb) {
+        if (it.thumb_src) { th.textContent = ""; const i = el("img"); i.src = it.thumb_src; th.appendChild(i); th.dataset.shown = it.thumb; delete th.dataset.url; }
+        else if (it.thumb) { th.dataset.url = it.thumb; if (!libAsked.has(it.thumb)) { libAsked.add(it.thumb); want.push(it.thumb); } }
+      }
       const key = it.status + (it.path ? 1 : 0);
       if (e.dataset.acts !== key) {
         e.dataset.acts = key; const a = e.querySelector(".libacts"); a.textContent = "";
         for (const [label, fn] of libActions(it)) { const b = el("button", "textbtn", t(label)); b.onclick = fn; a.appendChild(b); }
       }
-      frag.appendChild(e);
+      order.push(e);
     }
-    host.textContent = "";
-    host.appendChild(frag);
+    // Put the rows in order without emptying the list first: emptying it made the list jump
+    // back to the top and re-draw every picture each time a download moved on.
+    for (const x of $$(".libempty, .libmore", host)) x.remove();
+    for (const e of keep.values()) e.remove();
+    let at = host.firstElementChild;
+    for (const e of order) {
+      if (e === at) { at = at.nextElementSibling; continue; }
+      if (e.parentNode !== host) e.style.animation = "";   // only new rows slide in
+      else e.style.animation = "none";
+      host.insertBefore(e, at);
+    }
     if (!res.items.length) host.appendChild(el("div", "libempty", res.all ? t("Nothing matches. Try other words or another filter.") : t("Nothing here yet. Download something and it will show up here.")));
     if (res.total > res.shown) { const m = el("button", "btn libmore", t("Show more")); m.onclick = () => { state.libLimit += 40; libRefresh(); }; host.appendChild(m); }
     if (want.length) call("library_thumbs", want);
+    libStats.n++; libStats.worst = Math.max(libStats.worst, Math.round(performance.now() - t0));
   }
+  const libStats = { n: 0, worst: 0 };   // the smoke run's view of how often and how long the list refreshes
   function onLibThumb(d) {
-    for (const th of $$(".libthumb", $("#liblist"))) if (th.dataset.url === d.url) { th.textContent = ""; const i = el("img"); i.src = d.src; th.appendChild(i); delete th.dataset.url; }
+    for (const th of $$(".libthumb", $("#liblist"))) if (th.dataset.url === d.url) { th.textContent = ""; const i = el("img"); i.src = d.src; th.appendChild(i); th.dataset.shown = d.url; delete th.dataset.url; }
   }
   function initLibrary() {
     $("#libback").addEventListener("click", closeLibrary);
@@ -1081,6 +1100,11 @@ const VG = (() => {
     row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", sw("embed_thumbnail"));
     row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.",
       sel("cookies_browser", B.browsers, { None: t("None") }));
+    row("X account", "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.", c => {
+      const s = el("span", "state"); s.id = "xstate"; c.appendChild(s);
+      const i = el("button", "textbtn", t("Sign in…")); i.id = "xin"; i.onclick = () => { i.disabled = true; call("x_sign_in").then(opened => { if (!opened) i.disabled = false; }); }; c.appendChild(i);
+      const o = el("button", "textbtn", t("Sign out")); o.id = "xout"; o.onclick = () => call("x_sign_out").then(onXLogin); c.appendChild(o);
+    });
     row("Appearance", null, sel("appearance", ["Light", "Dark", "System"], { Light: t("Light"), Dark: t("Dark"), System: t("System") }, v => { S.appearance = v; applyAppearance(); }));
     row("Animations", "Off makes every change instant. Automatic follows Windows' own setting.", sel("animations", ["auto", "on", "off"], { auto: t("Automatic"), on: t("On"), off: t("Off") }, v => { S.animations = v; applyMotion(); }));
     const langs = { auto: t("Automatic"), en: "English", ar: "العربية" };
@@ -1099,8 +1123,16 @@ const VG = (() => {
     row("What's new", "What changed in this version, with a picture for each.", c => {
       const b = el("button", "textbtn", t("Show")); b.onclick = () => whatsNew(); c.appendChild(b);
     });
-    drawExt(B.extension);
+    drawExt(B.extension); drawX(B.x);
   }
+  function drawX(x) {
+    if (!x) return; B.x = x;
+    const s = $("#xstate"); if (s) s.textContent = x.text;
+    const i = $("#xin"), o = $("#xout");
+    if (i) { i.hidden = !!x.signed_in; i.disabled = false; }
+    if (o) o.hidden = !x.signed_in;
+  }
+  function onXLogin(x) { drawX(x); if (x && x.note) toast(x.note); }
   function drawExt(x) { if (!x) return; const s = $("#extstate"); if (s) s.textContent = x.text; const d = $("#extunpair"); if (d) d.disabled = !x.paired; B.extension = x; }
   async function pair() {
     const x = await call("extension_state"); drawExt(x);
@@ -1239,18 +1271,26 @@ const VG = (() => {
       '<path d="M176 64h22M190 57l8 7-8 7" class="a-sy"/>',
     globe: '<circle cx="84" cy="60" r="38" class="a-d"/><ellipse cx="84" cy="60" rx="16" ry="38" class="a-sl"/><path d="M46 60h76M52 40h64M52 80h64" class="a-sl"/>' +
       '<path d="M112 38C140 16 170 22 184 44" class="a-sy"/><rect x="168" y="46" width="34" height="44" rx="6" class="a-l2"/><rect x="175" y="54" width="20" height="4" rx="2" class="a-y"/><rect x="175" y="63" width="20" height="4" rx="2" class="a-m"/><rect x="175" y="72" width="20" height="4" rx="2" class="a-m"/>',
+    account: '<circle cx="92" cy="44" r="18" class="a-l2"/><path d="M58 104c4-22 18-32 34-32s30 10 34 32z" class="a-l2"/>' +
+      '<rect x="134" y="30" width="74" height="58" rx="8" class="a-d"/><path d="M160 50l16 18M176 50l-16 18" class="a-sy"/>' +
+      '<circle cx="190" cy="92" r="12" class="a-y"/><path d="M185 92l4 4 7-8" class="a-sk"/>',
     size: '<path d="M64 14h52l20 20v72H64z" class="a-d"/><path d="M116 14v20h20" class="a-l2f"/><rect x="74" y="48" width="52" height="6" rx="3" class="a-m"/><rect x="74" y="60" width="40" height="6" rx="3" class="a-m"/>' +
       '<rect x="146" y="30" width="54" height="64" rx="8" class="a-l2"/><text x="173" y="58" class="a-tx">MB</text><rect x="154" y="70" width="38" height="5" rx="2.5" class="a-m"/><rect x="154" y="70" width="27" height="5" rx="2.5" class="a-y"/><path d="M181 66v13" class="a-st"/>',
   };
+  // Each card belongs to the version that brought it. After an update only the cards newer than
+  // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
-    ["window", "A new, smoother window", "Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter."],
-    ["preview", "Watch before you download", "The preview plays right in the card or full screen, with quality, speed and subtitle menus."],
-    ["library", "Every download in the library", "Finished downloads slide into the library, which keeps all of them with search, filters and sorting."],
-    ["lab", "A clearer Audio Lab", "Split, compress or convert a file from one page, with the parts and their sizes shown before you save."],
-    ["extension", "Easier extension setup", "Four short steps for your browser, and a code to pair it with VidGrab."],
-    ["paste", "Paste any link", "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in."],
-    ["globe", "Sites your internet blocks", "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again."],
-    ["size", "Truer file sizes", "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch."],
+    ["0.2.1", "account", "Sign in to X once", "Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open."],
+    ["0.2.1", "globe", "More file-host links work", "Newer LuluStream addresses open and download, and Loom previews play."],
+    ["0.2.1", "library", "A steadier library while downloading", "The library updates in place as downloads move on, without jumping back to the top."],
+    ["0.2.0", "window", "A new, smoother window", "Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter."],
+    ["0.2.0", "preview", "Watch before you download", "The preview plays right in the card or full screen, with quality, speed and subtitle menus."],
+    ["0.2.0", "library", "Every download in the library", "Finished downloads slide into the library, which keeps all of them with search, filters and sorting."],
+    ["0.2.0", "lab", "A clearer Audio Lab", "Split, compress or convert a file from one page, with the parts and their sizes shown before you save."],
+    ["0.2.0", "extension", "Easier extension setup", "Four short steps for your browser, and a code to pair it with VidGrab."],
+    ["0.2.0", "paste", "Paste any link", "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in."],
+    ["0.2.0", "globe", "Sites your internet blocks", "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again."],
+    ["0.2.0", "size", "Truer file sizes", "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch."],
   ];
   const baseVersion = () => String(B.version || "").replace(/-test$/, "");
   function whatsNew(after) {
@@ -1260,7 +1300,9 @@ const VG = (() => {
     body.appendChild(el("div", "label kicker", t("WHAT'S NEW · VERSION {v}", { v: baseVersion() })));
     const h = el("h2", null, t("What's new in VidGrab")); h.id = "wntitle"; body.appendChild(h);
     const grid = el("div", "wn-grid");
-    WHATS_NEW.forEach(([art, title, text], i) => {
+    const newer = (a, b) => { const x = a.split(".").map(Number), y = (b || "0").split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+    const cards = after && S.whats_new_seen ? WHATS_NEW.filter(c => newer(c[0], S.whats_new_seen)) : WHATS_NEW;
+    (cards.length ? cards : WHATS_NEW).forEach(([, art, title, text], i) => {
       const c = el("div", "wn-card"); c.style.animationDelay = Math.min(60 + i * 45, 400) + "ms";
       const pic = el("div", "wn-art"); pic.innerHTML = `<svg viewBox="0 0 240 120" aria-hidden="true">${ART[art]}</svg>`;
       c.append(pic, el("b", null, t(title)), el("p", null, t(text)));
@@ -1346,7 +1388,7 @@ const VG = (() => {
     "player-available": v => { B.player = v; },
     about: text => { $("#about").textContent = text; },
     update: onUpdate, "update-progress": onUpdateProgress,
-    "lib-thumb": onLibThumb, "lib-changed": () => state.libOpen && libRefresh(),
+    "x-login": onXLogin, "lib-thumb": onLibThumb, "lib-changed": () => state.libOpen && libRefresh(),
     "lab-progress": d => lab.onProgress(d), "lab-done": d => lab.onDone(d),
     "ask-quit": askQuit,
   };
@@ -1385,20 +1427,50 @@ const VG = (() => {
     await step("library-close", () => closeLibrary());
     await step("update-card", () => recv([["update", { state: "found", version: "9.9.9", notes: ["smoke"], show: true }]]));
     hideUpdate();
-    if (B.smoke_video) {
+    async function playCheck(tag) {
       const p = { opened: false, states: [] };
-      await step("player-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
+      await step(tag + "-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
       for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) { await wait(250); }
       p.states.push(state.player.state);
-      const pos0 = state.player.pos; await wait(2000); p.advanced = state.player.pos - pos0;
+      const pos0 = state.player.pos, st0 = await call("player_stats");
+      await step(tag + "-playing", () => wait(2000), 0);
+      p.advanced = state.player.pos - pos0;
+      const st1 = await call("player_stats");
+      if (st0 && st1) p.stats = { dropped: (st1.frame_drop_count || 0) - (st0.frame_drop_count || 0),
+        decoder_dropped: (st1.decoder_frame_drop_count || 0) - (st0.decoder_frame_drop_count || 0),
+        late: (st1.vo_delayed_frame_count || 0) - (st0.vo_delayed_frame_count || 0),
+        display_fps: st1.estimated_display_fps, video_fps: st1.container_fps };
       p.dur = state.player.dur;
       const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
-      await step("player-overlay-menu", () => $("#pspeed").click(), 500);
+      await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
       menu.close();
-      await step("player-leave-theater", () => leaveTheater(), 600);
+      await step(tag + "-leave-theater", () => leaveTheater(), 600);
       p.states.push(state.player.state);
-      out.player = p;
+      return p;
     }
+    // the player alone first, then again under load below: mpv's dropped-frame count only
+    // means something next to the same clip on the same machine with nothing else going on
+    if (B.smoke_video) out.player = await playCheck("player");
+    // The same again with a window the way a long-used copy looks: 300 finished videos with
+    // pictures, a long board and 6 downloads moving at the engine's own pace.
+    if (await call("smoke_load", 300, 40, 6, 30)) {
+      await wait(1200);
+      const scroll = async (box, ms) => {
+        const t0 = performance.now(), top = box.scrollHeight - box.clientHeight;
+        while (performance.now() - t0 < ms) { box.scrollTop = top * (performance.now() - t0) / ms; await new Promise(requestAnimationFrame); }
+        box.scrollTop = 0;
+      };
+      for (const v of ["lab", "settings", "download"]) await step("load-tab-" + v, () => show(v));
+      await step("load-board-scroll", () => scroll($("#rows"), 1500), 300);
+      libStats.n = 0; libStats.worst = 0;
+      await step("load-library-open", () => openLibrary(), 900);
+      await step("load-library-more", async () => { for (let i = 0; i < 4; i++) { state.libLimit += 40; await libRefresh(); } }, 500);
+      await step("load-library-live", () => wait(3000), 0);
+      await step("load-library-scroll", () => scroll($("#liblist"), 2000), 300);
+      await step("load-library-close", () => closeLibrary());
+      out.library = { refreshes: libStats.n, worst_ms: libStats.worst, rows: $$(".libitem").length };
+    }
+    if (B.smoke_video && out.library) out.player_load = await playCheck("load-player");
     rec = false;
     call("smoke_report", out);
   }

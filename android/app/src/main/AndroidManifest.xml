@@ -42,6 +42,13 @@
             </intent-filter>
         </activity>
 
+        <!-- one-time X sign-in with the user's own account (some posts show only to signed-in people) -->
+        <activity
+            android:name=".XLoginActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"

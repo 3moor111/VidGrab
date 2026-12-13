@@ -60,3 +60,7 @@ jobs:
           if ($r.renderer -ne "edgechromium") { throw "renderer is $($r.renderer)" }
           if ($r.page_errors.Count -gt 0) { throw "the page reported errors" }
           if (-not $r.player -or $r.player.states[0] -ne "playing" -or $r.player.advanced -le 0.5) { throw "the player did not play the clip" }
+          if ($r.player_load -and $r.player_load.states[0] -ne "playing") { throw "the player did not play the clip while downloads ran" }
+          Write-Host "player alone: $($r.player.stats | ConvertTo-Json -Compress)"
+          Write-Host "player under load: $($r.player_load.stats | ConvertTo-Json -Compress)"
+          Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"

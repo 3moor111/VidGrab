@@ -200,10 +200,11 @@ def test_whats_new_cards_have_arabic_and_art():
     from vidgrab import i18n
     js = (WEB / "app.js").read_text(encoding="utf-8")
     block = js[js.index("const WHATS_NEW = ["):js.index("];", js.index("const WHATS_NEW = ["))]
-    cards = re.findall(r'\["(\w+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\]', block)
+    cards = re.findall(r'\["([\d.]+)", "(\w+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\]', block)
     assert len(cards) >= 6
+    assert cards[0][0] == __import__("vidgrab").APP_VERSION   # the newest version's cards come first
     art = js[js.index("const ART = {"):js.index("const WHATS_NEW")]
-    for key, title, text in cards:
+    for _version, key, title, text in cards:
         assert f"{key}:" in art, key
         assert title in i18n.AR and text in i18n.AR, title
     for k in ("WHAT'S NEW · VERSION {v}", "What's new in VidGrab", "Show",
