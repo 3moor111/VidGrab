@@ -79,13 +79,60 @@ def browser_target() -> str:
     return _target
 
 
+class _PlainResponse:
+    """The bits of a curl_cffi response the handler reads, over a urllib response."""
+
+    def __init__(self, raw, url):
+        self._raw = raw
+        self.status_code = getattr(raw, "status", None) or raw.getcode()
+        self.headers = raw.headers
+        self.url = raw.geturl() or url
+
+    def iter_content(self, chunk_size=64 * 1024):
+        while True:
+            chunk = self._raw.read(chunk_size)
+            if not chunk:
+                return
+            yield chunk
+
+    def close(self):
+        self._raw.close()
+
+
+class _PlainSession:
+    """For a Python without curl_cffi (the phone): plain HTTPS with a browser's User-Agent.
+    Enough for streams that need only their signature or headers carried along (Loom's
+    signed pieces); not for hosts that check the browser itself."""
+
+    def get(self, url, headers=None, stream=True, timeout=25, allow_redirects=True):
+        h = dict(headers or {})
+        if not any(k.lower() == "user-agent" for k in h):
+            try:
+                from yt_dlp.utils.networking import std_headers
+                h["User-Agent"] = std_headers["User-Agent"]
+            except Exception:
+                pass
+        req = urllib.request.Request(url, headers=h)
+        try:
+            raw = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:    # 4xx/5xx: pass the answer on, as curl_cffi does
+            raw = e
+        return _PlainResponse(raw, url)
+
+    def close(self):
+        pass
+
+
 def _take_session():
     """A session with a warm connection to the host if one is free (each new TLS handshake
     costs a second or more on these hosts); sessions aren't thread-safe, so one per request."""
     with _lock:
         if _idle:
             return _idle.pop()
-    from curl_cffi import requests as creq
+    try:
+        from curl_cffi import requests as creq
+    except ImportError:
+        return _PlainSession()
     return creq.Session(impersonate=browser_target())
 
 

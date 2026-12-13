@@ -89,3 +89,44 @@ def test_the_language_header_reaches_the_file_host():
     key = url.split("/r/")[1].split("?")[0]
     sent = streamrelay._routes[key]["headers"]
     assert sent == {"Referer": "https://host.example/e/x", "Accept-Language": "en-US,en;q=0.9"}
+
+
+def test_without_curl_cffi_the_relay_still_carries_signed_pieces(monkeypatch):
+    """The phone's Python has no curl_cffi. Loom's preview there goes through the relay too (to
+    add the playlist's signature to every piece), so the relay falls back to plain HTTPS."""
+    import http.server
+    import threading
+
+    seen = []
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            if q.get("Signature") != "s1":
+                self.send_error(403)
+                return
+            body = b"#EXTM3U\n#EXTINF:2,\nseg-0.ts\n" if self.path.startswith("/v.m3u8") else b"PIECE"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl" if b"EXTM3U" in body else "video/mp2t")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setitem(sys.modules, "curl_cffi", None)          # import fails, as on the phone
+    monkeypatch.setattr(streamrelay, "_idle", [])
+    try:
+        sig = "Policy=p&Signature=s1"
+        base = f"http://127.0.0.1:{srv.server_address[1]}/v.m3u8?{sig}"
+        relay = streamrelay.wrap(base, {"Referer": "https://www.loom.example/"}, sig)
+        playlist = urllib.request.urlopen(relay, timeout=5).read().decode()
+        piece_url = [ln for ln in playlist.splitlines() if ln.startswith("http://127.0.0.1")][0]
+        assert urllib.request.urlopen(piece_url, timeout=5).read() == b"PIECE"
+        assert any(p.startswith("/seg-0.ts?") and "Signature=s1" in p for p in seen)
+    finally:
+        srv.shutdown()

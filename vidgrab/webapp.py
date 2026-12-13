@@ -444,6 +444,29 @@ class PlayerControl:
 
 
 # --------------------------------------------------------------------------- the API
+
+class _FileCheck:
+    """os.path.isfile with a short memory: the library refreshes a few times a second while
+    downloads run, and looking at every file on disk each time adds up with a big library."""
+
+    def __init__(self, ttl=3.0):
+        self.ttl, self._seen = ttl, {}
+
+    def __call__(self, path):
+        now = time.monotonic()
+        hit = self._seen.get(path)
+        if hit and now - hit[1] < self.ttl:
+            return hit[0]
+        ok = os.path.isfile(path)
+        if ok:      # only "there" is remembered, so a file that just finished shows at once
+            if len(self._seen) > 5000:
+                self._seen.clear()
+            self._seen[path] = (True, now)
+        return ok
+
+    def forget(self):
+        self._seen.clear()
+
 class Api:
     """Everything the page can ask for. Public methods are exposed to JavaScript."""
 
@@ -482,7 +505,8 @@ class Api:
         self._play_srcs: list = []
         self.playerctl = PlayerControl(self)
         # library
-        self._lib = library.Library()
+        self._file_check = _FileCheck()
+        self._lib = library.Library(exists=self._file_check)
         self._thumbs = library.Thumbs()
         self._scan_token = 0
         # updates
@@ -1163,7 +1187,10 @@ class Api:
                 out.append((job, badge))
         return out
 
-    def library_list(self, text="", kind="all", state="all", sort="newest", limit=200):
+    def library_list(self, text="", kind="all", state="all", sort="newest", limit=200, have=None):
+        """have: the pictures the page already shows. They aren't sent again, so a refresh while
+        downloads run stays small (it used to resend every picture, a few times a second)."""
+        have = set(have or [])
         lib = self._lib
         lib.reload(self._library_pairs())
         lib.text, lib.kind, lib.state, lib.sort = text or "", kind or "all", state or "all", sort or "newest"
@@ -1174,7 +1201,8 @@ class Api:
             out.append({"id": it.id, "title": it.title or it.url, "url": it.url, "site": it.site,
                         "kind": it.kind, "badge": it.badge, "size": it.size_text, "when": it.done_at,
                         "status": it.status, "path": it.path, "thumb": it.thumb,
-                        "thumb_src": self._thumb_cached(it.thumb), "percent": it.percent})
+                        "thumb_src": "" if it.thumb in have else self._thumb_cached(it.thumb),
+                        "percent": it.percent})
         return {"items": out, "shown": len(out), "total": len(items), "all": len(lib.items), "counts": counts}
 
     def _thumb_cached(self, url):
@@ -1206,6 +1234,7 @@ class Api:
         return True
 
     def library_scan(self):
+        self._file_check.forget()
         self._scan_token += 1
         token = self._scan_token
         folders = [self.settings.get("download_dir") or ""]
@@ -1268,6 +1297,7 @@ class Api:
         if it is None or not library.deletable(it):
             return {"ok": False}
         ok, reason = library.delete(it)
+        self._file_check.forget()
         if not ok:
             log.warning("could not delete %s: %s", it.path, reason)
             return {"ok": False, "why": tr("VidGrab could not delete this file: {reason}", reason=reason)}

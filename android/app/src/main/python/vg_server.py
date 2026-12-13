@@ -123,6 +123,19 @@ def _probe(req, url, playlist):
                     srcs.append({"label": src["label"], "res": src["res"], "video": relay, "audio": None,
                                  "headers": {}, "hls": False, "audio_hls": False})
                     continue
+                extra = v.get("extra_param_to_segment_url") or ""
+                if extra and v.get("url"):
+                    # Loom signs only its playlist; every piece needs the same signature, which
+                    # the player can't add. The engine's local relay adds it, as on the desktop.
+                    from vidgrab import streamrelay
+                    a = src["audio"] or {}
+                    srcs.append({"label": src["label"], "res": src["res"],
+                                 "video": streamrelay.wrap(v["url"], src["headers"], extra),
+                                 "audio": a.get("url") and streamrelay.wrap(
+                                     a["url"], src["headers"], a.get("extra_param_to_segment_url") or ""),
+                                 "headers": {}, "hls": True,
+                                 "audio_hls": "m3u8" in (a.get("protocol") or "")})
+                    continue
                 srcs.append({"label": src["label"], "res": src["res"], "video": src["video"].get("url"),
                              "audio": (src["audio"] or {}).get("url"), "headers": src["headers"],
                              "hls": "m3u8" in (src["video"].get("protocol") or "") or ".m3u8" in (src["video"].get("url") or ""),
