@@ -544,6 +544,7 @@ class Api:
             "speeds": SPEEDS, "fits": [[tr(k), v] for k, v in FITS],
             "rows": [self._row_json(r) for r in self._ordered_rows()],
             "extension": self.extension_state(),
+            "x": self.x_state(),
             "first_guide": install_guide.is_first_run(s),
             "player": self.playerctl.available(),
             "lab": self._lab_boot(),
@@ -970,6 +971,154 @@ class Api:
 
     def player_cmd(self, name, value=None):
         return self.playerctl.command(name, value)
+
+    # =========================================================== X sign-in
+    def x_state(self):
+        from . import xlogin
+        on = xlogin.signed_in()
+        return {"signed_in": on, "text": tr("Signed in") if on else tr("Not signed in")}
+
+    def x_sign_in(self):
+        """Open X's own sign-in page in a window of its own. The user signs in there (the
+        password goes to X only); once X has set its session cookie, VidGrab keeps X's cookies
+        (xlogin) and closes the window. The page hears "x-login" either way."""
+        from . import xlogin
+        if getattr(self, "_x_window", None) is not None:
+            return False
+        import webview
+        w = webview.create_window(tr("Sign in to X"), xlogin.LOGIN_URL, width=520, height=760,
+                                  min_size=(420, 600))
+        self._x_window = w
+        closed = threading.Event()
+        w.events.closed += lambda *a: closed.set()
+
+        def as_dicts(found):
+            out = []
+            for sc in found or []:
+                for name, m in sc.items():
+                    out.append({"name": name, "value": m.value, "domain": m["domain"], "path": m["path"],
+                                "expires": m["expires"], "secure": bool(m["secure"]), "httponly": bool(m["httponly"])})
+            return out
+
+        def watch():
+            ok = False
+            try:
+                deadline = time.monotonic() + 20 * 60
+                while not closed.is_set() and time.monotonic() < deadline:
+                    closed.wait(1.5)
+                    if closed.is_set():
+                        break
+                    try:
+                        cookies = as_dicts(w.get_cookies())
+                    except Exception:
+                        continue
+                    if any(c["name"] == xlogin.SESSION and c["value"] for c in cookies):
+                        ok = xlogin.save(cookies)
+                        if ok:
+                            break
+                if not closed.is_set():
+                    try:
+                        w.destroy()
+                    except Exception:
+                        pass
+            except Exception:
+                log.exception("the X sign-in window failed")
+            finally:
+                self._x_window = None
+                st = self.x_state()
+                st["note"] = tr("Signed in to X ✓") if ok else ("" if st["signed_in"] else tr("X sign-in closed before it finished."))
+                self.pump.emit("x-login", st)
+        threading.Thread(target=watch, name="vidgrab-x-login", daemon=True).start()
+        return True
+
+    def x_sign_out(self):
+        from . import xlogin
+        xlogin.sign_out()
+        try:
+            # the sign-in window shares this window's web profile: without this, the next
+            # sign-in would find X still signed in there
+            if self.window is not None:
+                self.window.clear_cookies()
+        except Exception:
+            log.info("clearing the window's cookies failed", exc_info=True)
+        st = self.x_state()
+        st["note"] = tr("Signed out of X")
+        return st
+
+    def player_stats(self):
+        """mpv's own count of frames it dropped or showed late (the smoke run's stutter measure)."""
+        p = self.playerctl.video.player if self.playerctl.video is not None else None
+        if p is None:
+            return None
+        names = ("frame_drop_count", "decoder_frame_drop_count", "vo_delayed_frame_count",
+                 "estimated_display_fps", "container_fps", "estimated_vf_fps")
+        return {n: p.get(n) for n in names}
+
+    def smoke_load(self, archive_n=300, board_n=40, active_n=6, secs=20):
+        """VIDGRAB_SMOKE / VIDGRAB_LOADTEST only: fill the window the way a long-used copy looks
+        (a full library with pictures, a long board, downloads running at the engine's own pace)
+        so the smoke run measures the window under that load, not only empty."""
+        if not (os.environ.get("VIDGRAB_SMOKE") or os.environ.get("VIDGRAB_LOADTEST")):
+            return False
+        from PIL import Image
+        out_dir = self.settings["download_dir"]
+        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(self._thumbs.folder, exist_ok=True)
+
+        def thumb(i):
+            url = f"https://example.com/load-thumb/{i % 60}"
+            path = self._thumbs.path_for(url)
+            if not os.path.isfile(path):
+                Image.new("RGB", (480, 270), ((i * 37) % 255, (i * 91) % 255, (i * 53) % 255)).save(path, "JPEG", quality=85)
+            return url
+
+        def made(i, finished=True):
+            video = i % 3 != 0
+            j = engine.Job(url=f"https://example.com/load/{i}", mode="video" if video else "audio",
+                           quality="best" if video else "320", playlist=False, out_dir=out_dir)
+            j.title = f"Load test {i}: a long-ish video title, رحلة إلى الأقصر"
+            j.thumb = thumb(i)
+            if finished:
+                path = os.path.join(out_dir, f"load-{i}.{'mp4' if video else 'mp3'}")
+                if not os.path.isfile(path):
+                    with open(path, "wb") as f:
+                        f.write(b"\0" * 2048)
+                j.filepath, j.status, j.percent = path, "done", 100.0
+                j.size_text, j.detail = "48.2 MB", os.path.basename(path)
+                j.done_at = time.strftime("%Y-%m-%d %H:%M")
+            return j
+
+        with self._lock:
+            for i in range(archive_n):
+                j = made(i)
+                self.archive.append((j, _badge(j)))
+        for i in range(archive_n, archive_n + board_n):
+            self._add_row(made(i), submit=False)
+        active = [made(i, False) for i in range(archive_n + board_n, archive_n + board_n + active_n)]
+        for j in active:
+            self._add_row(j, submit=False)
+
+        def run(job, k):
+            total, start = 52_000_000 + k * 7_000_000, time.monotonic()
+            length = secs * (0.7 + 0.1 * k)
+            while True:
+                frac = min(1.0, (time.monotonic() - start) / length)
+                job.status, job.percent = "running", frac * 100
+                job.size_text = "~" + engine.fmt_bytes(total)
+                job.detail = tr("{done} of {total}", done=engine.fmt_bytes(total * frac), total="~" + engine.fmt_bytes(total)) + " · 3.1 MB/s"
+                self._job_changed(job)
+                if frac >= 1.0:
+                    break
+                time.sleep(0.2)           # the engine's own pace: one update a fifth of a second
+            path = os.path.join(out_dir, f"load-{job.id}.mp4")
+            with open(path, "wb") as f:
+                f.write(b"\0" * 2048)
+            job.filepath, job.status, job.detail, job.size_text = path, "done", os.path.basename(path), engine.fmt_bytes(total)
+            self._job_changed(job)
+        for k, j in enumerate(active):
+            threading.Thread(target=run, args=(j, k), name="vidgrab-load", daemon=True).start()
+        self.pump.emit("lib-changed")
+        return True
 
     def player_snapshot(self):
         v = self.playerctl.video

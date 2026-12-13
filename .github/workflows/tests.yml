@@ -17,3 +17,16 @@ jobs:
           python-version: "3.12"
       - run: pip install -q yt-dlp pycryptodomex pytest
       - run: python -m pytest tests -q
+
+  # The phone app's Kotlin compiles (the signed APK itself is built on the release PC).
+  android-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew && ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
+        working-directory: android

@@ -764,6 +764,13 @@ def register(ydl):
     for ie in CUSTOM_IES:
         if ie.ie_key() not in present:
             ydl.add_info_extractor(ie())
+    # the user's own X sign-in, when they made one (Settings): X shows some posts only to
+    # signed-in people. Scoped to X's domains, so no other site sees it.
+    try:
+        from . import xlogin
+        xlogin.load_into(ydl.cookiejar)
+    except Exception:
+        pass
 
 
 def match(url: str):

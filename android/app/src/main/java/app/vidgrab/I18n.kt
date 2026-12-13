@@ -262,6 +262,17 @@ object I18n {
             "والدقّات العالية المتوفرة بصيغ أحدث فقط.",
         "Add cover art to MP3s" to "إضافة صورة غلاف لملفات MP3",
         "Uses the video thumbnail, plus title and artist tags." to "تُستخدم صورة الفيديو المصغّرة، مع اسم المقطع والفنان.",
+        "X account" to "حساب X",
+        "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only." to
+            "بعض منشورات X لا تظهر إلا لمن سجّل الدخول. سجّل الدخول مرة واحدة بحسابك؛ كلمة المرور تذهب إلى X فقط.",
+        "Signed in" to "تم تسجيل الدخول",
+        "Not signed in" to "لم يتم تسجيل الدخول",
+        "Sign in…" to "تسجيل الدخول…",
+        "Sign out" to "تسجيل الخروج",
+        "Sign in to X" to "تسجيل الدخول إلى X",
+        "Signed in to X ✓" to "تم تسجيل الدخول إلى X ✓",
+        "X sign-in closed before it finished." to "أُغلق تسجيل الدخول إلى X قبل أن يكتمل.",
+        "Signed out of X" to "تم تسجيل الخروج من X",
         "Cookies for signed-in videos" to "تسجيل الدخول للفيديوهات الخاصة",
         "For videos that need you to be signed in: import a cookies.txt exported from your browser." to
             "للفيديوهات التي تتطلب تسجيل الدخول: استورد ملف cookies.txt مُصدَّرًا من متصفحك.",

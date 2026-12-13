@@ -1081,6 +1081,11 @@ const VG = (() => {
     row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", sw("embed_thumbnail"));
     row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.",
       sel("cookies_browser", B.browsers, { None: t("None") }));
+    row("X account", "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.", c => {
+      const s = el("span", "state"); s.id = "xstate"; c.appendChild(s);
+      const i = el("button", "textbtn", t("Sign in…")); i.id = "xin"; i.onclick = () => { i.disabled = true; call("x_sign_in").then(opened => { if (!opened) i.disabled = false; }); }; c.appendChild(i);
+      const o = el("button", "textbtn", t("Sign out")); o.id = "xout"; o.onclick = () => call("x_sign_out").then(onXLogin); c.appendChild(o);
+    });
     row("Appearance", null, sel("appearance", ["Light", "Dark", "System"], { Light: t("Light"), Dark: t("Dark"), System: t("System") }, v => { S.appearance = v; applyAppearance(); }));
     row("Animations", "Off makes every change instant. Automatic follows Windows' own setting.", sel("animations", ["auto", "on", "off"], { auto: t("Automatic"), on: t("On"), off: t("Off") }, v => { S.animations = v; applyMotion(); }));
     const langs = { auto: t("Automatic"), en: "English", ar: "العربية" };
@@ -1099,8 +1104,16 @@ const VG = (() => {
     row("What's new", "What changed in this version, with a picture for each.", c => {
       const b = el("button", "textbtn", t("Show")); b.onclick = () => whatsNew(); c.appendChild(b);
     });
-    drawExt(B.extension);
+    drawExt(B.extension); drawX(B.x);
   }
+  function drawX(x) {
+    if (!x) return; B.x = x;
+    const s = $("#xstate"); if (s) s.textContent = x.text;
+    const i = $("#xin"), o = $("#xout");
+    if (i) { i.hidden = !!x.signed_in; i.disabled = false; }
+    if (o) o.hidden = !x.signed_in;
+  }
+  function onXLogin(x) { drawX(x); if (x && x.note) toast(x.note); }
   function drawExt(x) { if (!x) return; const s = $("#extstate"); if (s) s.textContent = x.text; const d = $("#extunpair"); if (d) d.disabled = !x.paired; B.extension = x; }
   async function pair() {
     const x = await call("extension_state"); drawExt(x);
@@ -1346,7 +1359,7 @@ const VG = (() => {
     "player-available": v => { B.player = v; },
     about: text => { $("#about").textContent = text; },
     update: onUpdate, "update-progress": onUpdateProgress,
-    "lib-thumb": onLibThumb, "lib-changed": () => state.libOpen && libRefresh(),
+    "x-login": onXLogin, "lib-thumb": onLibThumb, "lib-changed": () => state.libOpen && libRefresh(),
     "lab-progress": d => lab.onProgress(d), "lab-done": d => lab.onDone(d),
     "ask-quit": askQuit,
   };

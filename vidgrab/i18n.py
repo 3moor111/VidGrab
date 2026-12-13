@@ -506,10 +506,23 @@ AR = {
         "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
     "This site isn't supported (no video found on the page).":
         "هذا الموقع غير مدعوم (لم يُعثر على فيديو في الصفحة).",
-    "X wouldn't show this video: the post may be deleted, from a private account, or have no "
-    "video. If you can watch it in the X app: {hint}":
-        "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص، أو لا يحتوي على فيديو. "
-        "إذا كنت تستطيع مشاهدته في تطبيق X: {hint}",
+    "X shows this post only to people who are signed in (or it was deleted). "
+    "Sign in to X in Settings, then try again.":
+        "X يعرض هذا المنشور للمسجّلين فقط (أو أنه حُذف). سجّل الدخول إلى X من الإعدادات، ثم حاول مرة أخرى.",
+    "X wouldn't show this video: the post may be deleted, from a private account you "
+    "don't follow, or have no video.":
+        "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص لا تتابعه، أو لا يحتوي على فيديو.",
+    "X account": "حساب X",
+    "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.":
+        "بعض منشورات X تظهر للمسجّلين فقط. سجّل الدخول مرة واحدة بحسابك؛ كلمة المرور تذهب إلى X فقط.",
+    "Sign in…": "تسجيل الدخول…",
+    "Sign out": "تسجيل الخروج",
+    "Signed in": "تم تسجيل الدخول",
+    "Not signed in": "غير مسجّل",
+    "Sign in to X": "تسجيل الدخول إلى X",
+    "Signed in to X ✓": "تم تسجيل الدخول إلى X ✓",
+    "X sign-in closed before it finished.": "أُغلقت نافذة X قبل أن ينتهي تسجيل الدخول.",
+    "Signed out of X": "تم تسجيل الخروج من X",
     "Try Settings → 'Use cookies from browser'.": "جرّب: الإعدادات ← «استخدام تسجيل الدخول من المتصفح».",
     "In Settings → Cookies, import a cookies.txt exported from a browser where you're signed in.":
         "من الإعدادات ← «تسجيل الدخول للفيديوهات الخاصة»، استورد ملف cookies.txt من متصفح "
