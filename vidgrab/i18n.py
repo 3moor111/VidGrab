@@ -768,6 +768,18 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Sign in to X once':
+        'سجّل الدخول إلى X مرة واحدة',
+    'Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open.':
+        'بعض منشورات X لا تظهر إلا لمن سجّل الدخول. من الإعدادات ← حساب X تسجّل الدخول بحسابك، فتفتح هذه المنشورات.',
+    'More file-host links work':
+        'روابط أكثر من مواقع الملفات تعمل',
+    'Newer LuluStream addresses open and download, and Loom previews play.':
+        'عناوين LuluStream الأحدث تُفتح وتُنزَّل، ومعاينات Loom تعمل.',
+    'A steadier library while downloading':
+        'مكتبة أثبت أثناء التنزيل',
+    'The library updates in place as downloads move on, without jumping back to the top.':
+        'تتحدّث المكتبة في مكانها مع تقدّم التنزيلات، دون أن تقفز إلى الأعلى.',
     'Truer file sizes':
         'أحجام ملفات أدق',
     "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch.":

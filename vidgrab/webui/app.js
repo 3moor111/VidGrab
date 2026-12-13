@@ -1271,18 +1271,26 @@ const VG = (() => {
       '<path d="M176 64h22M190 57l8 7-8 7" class="a-sy"/>',
     globe: '<circle cx="84" cy="60" r="38" class="a-d"/><ellipse cx="84" cy="60" rx="16" ry="38" class="a-sl"/><path d="M46 60h76M52 40h64M52 80h64" class="a-sl"/>' +
       '<path d="M112 38C140 16 170 22 184 44" class="a-sy"/><rect x="168" y="46" width="34" height="44" rx="6" class="a-l2"/><rect x="175" y="54" width="20" height="4" rx="2" class="a-y"/><rect x="175" y="63" width="20" height="4" rx="2" class="a-m"/><rect x="175" y="72" width="20" height="4" rx="2" class="a-m"/>',
+    account: '<circle cx="92" cy="44" r="18" class="a-l2"/><path d="M58 104c4-22 18-32 34-32s30 10 34 32z" class="a-l2"/>' +
+      '<rect x="134" y="30" width="74" height="58" rx="8" class="a-d"/><path d="M160 50l16 18M176 50l-16 18" class="a-sy"/>' +
+      '<circle cx="190" cy="92" r="12" class="a-y"/><path d="M185 92l4 4 7-8" class="a-sk"/>',
     size: '<path d="M64 14h52l20 20v72H64z" class="a-d"/><path d="M116 14v20h20" class="a-l2f"/><rect x="74" y="48" width="52" height="6" rx="3" class="a-m"/><rect x="74" y="60" width="40" height="6" rx="3" class="a-m"/>' +
       '<rect x="146" y="30" width="54" height="64" rx="8" class="a-l2"/><text x="173" y="58" class="a-tx">MB</text><rect x="154" y="70" width="38" height="5" rx="2.5" class="a-m"/><rect x="154" y="70" width="27" height="5" rx="2.5" class="a-y"/><path d="M181 66v13" class="a-st"/>',
   };
+  // Each card belongs to the version that brought it. After an update only the cards newer than
+  // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
-    ["window", "A new, smoother window", "Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter."],
-    ["preview", "Watch before you download", "The preview plays right in the card or full screen, with quality, speed and subtitle menus."],
-    ["library", "Every download in the library", "Finished downloads slide into the library, which keeps all of them with search, filters and sorting."],
-    ["lab", "A clearer Audio Lab", "Split, compress or convert a file from one page, with the parts and their sizes shown before you save."],
-    ["extension", "Easier extension setup", "Four short steps for your browser, and a code to pair it with VidGrab."],
-    ["paste", "Paste any link", "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in."],
-    ["globe", "Sites your internet blocks", "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again."],
-    ["size", "Truer file sizes", "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch."],
+    ["0.2.1", "account", "Sign in to X once", "Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open."],
+    ["0.2.1", "globe", "More file-host links work", "Newer LuluStream addresses open and download, and Loom previews play."],
+    ["0.2.1", "library", "A steadier library while downloading", "The library updates in place as downloads move on, without jumping back to the top."],
+    ["0.2.0", "window", "A new, smoother window", "Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter."],
+    ["0.2.0", "preview", "Watch before you download", "The preview plays right in the card or full screen, with quality, speed and subtitle menus."],
+    ["0.2.0", "library", "Every download in the library", "Finished downloads slide into the library, which keeps all of them with search, filters and sorting."],
+    ["0.2.0", "lab", "A clearer Audio Lab", "Split, compress or convert a file from one page, with the parts and their sizes shown before you save."],
+    ["0.2.0", "extension", "Easier extension setup", "Four short steps for your browser, and a code to pair it with VidGrab."],
+    ["0.2.0", "paste", "Paste any link", "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in."],
+    ["0.2.0", "globe", "Sites your internet blocks", "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again."],
+    ["0.2.0", "size", "Truer file sizes", "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch."],
   ];
   const baseVersion = () => String(B.version || "").replace(/-test$/, "");
   function whatsNew(after) {
@@ -1292,7 +1300,9 @@ const VG = (() => {
     body.appendChild(el("div", "label kicker", t("WHAT'S NEW · VERSION {v}", { v: baseVersion() })));
     const h = el("h2", null, t("What's new in VidGrab")); h.id = "wntitle"; body.appendChild(h);
     const grid = el("div", "wn-grid");
-    WHATS_NEW.forEach(([art, title, text], i) => {
+    const newer = (a, b) => { const x = a.split(".").map(Number), y = (b || "0").split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+    const cards = after && S.whats_new_seen ? WHATS_NEW.filter(c => newer(c[0], S.whats_new_seen)) : WHATS_NEW;
+    (cards.length ? cards : WHATS_NEW).forEach(([, art, title, text], i) => {
       const c = el("div", "wn-card"); c.style.animationDelay = Math.min(60 + i * 45, 400) + "ms";
       const pic = el("div", "wn-art"); pic.innerHTML = `<svg viewBox="0 0 240 120" aria-hidden="true">${ART[art]}</svg>`;
       c.append(pic, el("b", null, t(title)), el("p", null, t(text)));
