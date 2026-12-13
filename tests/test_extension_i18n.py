@@ -16,7 +16,7 @@ from pathlib import Path
 
 EXT = Path(__file__).resolve().parent.parent / "extension"
 STRINGS = EXT / "strings.js"
-SCRIPTS = ["content.js", "popup.js"]          # the two files that say words to people
+SCRIPTS = ["content.js", "popup.js", "panel.js"]   # the files that say words to people
 
 ARABIC = re.compile(r"[\u0600-\u06FF]")
 T_CALL = re.compile(r'\bT\(\s*"((?:[^"\\]|\\.)*)"')
@@ -115,9 +115,10 @@ class NothingInline(unittest.TestCase):
         one = [c for c in json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
                ["content_scripts"] if "content.js" in c["js"]]
         self.assertEqual(len(one), 1)
-        self.assertEqual(one[0]["js"], ["strings.js", "content.js"])
+        self.assertEqual(one[0]["js"], ["strings.js", "panel.js", "content.js"])
         html = (EXT / "popup.html").read_text(encoding="utf-8")
-        self.assertLess(html.index("strings.js"), html.index("popup.js"))
+        self.assertLess(html.index("strings.js"), html.index("panel.js"))
+        self.assertLess(html.index("panel.js"), html.index("popup.js"))
 
 
 class ManifestStrings(unittest.TestCase):

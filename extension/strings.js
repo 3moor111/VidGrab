@@ -26,10 +26,14 @@ const VIDGRAB_STRINGS = {
   "بدون عنوان": "No title",
   "بلاي ليست فيها {n}": "Playlist of {n}",
   "فيديو": "Video",
-  "صوت": "Audio",
   "أفضل جودة": "Best quality",
-  "المتاح: {list}": "Available: {list}",
   "تنزيل": "Download",
+  "صوت MP3": "MP3 audio",
+  "بث مباشر": "Live",
+  "لحد {q}": "Up to {q}",
+  "الصوت {n} kbps": "Audio {n} kbps",
+  "الحجم مش معروف": "Size unknown",
+  "VidGrab مشغول": "VidGrab is busy",
   "هينزل في VidGrab على جهازك.": "It downloads in VidGrab on your computer.",
   "بيضيف…": "Adding…",
   "اتضاف للتحميل ✓": "Added to downloads ✓",
@@ -74,15 +78,9 @@ const VIDGRAB_STRINGS = {
     "Couldn't pair. Check VidGrab is open and try again.",
   "هينزل الفيديو اللي في اللينك لوحده. البلاي ليست كلها من VidGrab نفسه.":
     "Only the video in the link downloads. The whole playlist comes from VidGrab itself.",
-  "هينزل بـ VidGrab على {where}، مش هنا في المتصفح.":
-    "It downloads with VidGrab on {where}, not here in the browser.",
-  "جهازك": "your computer",
-  "الجهاز": "the computer",
   "الجلسة اتلغت من VidGrab. اربط من جديد.": "The session ended in VidGrab. Pair again.",
   "طلبات كتير في وقت قصير. استنى دقيقة وجرّب.":
     "Too many requests in a short time. Wait a minute and try.",
-  "مش قادر أضيف التحميل. اتأكد إن VidGrab لسه مفتوح.":
-    "Couldn't add the download. Check VidGrab is still open.",
   "هتلاقيه في VidGrab على طول، والملف بينزل في فولدر التحميل بتاعك.":
     "You'll find it in VidGrab right away, and the file lands in your download folder.",
   "تمام": "Done",

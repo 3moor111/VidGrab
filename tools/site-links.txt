@@ -1,0 +1,31 @@
+# Public sample links, one per site the app is used with, for tools/site-check.py.
+# Most come from yt-dlp's own test list for that site, so a failure is the site or the app,
+# not a deleted video. `Name | url`. Sites that need a sign-in are not here.
+YouTube | https://www.youtube.com/watch?v=jNQXAC9IVRw
+Facebook | https://www.facebook.com/video.php?v=274175099429670
+Facebook reel | https://www.facebook.com/reel/1195289147628387
+Instagram reel | https://www.instagram.com/reel/Chunk8-jurw/
+TikTok | https://www.tiktok.com/@leenabhushan/video/6748451240264420610
+X (Twitter) | https://twitter.com/freethenipple/status/643211948184596480
+Reddit | https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/
+Vimeo | https://vimeo.com/56015672
+Dailymotion | https://www.dailymotion.com/video/x5kesuj
+Twitch clip | https://clips.twitch.tv/FaintLightGullWholeWheat
+Kick clip | https://kick.com/mxddy?clip=clip_01GYXVB5Y8PWAPWCWMSBCFB05X
+Streamable | https://streamable.com/moo
+Bilibili | https://www.bilibili.com/video/BV13x41117TL
+VK | https://vk.com/video205387401_165548505
+Pinterest | https://www.pinterest.com/pin/664281013778109217/
+Rumble | https://rumble.com/vdmum1-moose-the-dog-helps-girls-dig-a-snow-fort.html
+Imgur | https://i.imgur.com/jxBXAMC.gifv
+Loom | https://www.loom.com/share/43d05f362f734614a2e81b4694a3a523
+SoundCloud | https://soundcloud.com/ethmusic/lostin-powers-she-so-heavy
+Bandcamp | https://youtube-dl.bandcamp.com/track/youtube-dl-test-song
+Mixcloud | https://www.mixcloud.com/dholbach/cryptkeeper/
+Internet Archive | https://archive.org/details/Election_Ads
+Google Drive | https://drive.google.com/file/d/1RAGWRgzn85TXCaCk4gxnwF6TGUaZatzE/view
+Abyss (custom) | https://abyssplayer.com/K8R6OOjS7
+A plain MP4 link | https://www.w3schools.com/html/mov_bbb.mp4
+A page with a video (scanner) | https://www.w3schools.com/html/html5_video.asp
+# DoodStream, LuluStream, Streamtape, Vidara and MEGA have their own readers in the app, but
+# their links expire or are private: add a current link of each here to check them.

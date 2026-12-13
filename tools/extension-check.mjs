@@ -16,7 +16,8 @@
    --mode pair   : pair with the code, read the qualities, download the best offer, screenshot each step
    --mode wrong  : type a wrong code and check it says so
    --mode closed : no app running; check the popup says so
-   --mode overlay: the button on the video itself: appears on hover, no probe until a click, one
+   --mode overlay: the button on the video itself: appears on hover, no probe until the button is
+                   pointed at or clicked, the qualities and sizes in the panel, one
                    probe per answer (PROBES is the stub's probe log), corner choice, iframe, a
                    swapped video, the inline-video message, and the remembered off switch
    --mode page   : a web page on another origin tries to queue a download; it must be refused
@@ -181,17 +182,32 @@ try {
       }, null, { timeout: 60000 });
       const text1 = await panel().innerText();
       ok("the app's answer is shown", /فيديو تجريبي/.test(text1), text1.split("\n").slice(0, 2).join(" / "));
-      ok("the qualities are there without the popup", /1080p/.test(text1), text1.split("\n").slice(-4).join(" | "));
+      ok("the qualities are there without the popup", /1080p/.test(text1) && /720p/.test(text1) && /480p/.test(text1),
+         text1.split("\n").slice(-6).join(" | "));
+      ok("each quality shows its size", (text1.match(/\d+(\.\d+)?\s*(MB|ميجا)/g) || []).length >= 3, (text1.match(/\d+(\.\d+)?\s*(MB|ميجا)/g) || []).join(" "));
+      ok("the facts line shows the best quality and the codec", /لحد 1080p|Full HD/.test(text1), text1.split("\n").slice(0, 4).join(" / "));
+      const pillQ = await pills().nth(Math.max(0, await visiblePill())).locator(".q").textContent().catch(() => "");
+      ok("the button itself now says the best quality", /1080p/.test(pillQ || ""), pillQ || "empty");
       ok("exactly one probe answered it", probeLog().length === 1, probeLog().join(" "));
       await shot("overlay-panel.png");
 
-      await panel().locator("button.go").first().click();
+      // the audio side lists the bitrates with sizes, then back to video and pick 720p
+      await panel().locator(".vgp-seg button").nth(1).click();
+      const audioRows = await panel().locator(".vgp-row").allInnerTexts();
+      ok("the audio side lists the bitrates", audioRows.some((t) => t.includes("320")), audioRows.join(" | "));
+      await panel().locator(".vgp-seg button").nth(0).click();
+      await panel().locator('.vgp-row[data-value="720"]').click();
+      const goText = await panel().locator("button.vgp-go").innerText();
+      ok("the download button repeats the choice and its size", /720p/.test(goText) && /MB|ميجا/.test(goText), goText.replace(/\n/g, " "));
+      await shot("overlay-choice.png");
+      await panel().locator("button.vgp-go").first().click();
       await page.waitForFunction(() => {
         const host = document.getElementById("vidgrab-overlay-host");
         const p = host && host.shadowRoot && host.shadowRoot.querySelector('.panel[data-open="1"]');
         return p && p.innerText.includes("اتضاف للتحميل");
       }, null, { timeout: 20000 });
-      ok("the download was queued in the app", true, queued().slice(-1)[0]);
+      const last = queued().slice(-1)[0] || "";
+      ok("the download was queued in the app with the chosen quality", /"quality":\s*"720"/.test(last) && /"mode":\s*"video"/.test(last), last);
 
       // a second look at the same video must not probe again
       const before = probeLog().length;
@@ -229,7 +245,7 @@ try {
          popupEn.dir === "ltr" && popupEn.chosen === "en" && !/[\u0600-\u06FF]/.test(popupEn.label),
          JSON.stringify(popupEn));
       ok("the panel on the page follows the popup, not the page",
-         /Available:/.test(textEn) && !/المتاح/.test(textEn), textEn.split("\n").slice(-3).join(" | "));
+         /Download/.test(textEn) && !/تنزيل/.test(textEn), textEn.split("\n").slice(-3).join(" | "));
       ok("and it turns left-to-right", dirEn === "ltr", String(dirEn));
       ok("the panel keeps its width in English",
          !!panelAr && !!panelEn && Math.abs(panelAr.width - panelEn.width) <= 2,
@@ -246,7 +262,7 @@ try {
       const textBack = await panel().innerText();
       const dirBack = await panel().evaluate((el) => getComputedStyle(el).direction);
       ok("automatic puts the panel back in the app's language, and back to right-to-left",
-         /المتاح/.test(textBack) && !/Available:/.test(textBack) && dirBack === "rtl",
+         /تنزيل/.test(textBack) && !/Download/.test(textBack) && dirBack === "rtl",
          `${dirBack} ${textBack.split("\n").slice(-3).join(" | ")}`);
 
       // a second video on the page gets its own button
@@ -398,7 +414,7 @@ try {
         }, null, { timeout: 120000 });
         const t = await panel().innerText();
         console.log("PANEL: " + t.replace(/\n+/g, " | "));
-        ok("the app's own answer is in the panel", /kbps|p ·|أفضل جودة/.test(t), t.split("\n").slice(0, 3).join(" / "));
+        ok("the app's own answer is in the panel", /\d{3,4}p|MP3|أفضل جودة|Best quality/.test(t), t.split("\n").slice(0, 3).join(" / "));
         await shot("live-panel.png");
       }
     }
@@ -464,14 +480,14 @@ try {
     const body = await text();
     ok("the code paired the browser", body.includes("تنزيل"), body.split("\n").slice(0, 3).join(" / "));
     ok("the title the app reported is shown", body.includes(TITLE), TITLE);
-    const choices = await page.evaluate(() => Array.from(document.querySelectorAll("select option")).map((o) => ({ v: o.value, t: o.textContent })));
+    const choices = await page.evaluate(() => Array.from(document.querySelectorAll(".vgp-row")).map((o) => ({ v: o.dataset.value, t: o.innerText.replace(/\n/g, " ") })));
     ok("the qualities the app reported are offered", choices.length >= 2, choices.map((c) => c.t).join(" | "));
     await shot("popup-result.png");
 
     const pick = choices.find((c) => c.v === "720") || choices[choices.length - 1];
-    await page.selectOption("select", pick.v);
+    await page.locator(`.vgp-row[data-value="${pick.v}"]`).click();
     console.log("chosen quality:", pick.t);
-    await page.locator("button.primary", { hasText: "تنزيل" }).first().click();
+    await page.locator("button.vgp-go").first().click();
     await page.waitForFunction(() => document.body.innerText.includes("اتضاف للتحميل"), null, { timeout: 20000 });
     ok("the popup confirms the download was queued", (await text()).includes("اتضاف للتحميل"));
     await shot("popup-done.png");
@@ -480,10 +496,11 @@ try {
     await page.reload();
     await page.waitForFunction(() => document.body.innerText.includes("تنزيل"), null, { timeout: 30000 });
     ok("the pairing survives a reload", true);
-    await page.locator("button.tab").nth(1).click();
+    await page.locator(".vgp-seg button").nth(1).click();
     const audio = await page.evaluate(() => {
-      const s = document.querySelector("select");
-      return { value: s.value, labels: Array.from(s.options).map((o) => o.textContent) };
+      const rows = Array.from(document.querySelectorAll(".vgp-row"));
+      const on = rows.find((r) => r.getAttribute("aria-checked") === "true");
+      return { value: on ? on.dataset.value : "", labels: rows.map((o) => o.innerText.replace(/\n/g, " ")) };
     });
     ok("the audio tab lists the bitrates", audio.labels.some((l) => l.includes("320 kbps")), audio.labels.join(" | "));
     ok("the highest bitrate is chosen by default", audio.value === "320", audio.value);

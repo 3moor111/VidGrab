@@ -24,6 +24,10 @@ FAKE = {
     "is_playlist": False,
     "site": "Generic",
     "domain": "example.com",
+    "vcodec": "avc1.640028",
+    "width": 1920, "height": 1080, "fps": 30,
+    "audio_source_kbps": 128,
+    "best_size": 52_000_000,
     "video_options": [
         {"res": 1080, "fps": 30, "label": "1080p", "size": 52_000_000},
         {"res": 720, "fps": 30, "label": "720p", "size": 26_000_000},
