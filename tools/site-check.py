@@ -38,6 +38,9 @@ sys.path.insert(0, str(HERE.parent))
 from vidgrab import config, engine, extractors, player, streamrelay  # noqa: E402
 
 
+RAW = []     # the last failures as yt-dlp raised them, for --detail
+
+
 def with_timeout(fn, seconds):
     """Run fn() on a thread; (result, None) or (None, reason). A stuck site cannot hang the run."""
     box = {}
@@ -47,6 +50,11 @@ def with_timeout(fn, seconds):
             box["ok"] = fn()
         except Exception as e:          # noqa: BLE001 - reported, not swallowed
             box["err"] = engine.clean_error(e) or type(e).__name__
+            chain, cur = [], e
+            while cur is not None and len(chain) < 4:
+                chain.append(f"{type(cur).__name__}: {cur}")
+                cur = cur.__cause__ or cur.__context__
+            RAW.append(" <- ".join(chain)[:1500])
     t = threading.Thread(target=run, daemon=True)
     t.start()
     t.join(seconds)
@@ -305,6 +313,9 @@ def main(argv):
                     help="links come from $VG_PRIVATE_LINKS (spaces between them) instead of a file, "
                          "and no link, file code or key is written anywhere: for links someone "
                          "sent that shouldn't end up in a public log")
+    ap.add_argument("--detail", action="store_true",
+                    help="also print which reader answered, each format's protocol and server, and "
+                         "every failure as yt-dlp raised it (links stay hidden with --private)")
     ap.add_argument("--strict", action="store_true",
                     help="exit 1 when any link can't be read (off by default: sites that block data "
                          "centres would make every run red)")
@@ -338,7 +349,15 @@ def main(argv):
     rows = []
     for name, url in links:
         print(say(f"== {name}: {url}"), flush=True)
+        RAW.clear()
         info, rd = read(url, settings)
+        if a.detail and info is not None:
+            full = engine.cached_info(url, settings) or {}
+            print(say(f"   reader: {full.get('extractor_key')}  formats:"), flush=True)
+            for f in (full.get("formats") or [])[-12:]:
+                host = re.sub(r"^https?://([^/]+).*", r"\\1", f.get("url") or "")
+                print(say(f"     {f.get('format_id')} {f.get('protocol')} {f.get('ext')} "
+                          f"{f.get('height') or ''} {f.get('vcodec')}/{f.get('acodec')} @ {host}"), flush=True)
         row = {"name": name, "url": url, "read": rd}
         if a.private and rd.get("title"):
             rd["title"] = "…"      # someone else's file: its name stays out of the log too
@@ -353,6 +372,9 @@ def main(argv):
                     row["download"] = {"ok": False, "why": err}
         print(say("   " + json.dumps({k: v for k, v in row.items() if k not in ("name", "url")},
                                        ensure_ascii=False)), flush=True)
+        if a.detail:
+            for r in RAW:
+                print(say("   raised: " + r), flush=True)
         rows.append(row)
 
     md = say(table(rows))

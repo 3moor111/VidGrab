@@ -12,6 +12,10 @@ on:
         description: "Only sites whose name contains this (empty: all)"
         required: false
         default: ""
+      newest_ytdlp:
+        description: "Windows too runs the newest yt-dlp instead of the pinned one"
+        type: boolean
+        default: false
       links:
         description: "Links to check instead of the list, with spaces between them. They are masked in the log and never written to the summary or an artifact."
         required: false
@@ -66,6 +70,9 @@ jobs:
           & "$env:SystemRoot\System32\tar.exe" -xf $tmp -C vendor\mpv libmpv-2.dll
           if (-not (Test-Path vendor\mpv\libmpv-2.dll)) { throw "libmpv-2.dll not unpacked" }
       - run: pip install -q -r requirements.txt
+      - name: Newest yt-dlp on Windows too
+        if: matrix.name == 'windows' && github.event.inputs.newest_ytdlp == 'true'
+        run: pip install -q -U yt-dlp
       - name: The engine as the phone runs it
         if: matrix.name == 'android engine'
         run: |
@@ -86,7 +93,7 @@ jobs:
           true
       - name: Check the links that were sent
         if: github.event.inputs.links != ''
-        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private
+        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private --detail
       - name: Check every site
         if: github.event.inputs.links == ''
         env:
