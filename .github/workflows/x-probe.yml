@@ -1,0 +1,20 @@
+# TEMPORARY: shape of X's answers for one post (no text, names or addresses). Remove before merge.
+name: x probe
+on:
+  workflow_dispatch:
+    inputs:
+      link: {description: "X link (masked)", required: true}
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hide the link
+        run: |
+          for u in $(jq -r .inputs.link "$GITHUB_EVENT_PATH"); do echo "::add-mask::$u"; done
+          for p in $(jq -r .inputs.link "$GITHUB_EVENT_PATH" | tr '/?&=' '\n\n\n\n' | awk 'length>=6'); do echo "::add-mask::$p"; done
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q -U yt-dlp
+      - run: X_LINK="$(jq -r .inputs.link "$GITHUB_EVENT_PATH")" python tools/x-probe.py
