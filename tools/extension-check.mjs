@@ -38,7 +38,8 @@ const MODE = args.mode || "pair";
 const URL_UNDER_TEST = args.url || "https://example.com/watch?v=1";
 const CODE = args.code || "";
 const PROBES = process.env.PROBES || "/tmp/bridge-probes.txt";
-const TITLE = args.title || "فيديو تجريبي";     // what the app should report for --url
+const TITLE = args.title || "فيديو تجريبي";
+const LANG = args.lang || "ar";                  // the browser's own interface language     // what the app should report for --url
 
 // playwright lives wherever it was installed: point PW_BASE at that folder
 const load = createRequire(path.join(process.env.PW_BASE || process.cwd(), "noop.js"));
@@ -55,7 +56,12 @@ const ok = (what, cond, extra) => {
 const ctx = await chromium.launchPersistentContext("", {
   headless: false,          // extensions need a real browser; run under Xvfb when headless
   viewport: { width: 360, height: 620 },
-  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--no-sandbox"],
+  // The popup speaks the browser's language until it knows the app's: run the browser in
+  // Arabic (VidGrab's own language) unless --lang says otherwise. On Linux Chromium reads its
+  // interface language from LANGUAGE, elsewhere from --lang.
+  locale: LANG === "ar" ? "ar-EG" : LANG,
+  env: { ...process.env, LANGUAGE: LANG, LANG: LANG === "ar" ? "ar_EG.UTF-8" : "en_US.UTF-8" },
+  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--no-sandbox", `--lang=${LANG}`],
 });
 
 try {
@@ -373,6 +379,8 @@ try {
       await popup.close();
       await page.reload({ waitUntil: "load" });
       await ready();
+      await page.mouse.move(3, 3);                 // the pointer has to arrive, as a hand's does
+      await page.waitForTimeout(300);
       await page.hover("#real");
       await page.waitForTimeout(900);
       ok("turning it back on from the icon brings it back", (await visiblePill()) >= 0);
