@@ -164,21 +164,40 @@ def preview(url, settings, info):
 
 
 def fresh_look(url, settings):
-    """A new look at the page, its stream asked for straight away: tells a link that is only good
-    once, or for a few seconds, from one the host refuses whatever is sent."""
+    """New looks at the page, each stream asked for straight away a different way: tells a link
+    that is only good once from one the host refuses because of how it is asked."""
+    import urllib.request
     from curl_cffi import requests as creq
-    engine._cache_drop(engine._cache_key(url, settings.get("playlist"), settings))
-    t0 = time.monotonic()
-    engine.probe(url, settings)
-    srcs = player.sources(engine.cached_info(url, settings) or {})
-    if not srcs:
-        return "no source"
-    src = srcs[player.default_source(srcs)]
-    h = {k: v for k, v in src["headers"].items() if k.lower() in ("referer", "origin", "cookie")}
-    took = round(time.monotonic() - t0, 1)
-    first = creq.get(src["video"]["url"], headers=h, impersonate="chrome", timeout=15).status_code
-    second = creq.get(src["video"]["url"], headers=h, impersonate="chrome", timeout=15).status_code
-    return {"probe_secs": took, "first": first, "second": second}
+    yt_dlp = engine._ytdlp()
+    out = {}
+
+    def look():
+        ydl = yt_dlp.YoutubeDL({"quiet": True, "skip_download": True, "js_runtimes": engine.JS_RUNTIMES})
+        extractors.register(ydl)
+        info = ydl.extract_info(url, download=False, ie_key=extractors.ie_for(url))
+        f = info["requested_formats"][0] if info.get("requested_formats") else info
+        return ydl, f["url"], dict(f.get("http_headers") or {})
+
+    def relayish(h):
+        return {k: v for k, v in h.items() if k.lower() in ("referer", "origin", "cookie")}
+    ways = {
+        "ydl all": lambda ydl, u, h: ydl.urlopen(yt_dlp.networking.Request(u, headers=h)).status,
+        "urllib all": lambda ydl, u, h: urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=15).status,
+        "chrome all": lambda ydl, u, h: creq.get(u, headers=h, impersonate="chrome", timeout=15).status_code,
+        "chrome relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), impersonate="chrome", timeout=15).status_code,
+        "plain curl relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), timeout=15).status_code,
+        "ydl all twice": lambda ydl, u, h: [ydl.urlopen(yt_dlp.networking.Request(u, headers=h)).status
+                                            for _ in range(2)],
+    }
+    for name, way in ways.items():
+        try:
+            ydl, u, h = look()
+            out[name] = way(ydl, u, h)
+            if name == "ydl all":
+                out["sent"] = sorted(h)
+        except Exception as e:      # noqa: BLE001 - reported
+            out[name] = str(getattr(e, "status", "") or getattr(e, "code", "") or type(e).__name__)
+    return out
 
 
 def which_headers(url, headers):
