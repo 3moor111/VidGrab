@@ -33,13 +33,14 @@ from . import (APP_NAME, APP_TITLE, APP_VERSION, TEST_BUILD, bridge, clipboard, 
                i18n, player, updater)
 from .i18n import tr
 from .preview import PlayerPanel, poster_parts
-from .theme import (BOARD, BOARD_HOVER, CHROME, BOARD_LINE, BOARD_MUTED, BOARD_TEXT, ERROR_TEXT, FIELD, FIELD_HOVER,
+from .theme import (BOARD, BOARD_HOVER, CHROME, BOARD_LINE, BOARD_MUTED, BOARD_TEXT, CHROME_HOVER, ERROR_TEXT, FIELD, FIELD_HOVER,
                     FOCUS, GREEN, HEADER, HOVER_PAPER, INK, LINE, LINE_STRONG, LIT, ON_YELLOW, PAPER, PASS,
                     R_CARD, R_CTL, R_SMALL, RED, SELECT, STAGE, STEEL, YELLOW, YELLOW_HOVER, Animator, ColorFade,
                     ctk_icon, ease_out_expo, fine_timer, play_badge, rounded_image, round_corners, settle,
                     snapshot)
 from .theme import animations_on as _animations_on
 from .theme import set_animations, stepped
+from .theme import Crossfade, steady_dpi_watch, system_theme, unlayer
 from . import motion
 from .theme import ease_back as _ease_back
 from .theme import ease_in_out as _ease_in_out
@@ -1508,6 +1509,7 @@ class ExtensionGuideCard(ctk.CTkFrame):
     def _render_tabs(self):
         for w in self.tabs.winfo_children():
             w.destroy()
+        self._chips = {}
         keys = self.primary + (self.rest if self.all_shown else [])
         ctk.CTkLabel(self.tabs, text=T("Your browser"), font=self.f.small, text_color=STEEL,
                      height=30).pack(side=_L, padx=_px(0, 10))
@@ -1519,11 +1521,11 @@ class ExtensionGuideCard(ctk.CTkFrame):
                 row = ctk.CTkFrame(holder, fg_color="transparent", corner_radius=0)
                 row.pack(fill="x", pady=(0 if i == 0 else 6, 0))
             name = install_guide.BY_KEY[key]["name"]
-            on = key == self.selected
-            ctk.CTkButton(row, text=name, width=20, height=30, corner_radius=15,
-                          fg_color=INK if on else FIELD, hover_color=INK if on else FIELD_HOVER,
-                          text_color=PASS if on else INK, font=self.f.small,
-                          command=lambda k=key: self._select(k)).pack(side=_L, padx=_px(0, 6))
+            chip = ctk.CTkButton(row, text=name, width=20, height=30, corner_radius=15, font=self.f.small,
+                                 command=lambda k=key: self._select(k))
+            chip.pack(side=_L, padx=_px(0, 6))
+            self._chips[key] = chip
+        self._paint_chips()
         if self.rest and not self.all_shown:
             text_button(row, T("More browsers"), self._more, self.f).pack(side=_L, padx=_px(4, 0))
 
@@ -1586,14 +1588,26 @@ class ExtensionGuideCard(ctk.CTkFrame):
                 ctk.CTkLabel(col, text=_wrapped(body, f.small, text_w), font=f.small, text_color=STEEL,
                              anchor=_W, justify=_JL, wraplength=text_w).pack(fill="x", pady=(2, 0))
 
+    def _paint_chips(self):
+        for key, chip in self._chips.items():
+            on = key == self.selected
+            chip.configure(fg_color=INK if on else FIELD, hover_color=INK if on else FIELD_HOVER,
+                           text_color=PASS if on else INK)
+
     def _select(self, key):
+        """Another browser: the chips change colour in place, and the steps change under a
+        picture of the old ones that fades out. It used to destroy and rebuild every chip and
+        every step with the card showing, so the card was seen emptying, refilling piece by
+        piece and jumping as its height changed at each new line."""
+        if key == self.selected:
+            return
         self.selected = key
-        self._render_tabs()
-        self._render_body()
+        self._paint_chips()
+        self.app.fader.run(self, self._render_body, ms=170)
 
     def _more(self):
         self.all_shown = True
-        self._render_tabs()
+        self.app.fader.run(self, self._render_tabs, ms=170)
 
     def _dismiss(self):
         if self._closing:
@@ -2395,7 +2409,9 @@ class App(ctk.CTk):
         set_animations(self.settings.get("animations", "auto"))
         i18n.set_language(self.settings.get("language"))
         _apply_direction()
-        ctk.set_appearance_mode(self.settings["appearance"])
+        steady_dpi_watch()                 # see theme.steady_dpi_watch: no redraw on a passing reading
+        self._system_theme = None
+        ctk.set_appearance_mode(self._resolve_appearance(self.settings["appearance"]))
         _load_fonts()
         # CustomTkinter colours the title bar by hiding and re-showing the window, at start
         # and again when mainloop begins: the "refresh" flash on every launch. We set the
@@ -2482,6 +2498,7 @@ class App(ctk.CTk):
         self.views: dict[str, ctk.CTkFrame] = {}
         self._current = None
         self._slide = None
+        self.fader = Crossfade(self)      # tab switches and other swaps (theme.Crossfade)
         self.player_panel = None
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -2602,8 +2619,11 @@ class App(ctk.CTk):
             self.attributes("-alpha", 1.0)
         except tk.TclError:
             pass
+        unlayer(self)                      # the fade is over: no layered window (theme.unlayer)
         self.lift()
         self.focus_force()
+        if self.settings.get("appearance") == "System":
+            self._start_following()
 
     def _titlebar(self):
         """Dark or light Windows title bar to match the app, without hiding the window."""
@@ -2719,16 +2739,21 @@ class App(ctk.CTk):
         if self._slide:
             self._slide.cancel()
             self._slide = None
-        for n, v in self.views.items():
-            if n != name:
-                v.place(x=-20000, y=0, relwidth=1, relheight=1)    # parked, still mapped
-        if prev and prev != name and _animations_on() and not self.intro:
-            # the new page rises a few pixels into place
-            self._slide = Animator(self, "base", lambda p: view.place(x=0, y=round(14 * (1 - p)),
-                                                                   relwidth=1, relheight=1))
-        else:
+
+        def swap():
+            for n, v in self.views.items():
+                if n != name:
+                    v.place(x=-20000, y=0, relwidth=1, relheight=1)    # parked, still mapped
             view.place(x=0, y=0, relwidth=1, relheight=1)
-        view.lift()
+            view.lift()
+        if prev and prev != name and not self.intro:
+            # The old page fades out over the new one. It used to be the new page sliding up
+            # 14 px: a whole page of widgets moved every frame, and Windows repainted each of
+            # them each frame (the stutter and torn edges seen on every tab switch). Now the
+            # pages swap at once under a still picture and only the picture's opacity moves.
+            self.fader.run(self.slot, swap, ms=motion.duration("base") * 0.8)
+        else:
+            swap()
         for n, (btn, _holder) in self.tabs.items():
             btn.configure(text_color="#F2F2F0" if n == name else "#A4A9AE")
         if name != "Download" and self._expanded:
@@ -4662,18 +4687,62 @@ class App(ctk.CTk):
         window registers a redraw of its own for every drawn control (each of which rebuilds
         its pictures). Left visible, the window is seen half light and half dark while that
         runs: a white flash across a dark window."""
-        try:
-            self.attributes("-alpha", 0.0)
+        follow = mode == "System"
+        mode = self._resolve_appearance(mode)
+        if mode != ctk.get_appearance_mode():
+            try:
+                self.attributes("-alpha", 0.0)
+                self.update_idletasks()
+            except tk.TclError:
+                pass
+            ctk.set_appearance_mode(mode)
             self.update_idletasks()
-        except tk.TclError:
-            pass
-        ctk.set_appearance_mode(mode)
-        self.update_idletasks()
-        self._titlebar()
-        try:
-            self.attributes("-alpha", 1.0)
-        except tk.TclError:
-            pass
+            self._titlebar()
+            try:
+                self.attributes("-alpha", 1.0)
+            except tk.TclError:
+                pass
+            unlayer(self)
+        if follow:
+            self._start_following()
+
+    def _start_following(self):
+        if not getattr(self, "_following", False):
+            self._following = True
+            self.after(1000, self._follow_system)
+
+    def _resolve_appearance(self, mode):
+        """"System" becomes Light or Dark here, and VidGrab follows Windows itself (below).
+
+        Left to customtkinter, "System" re-read Windows' theme every 30 ms and, on any other
+        answer, recoloured every widget in turn with the window showing. Windows can't always
+        be read (it answers nothing while locked or waking), and customtkinter took that for
+        Light: a dark window flashed light and back after the app sat in the background."""
+        if mode != "System":
+            return mode if mode in ("Light", "Dark") else "Light"
+        t = system_theme()
+        if t is None:
+            t = self._system_theme or "Light"
+        self._system_theme = t
+        return t
+
+    def _follow_system(self):
+        """Once a second while the setting is System: switch only when Windows gives the same
+        new answer twice in a row, and switch the way the menu does (window hidden one frame)."""
+        if self.settings.get("appearance") != "System":
+            self._following = False
+            return
+        t = system_theme()
+        if t is not None and t != ctk.get_appearance_mode():
+            if getattr(self, "_theme_seen", None) == t:
+                log.info("Windows switched to %s; following", t)
+                self._theme_seen = None
+                self._set_appearance("System")
+            else:
+                self._theme_seen = t
+        else:
+            self._theme_seen = None
+        self.after(1000, self._follow_system)
 
     def _call(self, fn):
         self._events.put(("call", fn))
@@ -5221,102 +5290,532 @@ class LibraryView(ctk.CTkFrame):
 
 
 # --------------------------------------------------------------------------- audio lab
+def _disc(master, icon, size, icon_size, bg=None):
+    """A yellow circle with a dark icon in it (the app's mark for a tool or a file)."""
+    disc = ctk.CTkFrame(master, width=size, height=size, corner_radius=size // 2, fg_color=YELLOW,
+                        **({"bg_color": bg} if bg else {}))
+    disc.pack_propagate(False)
+    lbl = ctk.CTkLabel(disc, text="", image=ctk_icon(icon, icon_size, ON_YELLOW), width=icon_size,
+                       height=icon_size, fg_color="transparent")
+    lbl.place(relx=0.5, rely=0.5, anchor="center")
+    disc.inner = lbl
+    return disc
+
+
+class _Tile(ctk.CTkFrame):
+    """A choice drawn as a card: an icon, a title, a line under it. One of a row is selected
+    (yellow edge); a disabled one says why on its own line. Click, Enter or Space picks it."""
+
+    ON_FILL = ("#FFF8DA", "#2E2A10")
+
+    def __init__(self, master, fonts, title, body="", icon=None, extra="", command=None, height=None, wrap=200):
+        super().__init__(master, fg_color=FIELD, corner_radius=R_CTL, border_width=2, border_color=FIELD,
+                         height=height or 0)
+        self.command, self.selected, self.enabled = command, False, True
+        inner = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        inner.pack(fill="both", expand=True, padx=14, pady=12)
+        top = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
+        top.pack(fill="x")
+        self.icon_lbl, self.icon_name = None, icon
+        if icon:
+            self.icon_lbl = ctk.CTkLabel(top, text="", image=ctk_icon(icon, 20, INK), width=22)
+            self.icon_lbl.pack(side=_L, padx=_px(0, 8))
+        self.title_lbl = ctk.CTkLabel(top, text=T(title) if title else "", font=fonts.heading, text_color=INK,
+                                      anchor=_W, height=24)
+        self.title_lbl.pack(side=_L)
+        self.extra_lbl = ctk.CTkLabel(top, text=_visual(extra), font=fonts.small, text_color=STEEL, anchor=_E,
+                                      height=20)
+        if extra:
+            self.extra_lbl.pack(side=_R)
+        self.body_lbl = ctk.CTkLabel(inner, text=_wrapped(tr(body), fonts.small, wrap) if body else "",
+                                     font=fonts.small, text_color=STEEL, anchor=_W, justify=_JL,
+                                     wraplength=round(wrap * _scale(master)))
+        if body:
+            self.body_lbl.pack(anchor=_W, pady=(4, 0))
+        self.note_lbl = ctk.CTkLabel(inner, text="", font=fonts.small, text_color=INK, anchor=_W, height=18)
+        for w in self._all():
+            w.bind("<Button-1>", lambda e: self._press(), add="+")
+            w.bind("<Enter>", lambda e: self._hover(True), add="+")
+            w.bind("<Leave>", lambda e: self._hover(False), add="+")
+            try:
+                w.configure(cursor="hand2")
+            except (tk.TclError, ValueError):
+                pass
+        _focusable(self, self._press, YELLOW)
+
+    def _all(self):
+        out, todo = [], [self]
+        while todo:
+            w = todo.pop()
+            out.append(w)
+            todo.extend(w.winfo_children())
+        return out
+
+    def _inside(self):
+        try:
+            x, y = self.winfo_pointerxy()
+            return (self.winfo_rootx() <= x < self.winfo_rootx() + self.winfo_width()
+                    and self.winfo_rooty() <= y < self.winfo_rooty() + self.winfo_height())
+        except tk.TclError:
+            return False
+
+    def _hover(self, on):
+        if not self.enabled or self.selected:
+            return
+        if not on and self._inside():
+            return
+        self.configure(fg_color=FIELD_HOVER if on else FIELD, border_color=FIELD_HOVER if on else FIELD)
+
+    def _press(self):
+        if self.enabled and self.command:
+            self.command()
+
+    def set_selected(self, on):
+        self.selected = on
+        if not self.enabled:
+            return
+        self.configure(fg_color=self.ON_FILL if on else FIELD, border_color=YELLOW if on else FIELD)
+
+    def set_enabled(self, on, why=""):
+        self.enabled = on
+        color = INK if on else STEEL
+        self.title_lbl.configure(text_color=color)
+        if self.icon_lbl is not None:
+            self.icon_lbl.configure(image=ctk_icon(self.icon_name, 20, color))
+        if on:
+            self.set_selected(self.selected)
+        else:
+            self.configure(fg_color=FIELD, border_color=FIELD)
+        self.set_note("" if on else why)
+
+    def set_note(self, text, color=None):
+        """A third line (an estimated size, or why it can't be picked)."""
+        self.note_lbl.configure(text=_visual(text), text_color=color or INK)
+        if text and not self.note_lbl.winfo_manager():
+            self.note_lbl.pack(anchor=_W, pady=(6, 0))
+        elif not text and self.note_lbl.winfo_manager():
+            self.note_lbl.pack_forget()
+
+    def set_extra(self, text):
+        self.extra_lbl.configure(text=_visual(text))
+        if text and not self.extra_lbl.winfo_manager():
+            self.extra_lbl.pack(side=_R)
+
+
+class _Chips(ctk.CTkFrame):
+    """A row of small choices (2 3 4 …, 128 kbps …): the picked one is dark, like the
+    format toggle on the Download page."""
+
+    def __init__(self, master, fonts, values, command, labels=None, width=56):
+        super().__init__(master, fg_color="transparent", corner_radius=0)
+        self.command, self.value, self.buttons = command, None, {}
+        labels = labels or {}
+        for v in values:
+            b = ctk.CTkButton(self, text=_visual(labels.get(v, str(v))), width=width, height=38,
+                              corner_radius=R_CTL, font=fonts.medium, fg_color=FIELD, hover_color=FIELD_HOVER,
+                              text_color=INK, command=lambda v=v: self._pick(v))
+            _focusable(b, b.invoke, YELLOW)
+            b.pack(side=_L, padx=_px(0, 6))
+            self.buttons[v] = b
+
+    def _pick(self, v):
+        if self.buttons[v].cget("state") == "disabled":
+            return
+        self.set(v)
+        if self.command:
+            self.command(v)
+
+    def set(self, v):
+        self.value = v
+        for k, b in self.buttons.items():
+            on = k == v
+            b.configure(fg_color=INK if on else FIELD, text_color=PASS if on else INK,
+                        hover_color=INK if on else FIELD_HOVER)
+
+    def enable(self, v, on):
+        b = self.buttons[v]
+        b.configure(state="normal" if on else "disabled", text_color_disabled=LINE_STRONG)
+
+
+class _SessionCard(tk.Frame):
+    """One job in the list: a header line that is always there, and details that open and
+    close under it (the clip frame's height is animated, so nothing below it jumps)."""
+
+    TOOL_ICON = {"split": "split", "compress": "compress", "convert": "convert"}
+
+    def __init__(self, lab, master, data):
+        super().__init__(master, bg=_mode_pick(BOARD), bd=0, highlightthickness=0)
+        ctk.AppearanceModeTracker.add(lambda m: self.winfo_exists() and self.configure(bg=_mode_pick(BOARD)), self)
+        self.lab, self.f, self.data = lab, lab.f, data
+        self.open = False
+        self._anim = None
+        self._details = None
+        self._notes = {}
+        self.card = ctk.CTkFrame(self, fg_color=BOARD_HOVER, corner_radius=R_CTL, bg_color=BOARD)
+        self.card.pack(fill="x", anchor="n")
+        head = ctk.CTkFrame(self.card, fg_color="transparent", corner_radius=0, height=64)
+        head.pack(fill="x", padx=14, pady=(10, 10))
+        self.head = head
+        self.badge = _disc(head, self.TOOL_ICON.get(data.get("tool"), "wave"), 40, 20, bg=BOARD_HOVER)
+        self.badge.pack(side=_L)
+        txt = ctk.CTkFrame(head, fg_color="transparent", corner_radius=0)
+        txt.pack(side=_L, fill="x", expand=True, padx=_px(12, 12))
+        self.title = ctk.CTkLabel(txt, text="", font=self.f.medium, text_color=BOARD_TEXT, anchor=_W, height=22)
+        self.title.pack(fill="x")
+        self.sub = ctk.CTkLabel(txt, text="", font=self.f.small, text_color=BOARD_MUTED, anchor=_W, height=18)
+        self.sub.pack(fill="x")
+        self.chev = ctk.CTkLabel(head, text="", width=24, image=ctk_icon("chevron-down", 16, BOARD_MUTED))
+        self.chev.pack(side=_R)
+        self.when = ctk.CTkLabel(head, text="", font=self.f.small, text_color=BOARD_MUTED, width=70, anchor=_E)
+        self.when.pack(side=_R, padx=_px(8, 6))
+        self.pill = ctk.CTkLabel(head, text="", font=self.f.label, height=24, corner_radius=12, width=92,
+                                 fg_color=BOARD_LINE, text_color=BOARD_TEXT)
+        self.pill.pack(side=_R, padx=_px(8, 0))
+        self.bar = ctk.CTkProgressBar(self.card, height=4, corner_radius=2, fg_color=BOARD_LINE,
+                                      progress_color=YELLOW)
+        self.bar.set(0)
+        for w in (head, self.badge, self.badge.inner, txt, self.title, self.sub, self.chev, self.when, self.pill):
+            w.bind("<Button-1>", lambda e: self.toggle(), add="+")
+            try:
+                w.configure(cursor="hand2")
+            except (tk.TclError, ValueError):
+                pass
+        _focusable(self.card, self.toggle, YELLOW)
+        self.refresh()
+
+    # ------------------------------------------------------------ the header
+    def refresh(self):
+        d = self.data
+        _set_text(self.title, _fit(d.get("name") or "", self.f.medium, 420 * self.lab.sc, self.lab.sc), self.f.medium)
+        _set_text(self.sub, _visual(self.lab.summary(d)), self.f.small)
+        status = d.get("status")
+        words = {"running": ("Working", YELLOW, ON_YELLOW), "done": ("Done", GREEN, "#0E1013"),
+                 "failed": ("Failed", RED, "#0E1013"), "cancelled": ("Cancelled", BOARD_LINE, BOARD_TEXT)}
+        word, bg, fg = words.get(status, words["done"])
+        label = T(word)
+        if status == "running":
+            label = "%s %d%%" % (T(word), round(100 * d.get("progress", 0)))
+        self.pill.configure(text=label, fg_color=bg, text_color=fg)
+        self.when.configure(text=_visual(self.lab.when(d.get("started"))))
+        if status == "running":
+            if not self.bar.winfo_manager():
+                self.bar.pack(fill="x", padx=14, pady=(0, 10), after=self.head)
+            self.bar.set(d.get("progress", 0))
+        elif self.bar.winfo_manager():
+            self.bar.pack_forget()
+
+    def set_progress(self, p):
+        self.data["progress"] = p
+        self.bar.set(p)
+        self.pill.configure(text="%s %d%%" % (T("Working"), round(100 * p)))
+
+    # ------------------------------------------------------------ opening and closing
+    def toggle(self):
+        self.set_open(not self.open)
+
+    def set_open(self, on, animate=True):
+        if on == self.open and (self._details is not None or not on):
+            return
+        self.open = on
+        if self._anim:
+            self._anim.cancel()
+            self._anim = None
+        start = self.winfo_height() if self.winfo_ismapped() else self.winfo_reqheight()
+        if on:
+            self._build_details()
+            self._details.pack(fill="x", padx=14, pady=(0, 14))
+        self.chev.configure(image=ctk_icon("chevron-up" if on else "chevron-down", 16, BOARD_MUTED))
+        self.update_idletasks()
+        end = self.card.winfo_reqheight()
+        if not on:
+            end = self.head.winfo_reqheight() + round(20 * _scale(self)) + (
+                self.bar.winfo_reqheight() + round(10 * _scale(self)) if self.bar.winfo_manager() else 0)
+        if not animate or not _animations_on() or not self.winfo_ismapped():
+            if not on and self._details is not None:
+                self._details.pack_forget()
+            self.pack_propagate(True)
+            self.configure(height=0)
+            return
+        self.pack_propagate(False)
+        self.configure(height=start)
+
+        def step(p):
+            self.configure(height=max(1, round(start + (end - start) * p)))
+
+        def done():
+            self._anim = None
+            if not self.open and self._details is not None:
+                self._details.pack_forget()
+            self.pack_propagate(True)
+            self.lab._page_moved()
+        self._anim = Animator(self, "base", step, ease=_ease_in_out if not on else _ease_out, done=done,
+                              name="lab-card")
+
+    def _build_details(self):
+        if self._details is not None:
+            self._details.destroy()
+        f, d = self.f, self.data
+        box = ctk.CTkFrame(self.card, fg_color="transparent", corner_radius=0)
+        self._details = box
+        ctk.CTkFrame(box, height=1, fg_color=BOARD_LINE, corner_radius=0).pack(fill="x", pady=(0, 12))
+        facts = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        facts.pack(fill="x")
+        rows = [("TOOL", self.lab.settings_text(d)), ("FROM", d.get("src") or ""),
+                ("SAVED TO", d.get("out_dir") or os.path.dirname(d.get("src") or "")),
+                ("TOOK", self.lab.took(d))]
+        if d.get("message") and d.get("status") in ("failed", "cancelled", "done"):
+            rows.append(("RESULT", tr(d["message"]) if d.get("status") != "failed" else d["message"]))
+        for r, (k, v) in enumerate(rows):
+            if not v:
+                continue
+            ctk.CTkLabel(facts, text=T(k), font=f.label, text_color=BOARD_MUTED, anchor=_W, width=96,
+                         height=22).grid(row=r, column=_gc(0), sticky=_st("nw"))
+            ctk.CTkLabel(facts, text=_wrapped(v, f.small, 640), font=f.small, anchor=_W, justify=_JL,
+                         text_color=ERROR_TEXT if k == "RESULT" and d.get("status") == "failed" else BOARD_TEXT,
+                         wraplength=round(640 * _scale(self))).grid(row=r, column=_gc(1), sticky=_st("w"),
+                                                                     padx=_px(8, 0), pady=1)
+        outs = [p for p in d.get("outputs") or [] if p]
+        if outs:
+            ctk.CTkLabel(box, text="%s  ·  %d" % (T("FILES"), len(outs)), font=f.label, text_color=BOARD_MUTED,
+                         anchor=_W, height=20).pack(anchor=_W, pady=(14, 6))
+            for p in outs:
+                self._file_row(box, p)
+        acts = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        acts.pack(fill="x", pady=(14, 0))
+        if d.get("status") == "running":
+            self._btn(acts, "Cancel", "close", self.lab.cancel_job).pack(side=_L)
+        else:
+            if len([p for p in outs if os.path.isfile(p)]) > 1:
+                self._btn(acts, "Save all to a folder…", "save",
+                          lambda: self.lab.save_all(d)).pack(side=_L, padx=_px(0, 8))
+            if d.get("src"):
+                self._btn(acts, "Use this file again", "redo", lambda: self.lab.reuse(d)).pack(side=_L, padx=_px(0, 8))
+            self._btn(acts, "Remove from list", "trash", lambda: self.lab.forget(self)).pack(side=_R)
+
+    def _btn(self, master, text, icon, cmd, width=0):
+        b = ctk.CTkButton(master, text=T(text), image=ctk_icon(icon, 16, BOARD_TEXT), compound=_L, height=34,
+                          width=width or 10, corner_radius=R_SMALL, font=self.f.small, fg_color=BOARD_LINE,
+                          hover_color=CHROME_HOVER, text_color=BOARD_TEXT, command=cmd)
+        _focusable(b, b.invoke, YELLOW)
+        return b
+
+    def _file_row(self, master, path):
+        f = self.f
+        row = ctk.CTkFrame(master, fg_color=BOARD, corner_radius=R_SMALL)
+        row.pack(fill="x", pady=2)
+        there = os.path.isfile(path)
+        ctk.CTkLabel(row, text="", image=ctk_icon("wave", 16, YELLOW if there else BOARD_MUTED),
+                     width=24).pack(side=_L, padx=_px(10, 6), pady=8)
+        name = os.path.basename(path)
+        size = audiolab.human_size(os.path.getsize(path)) if there else tr("Moved or deleted")
+        ctk.CTkLabel(row, text=_fit(name, f.small, 360 * self.lab.sc, self.lab.sc), font=f.small, text_color=BOARD_TEXT if there else BOARD_MUTED,
+                     anchor=_W).pack(side=_L, fill="x", expand=True)
+        if there:
+            for text, icon, cmd in (("Show in folder", "folder", lambda: _reveal(path, os.path.dirname(path))),
+                                    ("Save a copy…", "save", None),
+                                    ("Play", "play", lambda: self.lab.play(path))):
+                b = self._btn(row, text, icon, cmd)
+                if cmd is None:
+                    b.configure(command=lambda b=b: self.lab.save_copy(path, b))
+                b.pack(side=_R, padx=_px(0, 6), pady=6)
+        ctk.CTkLabel(row, text=_visual(size), font=f.small, text_color=BOARD_MUTED, width=80,
+                     anchor=_E).pack(side=_R, padx=_px(6, 10))
+
+    def rebuild(self):
+        """The job changed (finished, failed): redraw the header and, when open, the details."""
+        self.refresh()
+        if self.open:
+            self._build_details()
+            self._details.pack(fill="x", padx=14, pady=(0, 14))
+
+
 class AudioLabView(ctk.CTkFrame):
-    """The Audio lab tab: pick a file, pick one of three tools, press the yellow button.
+    """The Audio lab tab: a workbench card (the file, three tools as cards, the tool's options,
+    where to save, the yellow button) over a list of past jobs that open to show their files.
 
     The work (vidgrab.audiolab) runs on a worker thread and reports through App._call, so the
-    window never waits on ffmpeg. Outputs land next to the original; the original is never
-    touched. One job at a time: while it runs, the button turns into Cancel."""
+    window never waits on ffmpeg. Outputs land next to the original unless another folder is
+    chosen; the original is never touched. One job at a time: while it runs, the button turns
+    into Cancel."""
 
     MODES = ("Split", "Compress", "Convert")
+    TOOLS = {"Split": ("split", "Cut it into parts, without losing quality."),
+             "Compress": ("compress", "Make it smaller, for sharing or a phone."),
+             "Convert": ("convert", "The sound only, in the format you pick.")}
+    LEVEL_WORDS = {"light": ("High", "Hard to tell from the original."),
+                   "medium": ("Medium", "Good for music."),
+                   "small": ("Small", "Speech and casual music."),
+                   "tiny": ("Tiny", "Speech only, one channel.")}
+    FORMAT_WORDS = {"mp3": "Plays everywhere", "m4a": "Small, good quality", "aac": "Plain AAC",
+                    "ogg": "Open format", "opus": "Best for speech", "flac": "Lossless, large",
+                    "wav": "Uncompressed, largest", "wma": "Older Windows players", "aiff": "Uncompressed, Apple"}
+    PAGE = 30            # cards built at a time
 
     def __init__(self, master, app, fonts):
         super().__init__(master, fg_color=PAPER, corner_radius=0)
         self.app, self.f = app, fonts
         self.path = None
+        self.meta = {}
         self.mode = "Split"
+        self.split_how = "parts"
+        self.parts = 2
+        self.every = 10
+        self.level = "medium"
+        self.fmt = "mp3"
+        self.kbps = 192
         self.busy = False
         self.cancel = threading.Event()
         self.outputs = []
         self._formats = None
-        sc = _scale(app)
+        self._job = None             # the running job's session dict
+        self._cards = {}             # session id -> _SessionCard
+        self._shown = 0
+        self._opt_anim = None
+        self._save_lock = threading.Lock()
+        self._save_pending = None
+        self._file_token = 0
+        self.sessions_path = os.path.join(config.app_data_dir(), audiolab.SESSIONS_FILE)
+        self.sessions = audiolab.load_sessions(self.sessions_path)
+        for s in self.sessions:     # a job that was running when the app closed did not finish
+            if s.get("status") == "running":
+                s["status"], s["message"] = "cancelled", "The app was closed while this was running."
+        sc = self.sc = _scale(app)
 
-        card = ctk.CTkFrame(self, fg_color=PASS, border_width=1, border_color=LINE, corner_radius=R_CARD)
-        card.pack(fill="x")
-        inner = ctk.CTkFrame(card, fg_color="transparent", corner_radius=0)
-        inner.pack(fill="x", padx=24, pady=18)
+        self.page = ctk.CTkScrollableFrame(self, fg_color=PAPER, corner_radius=0,
+                                           scrollbar_button_color=LINE_STRONG, scrollbar_button_hover_color=STEEL)
+        self.page.pack(fill="both", expand=True)
+        page = self.page
+
+        # ---------------------------------------------------------------- the workbench
+        bench = ctk.CTkFrame(page, fg_color=PASS, border_width=1, border_color=LINE, corner_radius=R_CARD)
+        bench.pack(fill="x", padx=(0, 4))
+        inner = ctk.CTkFrame(bench, fg_color="transparent", corner_radius=0)
+        inner.pack(fill="x", padx=24, pady=20)
         self.inner = inner
 
-        # 1. the file
-        ctk.CTkLabel(inner, text=T("File").upper(), font=fonts.label, text_color=STEEL, height=16,
-                     anchor=_W).pack(anchor=_W, pady=(0, 4))
-        row = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
-        row.pack(fill="x")
-        self.pick_btn = ctk.CTkButton(row, text=T("Choose a file…"), width=150, height=38, corner_radius=R_CTL,
-                                      font=fonts.medium, fg_color=FIELD, hover_color=FIELD_HOVER,
-                                      text_color=INK, command=self._choose)
-        _focusable(self.pick_btn, self.pick_btn.invoke, YELLOW)
-        self.pick_btn.pack(side=_L)
-        self.file_lbl = ctk.CTkLabel(row, text=T("Any audio or video file"), font=fonts.body, text_color=STEEL,
-                                     anchor=_W, justify=_JL)
-        self.file_lbl.pack(side=_L, padx=_px(14, 0), fill="x", expand=True)
+        self._label(inner, "FILE").pack(anchor=_W, pady=(0, 6))
+        self._build_file_tile(inner)
 
-        # 2. the tool
-        ctk.CTkLabel(inner, text=T("Tool").upper(), font=fonts.label, text_color=STEEL, height=16,
-                     anchor=_W).pack(anchor=_W, pady=(18, 4))
-        self.seg = ctk.CTkSegmentedButton(inner, values=[T(m) for m in self.MODES], command=self._set_mode,
-                                          font=fonts.medium, height=38, corner_radius=R_CTL,
-                                          fg_color=FIELD, unselected_color=FIELD, unselected_hover_color=FIELD_HOVER,
-                                          selected_color=YELLOW, selected_hover_color=YELLOW_HOVER,
-                                          text_color=INK)
-        self.seg.set(T("Split"))
-        self.seg.pack(anchor=_W)
+        self._label(inner, "TOOL").pack(anchor=_W, pady=(20, 6))
+        tools = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
+        tools.pack(fill="x")
+        self.tool_tiles = {}
+        for i, m in enumerate(self.MODES):
+            icon, body = self.TOOLS[m]
+            t = _Tile(tools, fonts, m, body, icon=icon, command=lambda m=m: self._set_mode(m), wrap=270)
+            t.grid(row=0, column=_gc(i), sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 2 else 6))
+            tools.grid_columnconfigure(_gc(i), weight=1, uniform="tools")
+            self.tool_tiles[m] = t
 
-        # 3. the option for that tool (one frame at a time)
-        self.opt_title = ctk.CTkLabel(inner, text="", font=fonts.label, text_color=STEEL, height=16, anchor=_W)
-        self.opt_title.pack(anchor=_W, pady=(18, 4))
-        self.opts = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
-        self.opts.pack(fill="x")
-        seg_kw = dict(font=fonts.medium, height=38, corner_radius=R_CTL, fg_color=FIELD, unselected_color=FIELD,
-                      unselected_hover_color=FIELD_HOVER, selected_color=YELLOW,
-                      selected_hover_color=YELLOW_HOVER, text_color=INK)
-        # read from the reading edge, like the tools above it: 2 3 4 in English, ٢ ٣ ٤ from the right
-        self.parts_seg = ctk.CTkSegmentedButton(self.opts, values=["4", "3", "2"] if RTL else ["2", "3", "4"],
-                                                **seg_kw)
-        self.parts_seg.set("2")
-        # "light" is shown as High: the word Light is the light theme's («فاتح» in Arabic)
-        names = {"light": "High", "medium": "Medium", "small": "Small", "tiny": "Tiny"}
-        self._level_labels = {lv: "%s · %d kbps" % (tr(names[lv]), audiolab.LEVELS[lv])
-                              for lv in audiolab.LEVEL_NAMES}
-        self.level_seg = ctk.CTkSegmentedButton(self.opts, values=[_visual(v) for v in self._level_labels.values()],
-                                                **seg_kw)
-        self.level_seg.set(_visual(self._level_labels["medium"]))
-        self.fmt_menu = ctk.CTkOptionMenu(self.opts, values=["mp3"], width=160, height=38, font=fonts.medium,
-                                          dropdown_font=fonts.body, fg_color=FIELD, button_color=FIELD,
-                                          button_hover_color=FIELD_HOVER, text_color=INK)
-        self.hint = ctk.CTkLabel(inner, text="", font=fonts.small, text_color=STEEL, anchor=_W, justify=_JL,
-                                 wraplength=round(560 * sc))
-        self.hint.pack(anchor=_W, pady=(8, 0))
+        # the chosen tool's options: one frame per tool, the holder's height eases between them
+        self.opt_holder = tk.Frame(inner, bg=_mode_pick(PASS), bd=0, highlightthickness=0)
+        ctk.AppearanceModeTracker.add(lambda m: self.opt_holder.configure(bg=_mode_pick(PASS)), self.opt_holder)
+        self.opt_holder.pack(fill="x", pady=(20, 0))
+        self.opt_frames = {"Split": self._build_split(), "Compress": self._build_compress(),
+                           "Convert": self._build_convert()}
 
-        # 4. go
-        go = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
-        go.pack(fill="x", pady=(20, 0))
-        self.go_btn = ctk.CTkButton(go, text=T("Start"), width=160, height=42, corner_radius=R_CTL,
+        # where, and go
+        Hairline(inner, vertical=False).pack(fill="x", pady=(22, 16))
+        foot = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
+        foot.pack(fill="x")
+        where = ctk.CTkFrame(foot, fg_color="transparent", corner_radius=0)
+        where.pack(side=_L, fill="x", expand=True)
+        self._label(where, "SAVE TO").pack(anchor=_W)
+        line = ctk.CTkFrame(where, fg_color="transparent", corner_radius=0)
+        line.pack(anchor=_W, pady=(4, 0))
+        self.where_lbl = ctk.CTkLabel(line, text="", font=fonts.body, text_color=INK, anchor=_W)
+        self.where_lbl.pack(side=_L)
+        text_button(line, T("Change"), self._choose_out_dir, fonts).pack(side=_L, padx=_px(12, 0))
+        self.reset_where = text_button(line, T("Next to the original"), self._reset_out_dir, fonts)
+        self.go_btn = ctk.CTkButton(foot, text=T("Start"), width=200, height=48, corner_radius=R_CTL,
                                     font=fonts.button, fg_color=YELLOW, hover_color=YELLOW_HOVER,
                                     text_color=ON_YELLOW, border_color=YELLOW, command=self._go)
         _focusable(self.go_btn, self.go_btn.invoke, ON_YELLOW)
-        self.go_btn.pack(side=_L)
-        self.open_btn = ctk.CTkButton(go, text=T("Show in folder"), width=140, height=42, corner_radius=R_CTL,
-                                      font=fonts.medium, fg_color=FIELD, hover_color=FIELD_HOVER,
-                                      text_color=INK, command=self._show_folder)
+        self.go_btn.pack(side=_R)
         self.bar = ctk.CTkProgressBar(inner, height=6, corner_radius=3, fg_color=FIELD, progress_color=YELLOW)
         self.bar.set(0)
         self.status = ctk.CTkLabel(inner, text="", font=fonts.body, text_color=STEEL, anchor=_W, justify=_JL,
-                                   wraplength=round(560 * sc))
+                                   wraplength=round(720 * sc))
         self.status.pack(anchor=_W, pady=(10, 0))
-        self._set_mode(T("Split"))
+        self._show_where()
 
-    # ------------------------------------------------------------------ choosing
+        # ---------------------------------------------------------------- the list of jobs
+        head = ctk.CTkFrame(page, fg_color="transparent", corner_radius=0)
+        head.pack(fill="x", pady=(26, 8), padx=(0, 4))
+        self.count_lbl = self._label(head, "SESSIONS")
+        self.count_lbl.pack(side=_L)
+        self.clear_btn = text_button(head, T("Clear list"), self._clear_list, fonts)
+        self.clear_btn.pack(side=_R)
+        self.board = ctk.CTkFrame(page, fg_color=BOARD, corner_radius=R_CARD)
+        self.board.pack(fill="x", padx=(0, 4), pady=(0, 8))
+        self.list = ctk.CTkFrame(self.board, fg_color="transparent", corner_radius=0)
+        self.list.pack(fill="x", padx=12, pady=12)
+        self.empty = ctk.CTkFrame(self.list, fg_color="transparent", corner_radius=0)
+        ctk.CTkLabel(self.empty, text=T("Nothing here yet"), font=fonts.heading,
+                     text_color=BOARD_TEXT, anchor=_W).pack(anchor=_W)
+        ctk.CTkLabel(self.empty, text=_wrapped(tr("Every split, compress and convert shows up here, with its files."),
+                                               fonts.body, 640),
+                     font=fonts.body, text_color=BOARD_MUTED, anchor=_W, justify=_JL).pack(anchor=_W, pady=(4, 0))
+        self.more_btn = text_button(self.board, T("Show older"), self._show_more, fonts, on_board=True)
+        self._show_more()
+        self._set_mode("Split", animate=False)
+        self._refresh_options()
+
+    # ================================================================ pieces
+    def _label(self, master, text):
+        return ctk.CTkLabel(master, text=T(text).upper() if not RTL else T(text), font=self.f.label,
+                            text_color=STEEL, height=16, anchor=_W)
+
+    def _page_moved(self):
+        """A card opened or closed: let the scroll area learn the page's new height."""
+        try:
+            canvas = self.page._parent_canvas
+            canvas.configure(scrollregion=canvas.bbox("all"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    # ---------------------------------------------------------------- the file
+    def _build_file_tile(self, inner):
+        f = self.f
+        tile = ctk.CTkFrame(inner, fg_color=FIELD, corner_radius=R_CTL, border_width=2, border_color=FIELD)
+        tile.pack(fill="x")
+        self.file_tile = tile
+        row = ctk.CTkFrame(tile, fg_color="transparent", corner_radius=0)
+        row.pack(fill="x", padx=16, pady=14)
+        self.file_icon = _disc(row, "wave", 52, 24)
+        self.file_icon.pack(side=_L)
+        col = ctk.CTkFrame(row, fg_color="transparent", corner_radius=0)
+        col.pack(side=_L, fill="x", expand=True, padx=_px(14, 12))
+        self.file_lbl = ctk.CTkLabel(col, text=T("Choose an audio or video file"), font=f.heading, text_color=INK,
+                                     anchor=_W, justify=_JL, height=26)
+        self.file_lbl.pack(fill="x")
+        self.file_sub = ctk.CTkLabel(col, text=T("MP3, M4A, WAV, FLAC, MP4, MKV and more. Nothing is changed in the original."),
+                                     font=f.small, text_color=STEEL, anchor=_W, height=18)
+        self.file_sub.pack(fill="x", pady=(2, 0))
+        self.facts = ctk.CTkFrame(col, fg_color="transparent", corner_radius=0)
+        self.file_btns = ctk.CTkFrame(row, fg_color="transparent", corner_radius=0)
+        self.file_btns.pack(side=_R)
+        self.pick_btn = ctk.CTkButton(self.file_btns, text=T("Choose a file…"), width=150, height=40,
+                                      corner_radius=R_CTL, font=f.medium, fg_color=INK, hover_color=STEEL,
+                                      text_color=PASS, command=self._choose)
+        _focusable(self.pick_btn, self.pick_btn.invoke, YELLOW)
+        self.pick_btn.pack(side=_R)
+        self.play_btn = ctk.CTkButton(self.file_btns, text=T("Play"), image=ctk_icon("play", 14, INK), compound=_L,
+                                      width=90, height=40, corner_radius=R_CTL, font=f.medium, fg_color=PASS,
+                                      hover_color=FIELD_HOVER, text_color=INK, border_width=1, border_color=LINE,
+                                      command=lambda: self.path and self.play(self.path))
+        _focusable(self.play_btn, self.play_btn.invoke, YELLOW)
+        self.remove_btn = ctk.CTkButton(self.file_btns, text="", image=ctk_icon("close", 16, INK), width=40,
+                                        height=40, corner_radius=R_CTL, fg_color=PASS, hover_color=FIELD_HOVER,
+                                        border_width=1, border_color=LINE, command=self._clear_file)
+        _focusable(self.remove_btn, self.remove_btn.invoke, YELLOW)
+        for w in (tile, row, col, self.file_lbl, self.file_sub, self.file_icon, self.file_icon.inner):
+            w.bind("<Button-1>", lambda e: (not self.path) and self._choose(), add="+")
+
+    def _fact(self, text):
+        return ctk.CTkLabel(self.facts, text=_visual(text), font=self.f.small, text_color=INK, fg_color=PASS,
+                            corner_radius=R_SMALL, height=24)
+
     def _choose(self):
         if self.busy:
             return
@@ -5328,91 +5827,429 @@ class AudioLabView(ctk.CTkFrame):
 
     def set_file(self, path):
         self.path = path
-        self.file_lbl.configure(text=_visual(_short(os.path.basename(path), 60)), text_color=INK)
+        self.meta = {}
+        self._file_token += 1
+        token = self._file_token
+        _set_text(self.file_lbl, _fit(os.path.basename(path), self.f.heading, 520 * self.sc, self.sc), self.f.heading)
+        self.file_sub.configure(text=T("Reading the file…"))
+        self._show_facts([])
+        self.pick_btn.configure(text=T("Change"), fg_color=PASS, hover_color=FIELD_HOVER, text_color=INK,
+                                border_width=1, border_color=LINE, width=100)
+        self.remove_btn.pack(side=_R, padx=_px(8, 0))
+        self.file_tile.configure(border_color=FIELD)
         self._say("")
-        self.open_btn.pack_forget()
-        self.bar.pack_forget()
+        self._refresh_options()
         ff = engine.find_ffmpeg()
         if not ff:      # said now, not only after the user presses the button
+            self.file_sub.configure(text="")
             self._say(tr("ffmpeg is needed for this and could not be found."), error=True)
             return
+
         # read the length off the window's thread, and learn which formats this ffmpeg can write
         def work():
             try:
                 meta = audiolab.info(ff, path)
                 fmts = self._formats or audiolab.available_formats(ff)
+                size = os.path.getsize(path)
             except Exception as e:
                 # it used to stop here without a word: the file looked chosen but nothing
                 # about it ever appeared
                 log.warning("reading %s for the audio lab failed: %s", path, e)
-                self.app._call(lambda: path == self.path and self._say(
-                    tr("This file can't be read."), error=True))
+                self.app._call(lambda: token == self._file_token and self._file_failed())
                 return
-            self.app._call(lambda: self._file_ready(path, meta, fmts))
+            self.app._call(lambda: self._file_ready(token, path, meta, fmts, size))
         threading.Thread(target=work, daemon=True).start()
 
-    def _file_ready(self, path, meta, fmts):
-        if path != self.path:
+    def _file_failed(self):
+        self.file_sub.configure(text="")
+        self._say(tr("This file can't be read."), error=True)
+
+    def _file_ready(self, token, path, meta, fmts, size):
+        if token != self._file_token or path != self.path:
             return
         self._formats = fmts
-        if fmts:
-            self.fmt_menu.configure(values=fmts)
-            if self.fmt_menu.get() not in fmts:
-                self.fmt_menu.set(fmts[0])
-        self.meta = meta
+        self.meta = dict(meta, size=size)
+        self.file_sub.configure(text=_visual(_short(os.path.dirname(path), 90)))
         if not meta.get("has_audio"):
             self._say(tr("This file has no sound to work on."), error=True)
+        facts = []
+        if meta.get("duration"):
+            facts.append(audiolab.fmt_time(meta["duration"]))
+        facts.append(audiolab.human_size(size))
+        ext = os.path.splitext(path)[1].lstrip(".").upper()
+        if ext:
+            facts.append(ext + (" · " + tr("video") if meta.get("has_video") else ""))
+        if meta.get("bitrate"):
+            facts.append("%d kbps" % meta["bitrate"])
+        if meta.get("sample_rate"):
+            facts.append("%.1f kHz" % (meta["sample_rate"] / 1000))
+        if meta.get("channels"):
+            facts.append(tr(meta["channels"].capitalize()) if meta["channels"] in ("mono", "stereo")
+                         else meta["channels"])
+        self._show_facts(facts)
+        if meta.get("has_audio"):
+            self.play_btn.pack(side=_R, padx=_px(8, 0))
+        self._refresh_options()
+
+    def _show_facts(self, facts):
+        for w in self.facts.winfo_children():
+            w.destroy()
+        if not facts:
+            self.facts.pack_forget()
             return
-        d = meta.get("duration")
-        size = audiolab.human_size(os.path.getsize(path)) if os.path.isfile(path) else ""
-        mins = "%d:%02d" % divmod(int(d or 0), 60) if d else ""
-        self.file_lbl.configure(text=_visual(_short(os.path.basename(path), 46)) + ("   ·   %s   ·   %s" % (mins, size)
-                                                                                    if d else ""))
+        for t in facts:
+            self._fact(" %s " % t).pack(side=_L, padx=_px(0, 6))
+        self.facts.pack(fill="x", pady=(8, 0))
 
-    def _set_mode(self, label):
-        names = {T(m): m for m in self.MODES}
-        self.mode = names.get(label, "Split")
-        for w in (self.parts_seg, self.level_seg, self.fmt_menu):
-            w.pack_forget()
-        title, hint, widget = {
-            "Split": ("Split into", "Equal parts of the same format, cut without losing quality.", self.parts_seg),
-            "Compress": ("Level", "Smaller file at a lower quality. A file that is already small is not made bigger.",
-                         self.level_seg),
-            "Convert": ("Convert to", "The sound of the file, in the format you choose.", self.fmt_menu),
-        }[self.mode]
-        self.opt_title.configure(text=T(title).upper())
-        self.hint.configure(text=_wrapped(tr(hint), self.f.small, 560))
-        widget.pack(anchor=_W)
+    def _clear_file(self):
+        if self.busy:
+            return
+        self.path, self.meta = None, {}
+        self._file_token += 1
+        self.file_lbl.configure(text=T("Choose an audio or video file"), font=self.f.heading)
+        self.file_sub.configure(text=T("MP3, M4A, WAV, FLAC, MP4, MKV and more. Nothing is changed in the original."))
+        self._show_facts([])
+        self.play_btn.pack_forget()
+        self.remove_btn.pack_forget()
+        self.pick_btn.configure(text=T("Choose a file…"), fg_color=INK, hover_color=STEEL, text_color=PASS,
+                                border_width=0, width=150)
+        self._say("")
+        self._refresh_options()
 
-    # ------------------------------------------------------------------ running
+    # ---------------------------------------------------------------- the tools' options
+    def _build_split(self):
+        f = self.f
+        box = ctk.CTkFrame(self.opt_holder, fg_color="transparent", corner_radius=0)
+        top = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        top.pack(fill="x")
+        how = ctk.CTkFrame(top, fg_color="transparent", corner_radius=0)
+        how.pack(side=_L, padx=_px(0, 28))
+        self._label(how, "HOW").pack(anchor=_W, pady=(0, 6))
+        hows = ["Equal parts", "By length"]
+        self.how_toggle = Toggle(how, hows[::-1] if RTL else hows, f, command=self._set_how, width=130)
+        self.how_toggle.set("Equal parts")
+        self.how_toggle.pack(anchor=_W)
+        pick = ctk.CTkFrame(top, fg_color="transparent", corner_radius=0)
+        pick.pack(side=_L, fill="x", expand=True)
+        self.split_pick_lbl = self._label(pick, "NUMBER OF PARTS")
+        self.split_pick_lbl.pack(anchor=_W, pady=(0, 6))
+        nums = list(audiolab.PARTS)
+        self.parts_chips = _Chips(pick, f, nums, self._set_parts, width=44)
+        self.parts_chips.set(self.parts)
+        mins = list(audiolab.EVERY_MIN)
+        self.every_chips = _Chips(pick, f, mins, self._set_every,
+                                  labels={m: tr("{n} min", n=m) for m in mins}, width=64)
+        self.every_chips.set(self.every)
+        self.parts_chips.pack(anchor=_W)
+        self.plan_head = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        self.plan_head.pack(fill="x", pady=(18, 6))
+        self._label(self.plan_head, "PARTS").pack(side=_L)
+        self.plan_lbl = ctk.CTkLabel(self.plan_head, text="", font=f.small, text_color=STEEL, anchor=_W, height=16)
+        self.plan_lbl.pack(side=_L, padx=_px(10, 0))
+        self.plan_grid = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        self.plan_grid.pack(fill="x")
+        for c in range(4):
+            self.plan_grid.grid_columnconfigure(c, weight=1, uniform="parts")
+        self.plan_note = ctk.CTkLabel(box, text="", font=f.small, text_color=STEEL, anchor=_W, justify=_JL)
+        return box
+
+    def _set_how(self, value):
+        self.split_how = "every" if value == "By length" else "parts"
+        if self.split_how == "every":
+            self.parts_chips.pack_forget()
+            self.every_chips.pack(anchor=_W)
+            self.split_pick_lbl.configure(text=self._label_text("ONE PART EVERY"))
+        else:
+            self.every_chips.pack_forget()
+            self.parts_chips.pack(anchor=_W)
+            self.split_pick_lbl.configure(text=self._label_text("NUMBER OF PARTS"))
+        self._refresh_plan(animate=True)
+
+    def _label_text(self, text):
+        return T(text).upper() if not RTL else T(text)
+
+    def _set_parts(self, n):
+        self.parts = n
+        self._refresh_plan(animate=True)
+
+    def _set_every(self, m):
+        self.every = m
+        self._refresh_plan(animate=True)
+
+    def _plan(self):
+        d = self.meta.get("duration")
+        if not d:
+            return None
+        try:
+            if self.split_how == "every":
+                return audiolab.plan_for(d, every=self.every * 60)
+            return audiolab.plan_for(d, parts=self.parts)
+        except audiolab.AudioLabError as e:
+            return str(e)
+
+    def _refresh_plan(self, animate=False):
+        start = self.opt_holder.winfo_height()
+        for w in self.plan_grid.winfo_children():
+            w.destroy()
+        self.plan_note.pack_forget()
+        # minutes longer than the file make one part: not a split
+        d = self.meta.get("duration")
+        for m in audiolab.EVERY_MIN:
+            self.every_chips.enable(m, not d or m * 60 < d)
+        for n in audiolab.PARTS:
+            self.parts_chips.enable(n, not d or d / n >= 1)
+        plan = self._plan()
+        if plan is None:
+            self.plan_lbl.configure(text="")
+            self.plan_note.configure(text=T("Choose a file to see its parts here. Each part can be saved on its own."))
+            self.plan_note.pack(anchor=_W, pady=(2, 0))
+        elif isinstance(plan, str):
+            self.plan_lbl.configure(text="")
+            self.plan_note.configure(text=_visual(tr(plan)), text_color=ERROR_TEXT)
+            self.plan_note.pack(anchor=_W, pady=(2, 0))
+        else:
+            self.plan_note.configure(text_color=STEEL)
+            total = len(plan)
+            self.plan_lbl.configure(text=_visual(tr("{n} parts · press one to save just that part", n=total)))
+            for i, (s0, ln) in enumerate(plan):
+                self._part_tile(i, total, s0, ln)
+        if animate:
+            self._ease_options(start)
+
+    def _part_tile(self, i, total, start, length):
+        f = self.f
+        t = ctk.CTkFrame(self.plan_grid, fg_color=FIELD, corner_radius=R_CTL)
+        cols = 4
+        r, c = divmod(i, cols)
+        t.grid(row=r, column=_gc(c) if RTL else c, sticky="nsew", padx=3, pady=3)
+        top = ctk.CTkFrame(t, fg_color="transparent", corner_radius=0)
+        top.pack(fill="x", padx=12, pady=(10, 0))
+        ctk.CTkLabel(top, text=_visual(tr("Part {i} of {n}", i=i + 1, n=total)), font=f.label, text_color=STEEL,
+                     anchor=_W, height=16).pack(side=_L)
+        ctk.CTkLabel(t, text=_visual("%s – %s" % (audiolab.fmt_time(start), audiolab.fmt_time(start + length))),
+                     font=f.medium, text_color=INK, anchor=_W, height=22).pack(fill="x", padx=12, pady=(2, 0))
+        est = ""
+        if self.meta.get("size") and self.meta.get("duration"):
+            est = "  ·  ≈ " + audiolab.human_size(self.meta["size"] * length / self.meta["duration"])
+        ctk.CTkLabel(t, text=_visual(tr("{t} long", t=audiolab.fmt_time(length)) + est), font=f.small,
+                     text_color=STEEL, anchor=_W, height=18).pack(fill="x", padx=12)
+        b = ctk.CTkButton(t, text=T("Save this part"), image=ctk_icon("save", 14, INK), compound=_L, height=32,
+                          corner_radius=R_SMALL, font=f.small, fg_color=PASS, hover_color=FIELD_HOVER,
+                          text_color=INK, border_width=1, border_color=LINE,
+                          command=lambda i=i: self._go(only=[i + 1]))
+        _focusable(b, b.invoke, YELLOW)
+        b.pack(fill="x", padx=10, pady=(8, 10))
+
+    def _build_compress(self):
+        box = ctk.CTkFrame(self.opt_holder, fg_color="transparent", corner_radius=0)
+        self._label(box, "SIZE").pack(anchor=_W, pady=(0, 6))
+        grid = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        grid.pack(fill="x")
+        self.level_tiles = {}
+        for i, lv in enumerate(audiolab.LEVEL_NAMES):
+            word, body = self.LEVEL_WORDS[lv]
+            t = _Tile(grid, self.f, word, body, extra="%d kbps" % audiolab.LEVELS[lv],
+                      command=lambda lv=lv: self._set_level(lv), wrap=150)
+            t.grid(row=0, column=_gc(i), sticky="nsew", padx=3)
+            grid.grid_columnconfigure(_gc(i), weight=1, uniform="levels")
+            self.level_tiles[lv] = t
+        self._set_level(self.level)
+        self.compress_note = ctk.CTkLabel(box, text=_wrapped(tr(
+            "A file that is already small is not made bigger. Lossless files (WAV, FLAC) become M4A."),
+            self.f.small, 720), font=self.f.small, text_color=STEEL, anchor=_W, justify=_JL)
+        self.compress_note.pack(anchor=_W, pady=(10, 0))
+        return box
+
+    def _set_level(self, lv):
+        self.level = lv
+        for k, t in self.level_tiles.items():
+            t.set_selected(k == lv)
+
+    def _build_convert(self):
+        f = self.f
+        box = ctk.CTkFrame(self.opt_holder, fg_color="transparent", corner_radius=0)
+        self._label(box, "FORMAT").pack(anchor=_W, pady=(0, 6))
+        grid = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        grid.pack(fill="x")
+        self.fmt_tiles = {}
+        cols = 5
+        for i, fm in enumerate(audiolab.CONVERT_NAMES):
+            t = _Tile(grid, f, "", self.FORMAT_WORDS[fm], command=lambda fm=fm: self._set_fmt(fm), wrap=120)
+            t.title_lbl.configure(text=fm.upper())
+            r, c = divmod(i, cols)
+            t.grid(row=r, column=_gc(c) if RTL else c, sticky="nsew", padx=3, pady=3)
+            self.fmt_tiles[fm] = t
+        for c in range(cols):
+            grid.grid_columnconfigure(c, weight=1, uniform="fmts")
+        q = ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        q.pack(fill="x", pady=(16, 0))
+        self._label(q, "QUALITY").pack(anchor=_W, pady=(0, 6))
+        kb = list(audiolab.CONVERT_KBPS)
+        self.kbps_chips = _Chips(q, f, kb, self._set_kbps,
+                                 labels={k: "%d kbps" % k for k in kb}, width=96)
+        self.kbps_chips.set(self.kbps)
+        self.kbps_chips.pack(anchor=_W)
+        self.kbps_note = ctk.CTkLabel(q, text="", font=f.small, text_color=STEEL, anchor=_W)
+        self._set_fmt(self.fmt)
+        return box
+
+    def _set_fmt(self, fm):
+        if self._formats is not None and fm not in self._formats:
+            return
+        self.fmt = fm
+        for k, t in self.fmt_tiles.items():
+            t.set_selected(k == fm)
+        lossless = fm in audiolab.LOSSLESS
+        for k in audiolab.CONVERT_KBPS:
+            self.kbps_chips.enable(k, not lossless)
+        self.kbps_note.configure(text=T("Lossless: every detail is kept, so there is no quality to pick.")
+                                 if lossless else "")
+        if lossless and not self.kbps_note.winfo_manager():
+            self.kbps_note.pack(anchor=_W, pady=(6, 0))
+        elif not lossless:
+            self.kbps_note.pack_forget()
+
+    def _set_kbps(self, k):
+        self.kbps = k
+
+    def _refresh_options(self):
+        """A file was chosen or read: parts, estimated sizes and the formats this ffmpeg can write."""
+        start = self.opt_holder.winfo_height()
+        self._refresh_plan()
+        d = self.meta.get("duration")
+        for lv, t in self.level_tiles.items():
+            if d:
+                _fmt, kb = audiolab.compress_target(os.path.splitext(self.path or "")[1], lv, self.meta.get("bitrate"))
+                est = audiolab.estimate_size(d, kb)
+                size = self.meta.get("size")
+                t.set_note(tr("About the same size") if size and est and est >= size * 0.95
+                           else tr("About {size}", size=audiolab.human_size(est)))
+            else:
+                t.set_note("")
+        if self._formats is not None:
+            for fm, t in self.fmt_tiles.items():
+                t.set_enabled(fm in self._formats, tr("Not in this ffmpeg"))
+            if self.fmt not in self._formats and self._formats:
+                self._set_fmt(self._formats[0])
+        self._ease_options(start)
+
+    def _set_mode(self, mode, animate=True):
+        self.mode = mode if mode in self.MODES else "Split"
+        for m, t in self.tool_tiles.items():
+            t.set_selected(m == self.mode)
+        start = self.opt_holder.winfo_height()
+        for m, fr in self.opt_frames.items():
+            if m != self.mode:
+                fr.pack_forget()
+        self.opt_frames[self.mode].pack(fill="x", anchor="n")
+        self.go_btn.configure(text=T(self._go_text())) if not self.busy else None
+        if animate:
+            self._ease_options(start)
+
+    def _go_text(self):
+        return {"Split": "Split", "Compress": "Compress", "Convert": "Convert"}[self.mode]
+
+    def _ease_options(self, start):
+        """The options area grows or shrinks to its new content instead of jumping."""
+        if self._opt_anim:
+            self._opt_anim.cancel()
+            self._opt_anim = None
+        holder = self.opt_holder
+        holder.pack_propagate(True)
+        holder.configure(height=0)
+        if not _animations_on() or not holder.winfo_ismapped() or start <= 1:
+            self._page_moved()
+            return
+        holder.update_idletasks()
+        end = holder.winfo_reqheight()
+        if abs(end - start) < 2:
+            return
+        holder.pack_propagate(False)
+        holder.configure(height=start)
+
+        def step(p):
+            holder.configure(height=max(1, round(start + (end - start) * p)))
+
+        def done():
+            self._opt_anim = None
+            holder.pack_propagate(True)
+            holder.configure(height=0)
+            self._page_moved()
+        self._opt_anim = Animator(self, "base", step, ease=_ease_out, done=done, name="lab-options")
+
+    # ---------------------------------------------------------------- where the files go
+    def _out_dir(self):
+        d = (self.app.settings or {}).get("audiolab_out_dir") if hasattr(self.app, "settings") else None
+        return d if d and os.path.isdir(d) else None
+
+    def _show_where(self):
+        d = self._out_dir()
+        self.where_lbl.configure(text=_visual(_short_path(d, 56)) if d else T("Next to the original file"))
+        if d and not self.reset_where.winfo_manager():
+            self.reset_where.pack(side=_L, padx=_px(12, 0))
+        elif not d:
+            self.reset_where.pack_forget()
+
+    def _choose_out_dir(self):
+        d = filedialog.askdirectory(title=tr("Save to"), parent=self.app,
+                                    initialdir=self._out_dir() or (os.path.dirname(self.path) if self.path else None))
+        if d:
+            self._remember_out_dir(d)
+
+    def _reset_out_dir(self):
+        self._remember_out_dir(None)
+
+    def _remember_out_dir(self, d):
+        s = getattr(self.app, "settings", None)
+        if isinstance(s, dict):
+            if d:
+                s["audiolab_out_dir"] = d
+            else:
+                s.pop("audiolab_out_dir", None)
+            config.save(s)
+        self._show_where()
+
+    # ---------------------------------------------------------------- running
     def _say(self, text, error=False):
         self.status.configure(text=_visual(text) if text else "", text_color=ERROR_TEXT if error else STEEL)
 
-    def _go(self):
+    def _go(self, only=None):
         if self.busy:
+            if only:
+                self._say(tr("One job at a time. Wait for this one to finish, or cancel it."))
+                return
             self.cancel.set()
             self._say(tr("Cancelling…"))
             return
         ff = engine.find_ffmpeg()
         if not self.path:
             self._say(tr("Choose a file first."), error=True)
+            self.file_tile.configure(border_color=ERROR_TEXT)
             return
         if not ff:
             self._say(tr("ffmpeg is needed for this and could not be found."), error=True)
             return
-        mode, path = self.mode, self.path
-        parts = int(self.parts_seg.get() or 2)
-        shown = self.level_seg.get()
-        level = next((lv for lv, txt in self._level_labels.items() if _visual(txt) == shown), "medium")
-        fmt = self.fmt_menu.get()
+        mode, path, out_dir = self.mode if not only else "Split", self.path, self._out_dir()
+        parts = self.parts if self.split_how == "parts" else None
+        every = self.every * 60 if self.split_how == "every" else None
+        level, fmt, kbps = self.level, self.fmt, self.kbps
+        settings = {"how": self.split_how, "parts": self.parts, "every": self.every, "only": only,
+                    "level": level, "format": fmt, "kbps": kbps}
+        job = {"id": "%x%04x" % (int(time.time() * 1000), random.randrange(65536)), "tool": mode.lower(),
+               "src": path, "name": os.path.basename(path), "out_dir": out_dir, "settings": settings,
+               "status": "running", "progress": 0.0, "started": time.time(), "outputs": [], "message": ""}
+        if only:
+            job["total"] = len(self._plan() or []) if isinstance(self._plan(), list) else None
         self.busy = True
         self.cancel = threading.Event()
         cancel = self.cancel
+        self._job = job
         self.go_btn.configure(text=T("Cancel"), fg_color=FIELD, hover_color=FIELD_HOVER, text_color=INK)
-        self.open_btn.pack_forget()
         self.bar.set(0)
         self.bar.pack(fill="x", pady=(14, 0), before=self.status)
         self._say(tr("Working…"))
+        self.sessions.insert(0, job)
+        self._add_card(job, top=True)
         last = [0.0]
 
         def progress(p):
@@ -5420,42 +6257,309 @@ class AudioLabView(ctk.CTkFrame):
             if p < 1 and now - last[0] < 0.1:        # ten updates a second is plenty for a bar
                 return
             last[0] = now
-            self.app._call(lambda: self.bar.set(p))
+            self.app._call(lambda: self._progress(job, p))
 
         def work():
             try:
                 if mode == "Split":
-                    outs = audiolab.split(ff, path, parts, cancel=cancel, progress=progress)
-                    msg = tr("Done: {n} files saved next to the original.", n=len(outs))
+                    outs = audiolab.split(ff, path, parts, out_dir, cancel=cancel, progress=progress,
+                                          every=every, only=only)
+                    msg = (tr("Done: part saved.") if only else
+                           tr("Done: {n} files saved.", n=len(outs)))
                 elif mode == "Compress":
-                    r = audiolab.compress(ff, path, level, cancel=cancel, progress=progress)
+                    r = audiolab.compress(ff, path, level, out_dir, cancel=cancel, progress=progress)
                     outs = [r["path"]]
                     msg = tr("Done: {before} → {after} ({kbps} kbps).", before=audiolab.human_size(r["before"]),
                              after=audiolab.human_size(r["after"]), kbps=r["kbps"])
                 else:
-                    outs = [audiolab.convert(ff, path, fmt, cancel=cancel, progress=progress)]
-                    msg = tr("Done: saved next to the original.")
-                self.app._call(lambda: self._finished(outs, msg, False))
+                    outs = [audiolab.convert(ff, path, fmt, out_dir, cancel=cancel, progress=progress, kbps=kbps)]
+                    msg = tr("Done: saved.")
+                self.app._call(lambda: self._finished(job, outs, msg, "done"))
             except audiolab.Cancelled:
-                self.app._call(lambda: self._finished([], tr("Cancelled."), False))
+                self.app._call(lambda: self._finished(job, [], tr("Cancelled."), "cancelled"))
             except audiolab.AudioLabError as e:
-                self.app._call(lambda: self._finished([], tr(str(e)), True))
+                why = tr(str(e))
+                self.app._call(lambda: self._finished(job, [], why, "failed"))
             except Exception as e:
                 log.exception("audio lab failed")
-                self.app._call(lambda: self._finished([], tr("Something went wrong: {why}", why=str(e)[-160:]), True))
+                why = tr("Something went wrong: {why}", why=str(e)[-160:])
+                self.app._call(lambda: self._finished(job, [], why, "failed"))
         threading.Thread(target=work, daemon=True).start()
+        self._save()
 
-    def _finished(self, outs, msg, error):
+    def _progress(self, job, p):
+        self.bar.set(p)
+        card = self._cards.get(job["id"])
+        if card is not None and card.winfo_exists():
+            card.set_progress(p)
+
+    def cancel_job(self):
+        if self.busy:
+            self.cancel.set()
+            self._say(tr("Cancelling…"))
+
+    def _finished(self, job, outs, msg, status):
         self.busy = False
+        self._job = None
         self.outputs = outs
-        self.go_btn.configure(text=T("Start"), fg_color=YELLOW, hover_color=YELLOW_HOVER, text_color=ON_YELLOW)
-        self._say(msg, error=error)
+        job.update(status=status, outputs=outs, message=msg, progress=1.0 if outs else job.get("progress", 0),
+                   took=round(time.time() - job["started"], 1))
+        self.go_btn.configure(text=T(self._go_text()), fg_color=YELLOW, hover_color=YELLOW_HOVER,
+                              text_color=ON_YELLOW)
+        self._say(msg, error=status == "failed")
         if outs:
             self.bar.set(1)
-            self.open_btn.pack(side=_L, padx=_px(12, 0))
         else:
             self.bar.pack_forget()
+        card = self._cards.get(job["id"])
+        if card is not None and card.winfo_exists():
+            card.rebuild()
+            if outs and not card.open:
+                card.set_open(True)
+        self._save()
 
-    def _show_folder(self):
-        if self.outputs:
-            _reveal(self.outputs[0], os.path.dirname(self.outputs[0]))
+    # ---------------------------------------------------------------- the list
+    def _add_card(self, data, top=False):
+        self.empty.pack_forget()
+        card = _SessionCard(self, self.list, data)
+        self._cards[data["id"]] = card
+        first = next((c for c in self.list.winfo_children() if isinstance(c, _SessionCard) and c is not card
+                      and c.winfo_manager()), None)
+        if top and first is not None:
+            card.pack(fill="x", pady=(0, 8), before=first)
+        else:
+            card.pack(fill="x", pady=(0, 8))
+        if top and _animations_on() and self.winfo_ismapped():
+            # a new job drops in from nothing at the top of the list
+            card.update_idletasks()
+            end = card.winfo_reqheight()
+            card.pack_propagate(False)
+            card.configure(height=1)
+
+            def step(p):
+                card.configure(height=max(1, round(end * p)))
+
+            def done():
+                card.pack_propagate(True)
+                card._anim = None
+                if data.get("status") == "running":
+                    card.set_open(True)
+                self._page_moved()
+            card._anim = Animator(card, "base", step, ease=_ease_out, done=done, name="lab-new")
+        elif top and data.get("status") == "running":
+            card.set_open(True, animate=False)
+        self._update_count()
+        return card
+
+    def _show_more(self):
+        more = self.sessions[self._shown:self._shown + self.PAGE]
+        for d in more:
+            self._add_card(d)
+        self._shown += len(more)
+        if self._shown < len(self.sessions):
+            self.more_btn.pack(pady=(0, 12))
+        else:
+            self.more_btn.pack_forget()
+        self._update_count()
+
+    def _update_count(self):
+        n = len(self.sessions)
+        self.count_lbl.configure(text=self._label_text("SESSIONS") + ("   %d" % n if n else ""))
+        if n:
+            self.empty.pack_forget()
+            if not self.clear_btn.winfo_manager():
+                self.clear_btn.pack(side=_R)
+        else:
+            self.empty.pack(fill="x", padx=8, pady=14)
+            self.clear_btn.pack_forget()
+
+    def forget(self, card):
+        """Remove a job from the list (its files stay where they are)."""
+        d = card.data
+        if d.get("status") == "running":
+            return
+        if d in self.sessions:
+            self.sessions.remove(d)
+            self._shown = max(0, self._shown - 1)
+        self._cards.pop(d.get("id"), None)
+        if card._anim:
+            card._anim.cancel()
+        start = card.winfo_height()
+
+        def gone():
+            card.destroy()
+            self._update_count()
+            self._page_moved()
+        if _animations_on() and card.winfo_ismapped() and start > 1:
+            card.pack_propagate(False)
+            card._anim = Animator(card, "base", lambda p: card.configure(height=max(1, round(start * (1 - p)))),
+                                  ease=_ease_in_out, done=gone, name="lab-forget")
+        else:
+            gone()
+        self._save()
+
+    def _clear_list(self):
+        for card in [c for c in self._cards.values()]:
+            if card.data.get("status") != "running":
+                self._cards.pop(card.data.get("id"), None)
+                card.destroy()
+        self.sessions = [s for s in self.sessions if s.get("status") == "running"]
+        self._shown = len(self.sessions)
+        self.more_btn.pack_forget()
+        self._update_count()
+        self._page_moved()
+        self._save()
+
+    def _save(self):
+        """Write the list on a worker thread: the newest copy wins, writes never overlap."""
+        snapshot = [dict(s) for s in self.sessions]
+        self._save_pending = snapshot
+
+        def write():
+            with self._save_lock:
+                data = self._save_pending
+                if data is None:
+                    return
+                self._save_pending = None
+                audiolab.save_sessions(self.sessions_path, data)
+        threading.Thread(target=write, daemon=True).start()
+
+    # ---------------------------------------------------------------- what a card shows
+    def summary(self, d):
+        s = d.get("settings") or {}
+        tool = d.get("tool")
+        if tool == "split":
+            if s.get("only"):
+                base = tr("Part {i} only", i=s["only"][0])
+            elif s.get("how") == "every":
+                base = tr("Split · a part every {n} min", n=s.get("every"))
+            else:
+                base = tr("Split into {n} parts", n=s.get("parts"))
+        elif tool == "compress":
+            base = tr("Compress · {level}", level=tr(self.LEVEL_WORDS.get(s.get("level"), ("Medium",))[0]))
+        else:
+            fm = s.get("format") or ""
+            base = tr("Convert to {fmt}", fmt=fm.upper()) + (
+                "" if fm in audiolab.LOSSLESS else " · %s kbps" % s.get("kbps", 192))
+        outs = [p for p in d.get("outputs") or [] if p]
+        if d.get("status") == "done" and outs:
+            base += "  ·  " + (tr("{n} files", n=len(outs)) if len(outs) > 1 else tr("1 file"))
+        elif d.get("status") == "failed" and d.get("message"):
+            base += "  ·  " + _short(d["message"], 70)
+        return base
+
+    def settings_text(self, d):
+        return self.summary(dict(d, status=None))
+
+    @staticmethod
+    def took(d):
+        t = d.get("took")
+        if t is None:
+            return ""
+        return tr("{t} s", t="%.1f" % t) if t < 60 else audiolab.fmt_time(t)
+
+    @staticmethod
+    def when(ts):
+        if not ts:
+            return ""
+        lt, now = time.localtime(ts), time.localtime()
+        if lt[:3] == now[:3]:
+            return time.strftime("%H:%M", lt)
+        return time.strftime("%d/%m", lt) if lt[0] == now[0] else time.strftime("%d/%m/%Y", lt)
+
+    # ---------------------------------------------------------------- actions on files
+    def play(self, path):
+        """VidGrab's own player first (as the library does), the system player if it can't."""
+        if not os.path.isfile(path):
+            return
+        panel = getattr(self.app, "player_panel", None)
+        try:
+            if panel is not None and panel.play_file(path):
+                return
+        except Exception:
+            log.exception("the player refused an audio lab file")
+        try:
+            os.startfile(path)
+        except (OSError, AttributeError):
+            _reveal(path, os.path.dirname(path))
+
+    def save_copy(self, path, btn=None):
+        """Save a copy of one output wherever the user picks (the file itself stays put)."""
+        base = os.path.basename(path)
+        ext = os.path.splitext(base)[1]
+        dest = filedialog.asksaveasfilename(title=tr("Save a copy…"), parent=self.app, initialfile=base,
+                                            defaultextension=ext, filetypes=[(ext.lstrip(".").upper() or "*", "*" + ext),
+                                                                             (tr("All files"), "*.*")])
+        if dest:
+            self._copy([(path, dest)], btn)
+
+    def save_all(self, d):
+        outs = [p for p in d.get("outputs") or [] if os.path.isfile(p)]
+        folder = filedialog.askdirectory(title=tr("Save all to a folder…"), parent=self.app)
+        if folder and outs:
+            pairs = [(p, audiolab.unique_path(os.path.join(folder, os.path.basename(p)))) for p in outs]
+            self._copy(pairs, None)
+
+    def _copy(self, pairs, btn):
+        """Copy on a worker thread (a long recording is hundreds of MB); say how it went."""
+        if btn is not None:
+            btn.configure(text=T("Saving…"))
+        self._say(tr("Saving…"))
+
+        def work():
+            done, err = 0, None
+            for src, dest in pairs:
+                if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dest)):
+                    done += 1
+                    continue
+                try:
+                    shutil.copy2(src, dest)
+                    done += 1
+                except OSError as e:
+                    log.warning("copying %s to %s failed: %s", src, dest, e)
+                    err = e
+            self.app._call(lambda: self._copied(done, len(pairs), err, btn))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _copied(self, done, total, err, btn):
+        if err is not None:
+            self._say(tr("Couldn't save: {why}", why=str(err)[-120:]), error=True)
+        else:
+            self._say(tr("Saved {n} of {total}.", n=done, total=total) if total > 1 else tr("Saved."))
+        if btn is not None and btn.winfo_exists():
+            btn.configure(text=T("Saved ✓") if err is None else T("Save a copy…"))
+            self.after(1600, lambda: btn.winfo_exists() and btn.configure(text=T("Save a copy…")))
+
+    def reuse(self, d):
+        """Load the job's file and settings back into the workbench."""
+        if self.busy or not d.get("src"):
+            return
+        if not os.path.isfile(d["src"]):
+            self._say(tr("That file is gone."), error=True)
+            return
+        s = d.get("settings") or {}
+        tool = {"split": "Split", "compress": "Compress", "convert": "Convert"}.get(d.get("tool"), "Split")
+        if tool == "Split":
+            if s.get("how") in ("parts", "every"):
+                self.how_toggle.set("By length" if s["how"] == "every" else "Equal parts")
+                self._set_how("By length" if s["how"] == "every" else "Equal parts")
+            if s.get("parts") in audiolab.PARTS:
+                self.parts = s["parts"]
+                self.parts_chips.set(self.parts)
+            if s.get("every") in audiolab.EVERY_MIN:
+                self.every = s["every"]
+                self.every_chips.set(self.every)
+        elif tool == "Compress" and s.get("level") in audiolab.LEVELS:
+            self._set_level(s["level"])
+        elif tool == "Convert":
+            if s.get("format") in audiolab.FORMATS:
+                self._set_fmt(s["format"])
+            if s.get("kbps") in audiolab.CONVERT_KBPS:
+                self.kbps = s["kbps"]
+                self.kbps_chips.set(self.kbps)
+        self._set_mode(tool)
+        self.set_file(d["src"])
+        try:
+            self.page._parent_canvas.yview_moveto(0)
+        except (tk.TclError, AttributeError):
+            pass

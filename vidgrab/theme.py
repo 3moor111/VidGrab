@@ -507,6 +507,40 @@ def icon(name, px, color):
     elif name == "audio-track":       # player: a musical note
         d.ellipse((0.16 * S, 0.60 * S, 0.44 * S, 0.84 * S), fill=c)
         line((0.41, 0.72), (0.41, 0.18), (0.80, 0.30))
+    elif name == "split":             # audio lab: scissors
+        r = 0.13
+        for cx in (0.30, 0.70):
+            d.ellipse(((cx - r) * S, (0.74 - r) * S, (cx + r) * S, (0.74 + r) * S), outline=c, width=lw)
+        line((0.38, 0.63), (0.72, 0.14))
+        line((0.62, 0.63), (0.28, 0.14))
+    elif name == "compress":          # audio lab: two arrows pressing on a line
+        line((0.50, 0.08), (0.50, 0.36))
+        line((0.36, 0.24), (0.50, 0.38), (0.64, 0.24))
+        line((0.50, 0.92), (0.50, 0.64))
+        line((0.36, 0.76), (0.50, 0.62), (0.64, 0.76))
+        line((0.16, 0.50), (0.84, 0.50))
+    elif name == "convert":           # audio lab: arrows both ways
+        line((0.16, 0.34), (0.84, 0.34))
+        line((0.68, 0.20), (0.84, 0.34), (0.68, 0.48))
+        line((0.84, 0.66), (0.16, 0.66))
+        line((0.32, 0.52), (0.16, 0.66), (0.32, 0.80))
+    elif name == "wave":              # audio lab: a sound wave (the file)
+        for x, hgt in ((0.16, 0.16), (0.30, 0.34), (0.44, 0.24), (0.58, 0.40), (0.72, 0.22), (0.86, 0.12)):
+            line((x, 0.5 - hgt), (x, 0.5 + hgt))
+    elif name == "folder":
+        d.rounded_rectangle((0.10 * S, 0.30 * S, 0.90 * S, 0.82 * S), radius=S * 0.08, outline=c, width=lw)
+        line((0.12, 0.30), (0.14, 0.20), (0.40, 0.20), (0.48, 0.30))
+    elif name == "redo":              # audio lab: run a job again
+        d.arc((0.18 * S, 0.18 * S, 0.82 * S, 0.82 * S), -40, 250, fill=c, width=lw)
+        d.polygon(P((0.60, 0.12), (0.90, 0.20), (0.74, 0.44)), fill=c)
+    elif name == "save":              # audio lab: save a copy (arrow into a tray)
+        line((0.50, 0.12), (0.50, 0.60))
+        line((0.32, 0.44), (0.50, 0.62), (0.68, 0.44))
+        line((0.16, 0.66), (0.16, 0.86), (0.84, 0.86), (0.84, 0.66))
+    elif name == "trash":
+        line((0.16, 0.26), (0.84, 0.26))
+        line((0.38, 0.26), (0.40, 0.14), (0.60, 0.14), (0.62, 0.26))
+        line((0.24, 0.26), (0.30, 0.86), (0.70, 0.86), (0.76, 0.26))
     elif name == "settings":          # player: a gear
         import math
         cx = cy = 0.5 * S
@@ -566,3 +600,214 @@ def round_corners(img, r):
     out = img.convert("RGBA")
     out.putalpha(mask.resize((w, h), Image.LANCZOS))
     return out
+
+
+# --------------------------------------------------------------------------- whole-window repaints
+# On Windows every Tk widget is a window of its own, painted on its own. The glitches seen
+# across VidGrab (pages that stutter when switching tabs, a sheet that rebuilds piece by piece,
+# the dark "refresh" after the app sat in the background) all come from one habit: making
+# Windows repaint dozens or hundreds of those widgets while the user watches. The tools below
+# keep that out of sight: a still picture fades over the change, and the toolkit's background
+# watchers can no longer redraw every widget on a passing reading.
+
+WS_EX_LAYERED = 0x00080000
+
+
+def _hwnd(window):
+    user32 = ctypes.windll.user32
+    user32.GetParent.restype = ctypes.c_void_p
+    user32.GetParent.argtypes = [ctypes.c_void_p]
+    return user32.GetParent(window.winfo_id())
+
+
+def unlayer(window):
+    """Take the "layered" style off the main window once it is fully opaque again.
+
+    Fading the window (`-alpha`) makes Windows treat it as a layered window. Left that way, it
+    is composed off-screen as one picture; when the window comes back after being hidden or
+    covered, Windows rebuilds that picture from its child windows, which shows as dark
+    patches that fill in piece by piece. Nothing in VidGrab needs the style once the fade is
+    over. Returns True when the style was found and removed (logged, so the cause shows)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        if float(window.attributes("-alpha")) < 1.0:
+            return False
+        user32 = ctypes.windll.user32
+        hwnd = _hwnd(window)
+        get = user32.GetWindowLongW
+        get.argtypes, get.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_long
+        style = get(hwnd, -20)                                   # GWL_EXSTYLE
+        if not style & WS_EX_LAYERED:
+            return False
+        put = user32.SetWindowLongW
+        put.argtypes, put.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long], ctypes.c_long
+        put(hwnd, -20, style & ~WS_EX_LAYERED)
+        user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_uint]
+        # SWP_NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        user32.RedrawWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0400)  # INVALIDATE|ERASE|ALLCHILDREN|FRAME
+        log.info("main window was still layered after a fade; style removed")
+        return True
+    except Exception as e:          # an odd Windows build: the app still works, say why
+        log.warning("could not check the window's layered style: %s", e)
+        return False
+
+
+class Crossfade:
+    """Make a change under a still picture of how it looked, then fade the picture away.
+
+    For changes that swap or rebuild many widgets at once (a tab, a set of steps). The real
+    widgets change in one go behind the picture, fully drawn before they show, and the only
+    thing that moves is the picture's opacity, which Windows' compositor does on the graphics
+    card: no widget is repainted during the fade. Where no picture can be taken (not Windows,
+    animations off, the window not on screen), the change just happens."""
+
+    def __init__(self, root):
+        self.root = root
+        self.win = None
+        self.label = None
+        self.photo = None
+        self.anim = None
+
+    def run(self, widget, change, ms=200):
+        self.finish()
+        pic = None
+        try:
+            if animations_on() and widget.winfo_ismapped() and self.root.state() in ("normal", "zoomed"):
+                pic = snapshot(widget)
+        except tk.TclError:
+            pic = None
+        if pic is None:
+            change()
+            return False
+        try:
+            from PIL import ImageTk
+            if self.win is None or not self.win.winfo_exists():
+                self.win = tk.Toplevel(self.root)
+                self.win.withdraw()
+                self.win.overrideredirect(True)
+                self.label = tk.Label(self.win, bd=0, highlightthickness=0, padx=0, pady=0)
+                self.label.pack()
+            self.photo = ImageTk.PhotoImage(pic, master=self.root)
+            self.label.configure(image=self.photo)
+            self.win.attributes("-alpha", 1.0)
+            self.win.geometry("%dx%d+%d+%d" % (pic.width, pic.height, widget.winfo_rootx(), widget.winfo_rooty()))
+            self.win.deiconify()
+            self.win.lift()
+            self.win.update_idletasks()
+        except Exception as e:
+            log.warning("cross-fade picture failed, changing without it: %s", e)
+            self._hide()
+            change()
+            return False
+        try:
+            change()
+        finally:
+            try:
+                self.root.update_idletasks()     # the new widgets lay out and draw under the picture
+            except tk.TclError:
+                pass
+            win = self.win
+
+            def step(p):
+                if win.winfo_exists():
+                    win.attributes("-alpha", max(0.0, 1.0 - p))
+            self.anim = Animator(self.root, ms, step, ease=ease_in_out, done=self._hide, name="crossfade")
+        return True
+
+    def finish(self):
+        if self.anim is not None:
+            self.anim.cancel()
+            self.anim = None
+        self._hide()
+
+    def _hide(self):
+        self.anim = None
+        try:
+            if self.win is not None and self.win.winfo_exists():
+                self.win.withdraw()
+                self.label.configure(image="")
+        except tk.TclError:
+            pass
+        self.photo = None
+
+
+_DPI_SEEN = {}          # window -> (new reading, first seen at)
+DPI_STEADY_S = 1.0      # a new screen scale has to hold this long before everything is redrawn
+
+
+def steady_dpi_watch():
+    """Replace customtkinter's screen-scale watcher with one that waits for a steady reading.
+
+    customtkinter asks Windows for the window's screen scale ten times a second and, on any
+    change, fades the window to 15 % and redraws every widget at the new size. When the screen
+    sleeps, locks or wakes, Windows can report another scale for a moment, so an app left in
+    the background came back with that dark fade and every widget redrawing in turn. A real
+    change (the window dragged to another monitor) holds; a passing one is ignored now."""
+    st = ctk.ScalingTracker
+    if getattr(st, "_vidgrab_steady", False):
+        return
+
+    def check(cls=st):
+        now = time.monotonic()
+        changed = False
+        for window in list(cls.window_widgets_dict):
+            try:
+                if not window.winfo_exists() or window.state() in ("iconic", "withdrawn"):
+                    _DPI_SEEN.pop(window, None)
+                    continue
+                value = cls.get_window_dpi_scaling(window)
+            except (tk.TclError, OSError, AttributeError):
+                continue
+            if value == cls.window_dpi_scaling_dict.get(window):
+                if window in _DPI_SEEN:
+                    log.info("screen scale read %.2f for a moment and went back; ignored", _DPI_SEEN[window][0])
+                _DPI_SEEN.pop(window, None)
+                continue
+            seen = _DPI_SEEN.get(window)
+            if seen is None or seen[0] != value:
+                _DPI_SEEN[window] = (value, now)
+                continue
+            if now - seen[1] < DPI_STEADY_S:
+                continue
+            _DPI_SEEN.pop(window, None)
+            log.info("screen scale changed %.2f -> %.2f; redrawing", cls.window_dpi_scaling_dict.get(window, 0), value)
+            cls.window_dpi_scaling_dict[window] = value
+            hidden = sys.platform == "win32"
+            if hidden:
+                window.attributes("-alpha", 0.0)
+            window.block_update_dimensions_event()
+            try:
+                cls.update_scaling_callbacks_for_window(window)
+            finally:
+                window.unblock_update_dimensions_event()
+                if hidden:
+                    try:
+                        window.update_idletasks()
+                        window.attributes("-alpha", 1.0)
+                        unlayer(window)
+                    except tk.TclError:
+                        pass
+            changed = True
+        for app in list(cls.window_widgets_dict):
+            try:
+                app.after(cls.loop_pause_after_new_scaling if changed else cls.update_loop_interval, cls.check_dpi_scaling)
+                return
+            except Exception:
+                continue
+        cls.update_loop_running = False
+
+    st.check_dpi_scaling = staticmethod(check)
+    st._vidgrab_steady = True
+
+
+def system_theme():
+    """'Dark' or 'Light' from Windows, or None when it can't be read just now."""
+    try:
+        import darkdetect
+        t = darkdetect.theme()
+    except Exception:
+        return None
+    return t if t in ("Dark", "Light") else None
