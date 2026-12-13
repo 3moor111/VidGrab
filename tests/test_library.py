@@ -345,9 +345,9 @@ class TheViewIsAView(unittest.TestCase):
         cls.src = UI.read_text(encoding="utf-8")
 
     def test_the_library_covers_the_board_without_repacking_it(self):
-        self.assertIn("self.library_view.place(in_=self.board_view", self.src)
+        self.assertIn("view.place(in_=self.board_view, x=start", self.src)   # slides in over the board
         self.assertIn("def _open_library(self):", self.src)
-        self.assertIn("def _close_library(self):", self.src)
+        self.assertIn("def _close_library(self, animate=True):", self.src)
 
     def test_the_board_has_the_way_in(self):
         self.assertIn('text_button(top, T("Library"), on_library', self.src)

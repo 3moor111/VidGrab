@@ -112,10 +112,40 @@ def main() -> int:
         app._start_downloads()          # pressed while the check is still running
         pump(0.3)
         added = [r for r in app.board.rows if "abc123" in r.job.url]
-        box_empty = app.url_entry.get() == ""
-        pump(1.0)                        # the check finishes for a link that is gone
-        return f"row added: {bool(added)}, link box cleared: {box_empty}"
+        kept = app.url_entry.get() != ""
+        pump(1.0)                        # the check finishes while the card stays
+        app._start_downloads()           # a second press must not queue it twice
+        twice = len([r for r in app.board.rows if "abc123" in r.job.url])
+        return f"row added: {bool(added)}, link and card kept: {kept}, rows after a second press: {twice}"
     scenario("Download pressed before the link check finished", download_before_check)
+
+    def watch_card(seconds):
+        """Frames the card's height changed in, and the longest wait between two of them."""
+        end = time.perf_counter() + seconds
+        heights, gaps, last = [], [], None
+        while time.perf_counter() < end:
+            app.update()
+            h = app.stub_wrap.winfo_height() if app.stub_wrap.winfo_manager() else 0
+            now = time.perf_counter()
+            if not heights or h != heights[-1]:
+                if last is not None:
+                    gaps.append((now - last) * 1000)
+                last = now
+                heights.append(h)
+            time.sleep(0.001)
+        return len(heights), (max(gaps) if gaps else 0.0)
+
+    def preview_open_close():
+        app._clear_link()
+        watch_card(0.6)
+        app.url_entry.insert(0, "https://example.com/watch?v=card1")
+        app._auto_preview()
+        n_open, g_open = watch_card(1.6)
+        app._clear_link()
+        n_close, g_close = watch_card(0.9)
+        return (f"open: {n_open} frames, longest gap {g_open:.0f} ms; "
+                f"close: {n_close} frames, longest gap {g_close:.0f} ms")
+    scenario("Preview card opens and closes", preview_open_close)
 
     def add_rows():
         worst = 0.0

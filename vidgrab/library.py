@@ -188,6 +188,87 @@ class Library:
         return None
 
 
+# --------------------------------------------------------------------------- files on disk
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".ts", ".3gp", ".wmv"}
+AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".opus", ".ogg", ".wav", ".flac", ".wma"}
+
+
+@dataclass
+class FileJob:
+    """A media file found in a download folder that no saved row describes (downloaded before
+    the board kept its history, or by an older VidGrab). Shaped like the fields item_of reads
+    from an engine.Job, so the library shows it like any other finished download."""
+    id: str
+    title: str
+    filepath: str
+    mode: str
+    size_text: str
+    url: str = ""
+    status: str = "done"
+    finished: bool = True
+    done_at: str = ""
+    detail: str = ""
+    thumb: str = ""
+    percent: float = 100.0
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path)) if path else ""
+
+
+def scan_folders(folders, known_paths=(), depth: int = 2, limit: int = 2000) -> list[tuple[FileJob, str]]:
+    """(FileJob, badge) for every video or audio file in these folders (and their sub-folders,
+    `depth` levels down: playlists get a folder of their own) that `known_paths` doesn't hold.
+    Oldest first, like the board. Reads the disk: call it off the window's thread."""
+    known = {_norm(p) for p in known_paths if p}
+    seen, found = set(), []
+
+    def walk(folder, level):
+        if len(found) >= limit:
+            return
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for e in entries:
+            if len(found) >= limit:
+                return
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if level < depth and not e.name.startswith("."):
+                        walk(e.path, level + 1)
+                    continue
+                ext = os.path.splitext(e.name)[1].lower()
+                if ext not in VIDEO_EXTS and ext not in AUDIO_EXTS:
+                    continue
+                key = _norm(e.path)
+                if key in known or key in seen:
+                    continue
+                seen.add(key)
+                st = e.stat()
+            except OSError:
+                continue
+            audio = ext in AUDIO_EXTS
+            job = FileJob(id="file:" + hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:16],
+                          title=os.path.splitext(e.name)[0], filepath=e.path,
+                          mode="audio" if audio else "video", size_text=_human(st.st_size),
+                          done_at=time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime)))
+            found.append((st.st_mtime, job, ext[1:].upper()))
+
+    for folder in dict.fromkeys(f for f in folders if f and os.path.isdir(f)):
+        walk(folder, 0)
+    found.sort(key=lambda t: t[0])
+    return [(job, badge) for _, job, badge in found]
+
+
+def _human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
 def size_bytes(item: Item) -> int:
     """The size the row shows, as a number: the saved text if it parses, else the file."""
     text = (item.size_text or "").strip().replace(",", "")

@@ -15,14 +15,22 @@ from .i18n import tr
 
 log = logging.getLogger(__name__)
 
-LIMIT = 200          # finished downloads kept; unfinished ones are always kept
+LIMIT = 200          # finished downloads kept on the board; unfinished ones are always kept
+ARCHIVE_LIMIT = 3000  # finished downloads kept for the library after leaving the board
 _PATH = os.path.join(app_data_dir(), "history.json")
 _FIELDS = ("id", "url", "mode", "quality", "playlist", "out_dir", "title", "status", "percent",
            "detail", "filepath", "size_text", "filename", "done_at", "thumb")
 
 
 def load() -> list[tuple[engine.Job, str]]:
-    """(job, badge) for every saved row, oldest first. Unfinished jobs come back as "paused"."""
+    """(job, badge) for every saved board row, oldest first. Unfinished jobs come back as
+    "paused". Downloads kept only for the library are load_all()'s."""
+    return [(job, badge) for job, badge, on_board in load_all() if on_board]
+
+
+def load_all() -> list[tuple[engine.Job, str, bool]]:
+    """(job, badge, on_board) for everything saved, oldest first. on_board False: a finished
+    download that was cleared off the board and is kept for the library."""
     try:
         with open(_PATH, encoding="utf-8") as f:
             saved = json.load(f)
@@ -30,6 +38,8 @@ def load() -> list[tuple[engine.Job, str]]:
         return []
     rows = []
     for d in saved if isinstance(saved, list) else []:
+        if not isinstance(d, dict):
+            continue
         try:
             job = engine.Job(**{k: d[k] for k in _FIELDS if k in d})
         except TypeError:
@@ -39,23 +49,31 @@ def load() -> list[tuple[engine.Job, str]]:
         if not job.finished:
             job.status = "paused"
             job.detail = tr("Stopped at {p}% when VidGrab closed · Resume continues it", p=f"{job.percent:.0f}")
-        rows.append((job, d.get("badge") or ("MP3" if job.mode == "audio" else "MP4")))
+        on_board = d.get("board", True) is not False or not job.finished
+        rows.append((job, d.get("badge") or ("MP3" if job.mode == "audio" else "MP4"), on_board))
     return rows
 
 
-def snapshot(rows) -> list[dict]:
-    """rows: (job, badge) in board order (oldest first) -> what history.json holds.
+def snapshot(rows, archive=()) -> list[dict]:
+    """rows: (job, badge) in board order (oldest first); archive: finished downloads cleared off
+    the board, kept for the library (oldest first) -> what history.json holds.
 
     Cheap (attribute reads): taken on the window's thread, so the jobs are read while nothing
     else changes them; the slow part, the disk, is write()'s."""
     rows = list(rows)
     keep = {id(job) for job, _ in [r for r in rows if r[0].finished][-LIMIT:]}
     out = []
-    for job, badge in rows:
-        if job.finished and id(job) not in keep:
-            continue
+    # library-only entries first: the board's own come after, in board order
+    for job, badge in list(archive)[-ARCHIVE_LIMIT:]:
         d = {k: getattr(job, k) for k in _FIELDS}
         d["badge"] = badge
+        d["board"] = False
+        out.append(d)
+    for job, badge in rows:
+        d = {k: getattr(job, k) for k in _FIELDS}
+        d["badge"] = badge
+        if job.finished and id(job) not in keep:
+            d["board"] = False      # past the board's limit: the library still keeps it
         out.append(d)
     return out
 

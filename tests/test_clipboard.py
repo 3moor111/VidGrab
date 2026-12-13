@@ -85,7 +85,7 @@ def test_the_two_words_it_shows():
 def test_the_code_itself_is_the_thing_you_click():
     assert "class CodeChip" in UI
     assert 'self.entry.bind("<Button-1>", lambda e: self.copy())' in UI
-    assert "CodeChip(box, self.app, self._code(), f)" in UI       # the first-run guide
+    assert "CodeChip(line, self.app, self._code(), f)" in UI      # the first-run guide
     assert "CodeChip(self, app, code, f)" in UI                   # the settings card
     # the digits only: "123 456" pasted into the popup is not a code
     assert "clipboard.copy_text(self.app, digits, select=self._select)" in UI
@@ -111,5 +111,6 @@ def test_the_settings_card_carries_the_same_code_widget():
 
 
 def test_the_copy_button_still_works():
-    assert "self.copy_btn = text_button(box, T(\"Copy code\"), self._copy, f)" in UI
-    assert "if self.chip.winfo_exists() and self.chip.copy():" in UI
+    # the guide's code is copied by clicking it; the folder path and the page have Copy buttons
+    assert "def _copy_btn(self, master, text, label=None):" in UI
+    assert "clipboard.copy_text(" in UI.split("def _copy_btn")[1].split("\n    def ")[0]

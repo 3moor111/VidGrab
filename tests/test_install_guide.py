@@ -18,17 +18,20 @@ UI = (ROOT / "vidgrab" / "ui.py").read_text(encoding="utf-8")
 
 def test_only_browsers_whose_steps_work_are_listed():
     keys = [b["key"] for b in g.BROWSERS]
-    assert keys == ["chrome", "edge", "brave", "opera", "vivaldi", "firefox"]
+    assert keys == ["chrome", "edge", "brave", "opera", "opera_gx", "vivaldi", "yandex", "arc",
+                    "chromium", "firefox"]
     for b in g.BROWSERS:
         if b["family"] == "chromium":
             assert b["page"].endswith("://extensions"), b
+            assert b["dev"] == "Developer mode" and b["load"] == "Load unpacked", b
         else:
             assert b["page"].startswith("about:"), b
 
 
 def test_every_chromium_browser_gets_its_own_address_and_the_same_flow():
     chrome = g.steps("chrome")
-    assert len(chrome) == 5
+    assert len(chrome) == 4                                       # short: four steps
+    assert [s["action"] for s in chrome] == ["path", "page", "", "code"]
     for key in g.chromium_keys():
         assert g.steps(key) == chrome, key                       # one flow, one place to fix it
         assert g.fields_for(key)["page"] == g.BY_KEY[key]["page"]
@@ -45,10 +48,11 @@ def test_firefox_is_told_the_truth_instead_of_being_given_steps():
 
 def test_the_steps_name_the_folder_the_code_and_the_browser_page():
     chrome = " ".join(s["title"] + " " + s["body"] for s in g.steps("chrome"))
-    assert "{folder}" in chrome and "{code}" in chrome and "{page}" in chrome
-    text = " ".join(g.guide_lines("chrome", "123456"))
-    assert "chrome://extensions" in text
-    assert "extension" in text and "123 456" in text
+    assert "{path}" in chrome and "{code}" in chrome and "{name}" in chrome
+    text = " ".join(g.guide_lines("chrome", "123456", r"C:\Users\o\AppData\Roaming\VidGrab\extension"))
+    assert r"C:\Users\o\AppData\Roaming\VidGrab\extension" in text     # the exact folder, to copy
+    assert "Chrome" in text and "123 456" in text
+    assert "zip" not in text.lower()          # the app's zip never had the folder it named
 
 
 def test_every_step_has_arabic_behind_it():
@@ -61,10 +65,13 @@ def test_every_step_has_arabic_behind_it():
                     if re.fullmatch(r"\{[a-z]+\}", text):
                         continue                      # the body is the code or the address itself
                     assert text in i18n.AR, text
-        for text in ("Install the browser extension", "Pairing code", "Copy code", "Copied",
-                     "More browsers", "Got it", "Install guide",
+        for text in ("Install the browser extension", "Copied", "Copy", "Open folder", "Your browser",
+                     "More browsers", "Got it", "Install guide", "Developer mode", "Load unpacked",
+                     "No VidGrab icon? Click the puzzle piece in the toolbar and pin it.",
+                     "Four steps, one time only. Then a download button appears on videos in your browser.",
                      "The code changes when VidGrab closes. A new one comes from Settings.",
-                     "One time setup. The button then appears on any video you point at."):
+                     "This copy of VidGrab doesn't carry the extension. Download it again from the "
+                     "releases page."):
             assert text in i18n.AR, text
     finally:
         i18n.set_language("en")
@@ -87,7 +94,7 @@ def test_a_browser_found_on_this_computer_goes_first():
     assert found == ["chrome", "vivaldi"]
     primary, rest = g.sections(found)
     assert primary == ["chrome", "vivaldi"]
-    assert rest == ["edge", "brave", "opera", "firefox"]
+    assert rest == ["edge", "brave", "opera", "opera_gx", "yandex", "arc", "chromium", "firefox"]
 
 
 def test_nowhere_else_does_it_guess():
@@ -123,9 +130,9 @@ def test_the_window_shows_it_first_run_and_keeps_the_way_back():
     assert "self.app._set(install_guide.SEEN_KEY, True)" in UI
     assert "text_button(f, T(\"Install guide\"), self._show_guide" in UI
     assert "self._guide_if_new" in UI
-    # a card in the window, not a modal: nothing grabs the pointer
+    # a sheet in the window, not a modal: nothing grabs the pointer
     assert "grab_set" not in UI
-    assert "self.place(relx=0.0, rely=0.5" in UI
+    assert "install_guide.ensure_copy(config.app_data_dir())" in UI
 
 
 def test_it_touches_nothing_but_the_paths_it_is_asked_about():
@@ -133,3 +140,26 @@ def test_it_touches_nothing_but_the_paths_it_is_asked_about():
     for net in ("urllib", "requests", "socket", "http.client"):
         assert net not in src, net
     assert "os.path.exists" in src          # the only disk question, and it is injectable
+
+
+def test_the_extension_is_copied_where_the_guide_says_and_kept_up_to_date(tmp_path):
+    src = tmp_path / "src"
+    (src / "icons").mkdir(parents=True)
+    (src / "manifest.json").write_text('{"version": "1"}')
+    (src / "icons" / "a.png").write_bytes(b"png")
+    data = tmp_path / "data"
+    out = g.ensure_copy(str(data), str(src))
+    assert out == g.extension_dir(str(data)) == str(data / "extension")
+    assert (data / "extension" / "icons" / "a.png").read_bytes() == b"png"
+    # same files: left alone; a new version: the same folder gets the new files
+    assert g.ensure_copy(str(data), str(src)) == out
+    (src / "manifest.json").write_text('{"version": "2"}')
+    assert g.ensure_copy(str(data), str(src)) == out
+    assert "2" in (data / "extension" / "manifest.json").read_text()
+    assert g.ensure_copy(str(data), "") == ""
+
+
+def test_the_repo_carries_the_extension_and_the_build_ships_it():
+    assert g.bundled_dir() == str(ROOT / "extension")
+    build = (ROOT / "build.ps1").read_text(encoding="utf-8")
+    assert '--add-data "$root\\extension;extension"' in build

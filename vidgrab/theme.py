@@ -212,6 +212,13 @@ class Animator:
         if self.cancelled:
             return
         now = time.perf_counter()
+        prev = getattr(self, "_prev_tick", None)
+        ticks = getattr(self, "_ticks", 0)
+        if prev is not None and ticks < 4 and now - prev > 0.05:
+            # The opening frames waited on a first paint (a view drawn for the first time):
+            # start the motion from there instead of jumping past most of it.
+            self.t0 += now - prev - motion.FRAME_MS / 1000
+        self._prev_tick, self._ticks = now, ticks + 1
         p = min(1.0, (now - self.t0) * 1000 / self.ms)
         try:
             self.step(self.ease(p))
@@ -224,8 +231,14 @@ class Animator:
                 # its idle callbacks, so a mid-animation cancel still reads the live
                 # size (e.g. _open_stub turning a closing card around from winfo_height()).
                 if p >= 1.0 or not self._flush_first_done:
+                    first = not self._flush_first_done
                     settle(self.widget)
                     self._flush_first_done = True
+                    if first and p < 1.0:
+                        # The clock starts once the first frame is on screen. Painting a big
+                        # view for the first time (the library's rows) can take a few hundred
+                        # ms; counted, it used up the whole motion and the view just appeared.
+                        self.t0 += time.perf_counter() - t1
             if _PROFILE:
                 self._cost = getattr(self, "_cost", [])
                 self._cost.append(((t1 - now) * 1000, (time.perf_counter() - t1) * 1000))
@@ -477,6 +490,35 @@ def icon(name, px, color):
         line((0.50, 0.16), (0.50, 0.62))
         line((0.30, 0.44), (0.50, 0.64), (0.70, 0.44))
         line((0.20, 0.84), (0.80, 0.84))
+    elif name in ("rewind", "forward"):   # player: two arrowheads, back or ahead 10 s
+        for tri in (((0.52, 0.24), (0.52, 0.76), (0.14, 0.50)), ((0.90, 0.24), (0.90, 0.76), (0.52, 0.50))):
+            if name == "forward":
+                tri = tuple((1 - x, y) for x, y in tri)
+            d.polygon(P(*tri), fill=c)
+    elif name == "speed":             # player: a gauge with its needle
+        d.arc((0.10 * S, 0.22 * S, 0.90 * S, 1.02 * S), 180, 360, fill=c, width=lw)
+        line((0.50, 0.62), (0.70, 0.40))
+        d.ellipse((0.42 * S, 0.54 * S, 0.58 * S, 0.70 * S), fill=c)
+    elif name == "subtitles":         # player: a caption box with two lines of text
+        d.rounded_rectangle((0.08 * S, 0.20 * S, 0.92 * S, 0.80 * S), radius=S * 0.12, outline=c, width=lw)
+        line((0.26, 0.44), (0.46, 0.44))
+        line((0.56, 0.44), (0.74, 0.44))
+        line((0.26, 0.60), (0.62, 0.60))
+    elif name == "audio-track":       # player: a musical note
+        d.ellipse((0.16 * S, 0.60 * S, 0.44 * S, 0.84 * S), fill=c)
+        line((0.41, 0.72), (0.41, 0.18), (0.80, 0.30))
+    elif name == "settings":          # player: a gear
+        import math
+        cx = cy = 0.5 * S
+        rim = []
+        for k in range(16):           # 8 teeth: outer and inner radius by turns
+            a = (k / 16) * 2 * math.pi
+            r = 0.46 if k % 2 == 0 else 0.34
+            for da in (-0.14, 0.14):
+                rim.append((cx + r * S * math.cos(a + da), cy + r * S * math.sin(a + da)))
+        d.polygon(rim, fill=c)
+        hole = 0.15 * S
+        d.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=(0, 0, 0, 0))
     img = img.resize((px * _SS, px * _SS), Image.LANCZOS)
     _cache[key] = img
     return img

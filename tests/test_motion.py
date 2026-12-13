@@ -157,9 +157,13 @@ def test_animator_and_colorfade_accept_names():
 
 def test_player_has_audio_picker_and_key_map_and_arabic_for_both():
     pv, ar = _src("preview.py"), _src("i18n.py")
-    assert "track_list" in pv and "_pick_audio" in pv and "self.keys = Chip(" in pv
+    assert "track_list" in pv and "_pick_audio" in pv
     assert "len(tracks) < 2" in pv                      # no picker when there is no choice
-    for word in ("Audio", "Play / pause", "Fullscreen", "Off", "Mute"):
+    # the keys are on each control's tip now, not in a "?" menu of their own
+    for key in ("(Space)", "(M)", "(F)", "(Esc)"):
+        assert key in pv, key
+    for word in ("Audio", "Play / pause", "Fullscreen", "Off", "Mute", "Picture shape",
+                 "Playback speed", "Back 10 seconds", "Forward 10 seconds", "Original shape"):
         assert '"%s":' % word in ar, word
 
 
