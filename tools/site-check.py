@@ -157,9 +157,28 @@ def preview(url, settings, info):
                "split_audio": bool(src.get("audio"))}
         if src.get("relay") and str(v.get("url", "")).startswith("http"):
             out["asked_with"] = which_headers(v["url"], src["headers"])
+            out["fresh_look"] = fresh_look(url, settings)
         return out
     finally:
         p.close()
+
+
+def fresh_look(url, settings):
+    """A new look at the page, its stream asked for straight away: tells a link that is only good
+    once, or for a few seconds, from one the host refuses whatever is sent."""
+    from curl_cffi import requests as creq
+    engine._cache_drop(engine._cache_key(url, settings.get("playlist"), settings))
+    t0 = time.monotonic()
+    engine.probe(url, settings)
+    srcs = player.sources(engine.cached_info(url, settings) or {})
+    if not srcs:
+        return "no source"
+    src = srcs[player.default_source(srcs)]
+    h = {k: v for k, v in src["headers"].items() if k.lower() in ("referer", "origin", "cookie")}
+    took = round(time.monotonic() - t0, 1)
+    first = creq.get(src["video"]["url"], headers=h, impersonate="chrome", timeout=15).status_code
+    second = creq.get(src["video"]["url"], headers=h, impersonate="chrome", timeout=15).status_code
+    return {"probe_secs": took, "first": first, "second": second}
 
 
 def which_headers(url, headers):
