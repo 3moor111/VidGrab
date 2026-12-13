@@ -1417,6 +1417,30 @@ const VG = (() => {
     await step("library-close", () => closeLibrary());
     await step("update-card", () => recv([["update", { state: "found", version: "9.9.9", notes: ["smoke"], show: true }]]));
     hideUpdate();
+    async function playCheck(tag) {
+      const p = { opened: false, states: [] };
+      await step(tag + "-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
+      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) { await wait(250); }
+      p.states.push(state.player.state);
+      const pos0 = state.player.pos, st0 = await call("player_stats");
+      await step(tag + "-playing", () => wait(2000), 0);
+      p.advanced = state.player.pos - pos0;
+      const st1 = await call("player_stats");
+      if (st0 && st1) p.stats = { dropped: (st1.frame_drop_count || 0) - (st0.frame_drop_count || 0),
+        decoder_dropped: (st1.decoder_frame_drop_count || 0) - (st0.decoder_frame_drop_count || 0),
+        late: (st1.vo_delayed_frame_count || 0) - (st0.vo_delayed_frame_count || 0),
+        display_fps: st1.estimated_display_fps, video_fps: st1.container_fps };
+      p.dur = state.player.dur;
+      const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
+      await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
+      menu.close();
+      await step(tag + "-leave-theater", () => leaveTheater(), 600);
+      p.states.push(state.player.state);
+      return p;
+    }
+    // the player alone first, then again under load below: mpv's dropped-frame count only
+    // means something next to the same clip on the same machine with nothing else going on
+    if (B.smoke_video) out.player = await playCheck("player");
     // The same again with a window the way a long-used copy looks: 300 finished videos with
     // pictures, a long board and 6 downloads moving at the engine's own pace.
     if (await call("smoke_load", 300, 40, 6, 30)) {
@@ -1436,27 +1460,7 @@ const VG = (() => {
       await step("load-library-close", () => closeLibrary());
       out.library = { refreshes: libStats.n, worst_ms: libStats.worst, rows: $$(".libitem").length };
     }
-    if (B.smoke_video) {
-      const p = { opened: false, states: [] };
-      await step("player-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
-      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) { await wait(250); }
-      p.states.push(state.player.state);
-      const pos0 = state.player.pos, st0 = await call("player_stats");
-      await step("player-playing", () => wait(2000), 0);
-      p.advanced = state.player.pos - pos0;
-      const st1 = await call("player_stats");
-      if (st0 && st1) p.stats = { dropped: (st1.frame_drop_count || 0) - (st0.frame_drop_count || 0),
-        decoder_dropped: (st1.decoder_frame_drop_count || 0) - (st0.decoder_frame_drop_count || 0),
-        late: (st1.vo_delayed_frame_count || 0) - (st0.vo_delayed_frame_count || 0),
-        display_fps: st1.estimated_display_fps, video_fps: st1.container_fps };
-      p.dur = state.player.dur;
-      const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
-      await step("player-overlay-menu", () => $("#pspeed").click(), 500);
-      menu.close();
-      await step("player-leave-theater", () => leaveTheater(), 600);
-      p.states.push(state.player.state);
-      out.player = p;
-    }
+    if (B.smoke_video && out.library) out.player_load = await playCheck("load-player");
     rec = false;
     call("smoke_report", out);
   }
