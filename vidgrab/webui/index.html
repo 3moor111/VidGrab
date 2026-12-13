@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' file:; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:; script-src 'self' file:; connect-src 'none'">
+<title>VidGrab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="booting">
+<!-- launch intro: the mark, then it rolls away once the window has drawn behind it -->
+<div id="intro" aria-hidden="true"><div class="intro-mark"><svg class="mark" viewBox="0 0 1 1"><use href="#i-mark"/></svg></div></div>
+
+<header id="top">
+  <div class="brand"><svg class="mark" viewBox="0 0 1 1"><use href="#i-mark"/></svg><span class="wordmark">VidGrab</span><span id="testbadge" class="testbadge" hidden>TEST</span></div>
+  <nav id="tabs" role="tablist">
+    <button class="tab" role="tab" data-view="download" data-t="Download">Download</button>
+    <button class="tab" role="tab" data-view="lab" data-t="Audio lab">Audio lab</button>
+    <button class="tab" role="tab" data-view="settings" data-t="Settings">Settings</button>
+    <span id="tabline"></span>
+  </nav>
+</header>
+
+<main id="views">
+  <!-- ================================================================ Download -->
+  <section class="view" id="v-download" data-view="download">
+    <div class="downpane">
+      <div class="pass" id="pass">
+        <div class="seg seg-link">
+          <label class="seglabel" data-t="LINK">LINK</label>
+          <div class="field" id="linkfield">
+            <input id="link" type="text" dir="ltr" autocomplete="off" spellcheck="false" data-ph="Paste a video link, or several">
+            <button class="clearx" id="linkclear" hidden aria-label="Clear"><svg><use href="#i-x"/></svg></button>
+            <button class="textbtn" id="paste" data-t="Paste">Paste</button>
+          </div>
+        </div>
+        <div class="seg">
+          <label class="seglabel" data-t="FORMAT">FORMAT</label>
+          <div class="toggle" id="format"><span class="thumb"></span><button data-v="video" data-t="MP4 video">MP4 video</button><button data-v="audio" data-t="MP3 audio">MP3 audio</button></div>
+        </div>
+        <div class="seg">
+          <label class="seglabel" data-t="QUALITY">QUALITY</label>
+          <button class="select" id="quality"><span class="val"></span><svg class="chev"><use href="#i-chev"/></svg></button>
+        </div>
+        <div class="seg seg-pl">
+          <label class="seglabel" data-t="PLAYLIST">PLAYLIST</label>
+          <label class="check"><input type="checkbox" id="playlist"><span class="box"><svg><use href="#i-check"/></svg></span><span data-t="Whole playlist">Whole playlist</span></label>
+        </div>
+        <button class="action" id="download"><span class="lbl" data-t="Download">Download</span></button>
+      </div>
+
+      <!-- the file name, only for exactly one link -->
+      <div class="namebox" id="namebox">
+        <div class="namebox-in">
+          <label class="seglabel" data-t="File name">File name</label>
+          <input id="fname" type="text" dir="auto" autocomplete="off" spellcheck="false" data-ph="Named after the video">
+        </div>
+      </div>
+
+      <!-- the preview card -->
+      <div class="stubwrap" id="stubwrap">
+        <div class="stub" id="stub">
+          <div class="stub-media" id="stubmedia">
+            <div class="poster" id="poster"><img id="posterimg" alt=""><div class="spinner"></div>
+              <button class="playbadge" id="watch2" aria-label="Watch preview"><svg><use href="#i-play"/></svg></button>
+            </div>
+            <div class="playerhost" id="inlinehost"></div>
+          </div>
+          <div class="stub-text">
+            <div class="stub-title" id="stubtitle"></div>
+            <div class="stub-meta" id="stubmeta"></div>
+            <div class="stub-details" id="stubdetails"></div>
+            <div class="stub-actions"><button class="btn" id="watch" data-t="Watch preview">Watch preview</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="saveline">
+        <span class="steel" data-t="Saving to">Saving to</span> <span id="dirlbl" class="path"></span>
+        <button class="textbtn" id="changedir" data-t="Change">Change</button>
+        <button class="textbtn" id="opendir" data-t="Open folder">Open folder</button>
+      </div>
+
+      <div class="boardhead">
+        <span class="label" data-t="DEPARTURES">DEPARTURES</span>
+        <span id="counts" class="steel small"></span>
+        <span class="grow"></span>
+        <button class="textbtn" id="clearfin" data-t="Clear finished">Clear finished</button>
+        <button class="textbtn" id="openlib" data-t="Library">Library</button>
+      </div>
+      <div class="board" id="board">
+        <div class="cols"><span class="c-no" data-t="NO.">NO.</span><span class="c-title" data-t="TITLE">TITLE</span><span class="c-status" data-t="STATUS">STATUS</span><span class="c-size" data-t="SIZE">SIZE</span><span class="c-act" data-t="ACTIONS">ACTIONS</span></div>
+        <div class="rows" id="rows"></div>
+        <div class="empty" id="boardempty">
+          <div class="empty-title" data-t="Nothing on the board yet">Nothing on the board yet</div>
+          <div class="empty-body" data-t="Paste a link above and press Download. Ctrl+V then Enter is the fastest way.">Paste a link above and press Download. Ctrl+V then Enter is the fastest way.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- the library slides over the download page -->
+    <div class="library" id="library" aria-hidden="true">
+      <div class="libhead">
+        <button class="textbtn back" id="libback"><svg class="flipx"><use href="#i-back"/></svg><span data-t="Back">Back</span></button>
+        <span class="libtitle" data-t="Library">Library</span>
+        <span class="steel small" id="libcounts"></span>
+      </div>
+      <div class="libbar">
+        <div class="field grow"><input id="libsearch" dir="auto" type="search" autocomplete="off" spellcheck="false" data-ph="Search by name or site"></div>
+        <button class="select" id="libkind"><span class="val"></span><svg class="chev"><use href="#i-chev"/></svg></button>
+        <button class="select" id="libstate"><span class="val"></span><svg class="chev"><use href="#i-chev"/></svg></button>
+        <button class="select" id="libsort"><span class="val"></span><svg class="chev"><use href="#i-chev"/></svg></button>
+      </div>
+      <div class="liblist" id="liblist"></div>
+    </div>
+  </section>
+
+  <!-- ================================================================ Audio lab -->
+  <section class="view" id="v-lab" data-view="lab">
+    <div class="lab scroll" id="lab">
+      <div class="labgrid">
+        <div class="labmain">
+          <div class="lab-sec"><div class="label" data-t="FILE">FILE</div>
+            <div class="filetile" id="filetile">
+              <div class="file-empty" id="fileempty">
+                <svg class="bigicon"><use href="#i-wave"/></svg>
+                <div class="h" data-t="Choose an audio or video file">Choose an audio or video file</div>
+                <div class="steel small" data-t="MP3, M4A, WAV, FLAC, MP4, MKV and more. Nothing is changed in the original.">MP3, M4A, WAV, FLAC, MP4, MKV and more. Nothing is changed in the original.</div>
+                <button class="btn" id="labchoose" data-t="Choose a file…">Choose a file…</button>
+              </div>
+              <div class="file-full" id="filefull" hidden>
+                <svg class="disc"><use href="#i-wave"/></svg>
+                <div class="file-text"><div class="file-name" id="filename"></div><div class="steel small" id="filefacts"></div></div>
+                <button class="textbtn" id="labplay" data-t="Play">Play</button>
+                <button class="textbtn" id="labchange" data-t="Change">Change</button>
+                <button class="iconbtn" id="labremove" aria-label="Remove"><svg><use href="#i-x"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="lab-sec"><div class="label" data-t="TOOL">TOOL</div>
+            <div class="tools" id="tools">
+              <button class="tooltile" data-mode="Split"><svg><use href="#i-split"/></svg><b data-t="Split">Split</b><span data-t="Cut it into parts, without losing quality.">Cut it into parts, without losing quality.</span></button>
+              <button class="tooltile" data-mode="Compress"><svg><use href="#i-compress"/></svg><b data-t="Compress">Compress</b><span data-t="Make it smaller, for sharing or a phone.">Make it smaller, for sharing or a phone.</span></button>
+              <button class="tooltile" data-mode="Convert"><svg><use href="#i-convert"/></svg><b data-t="Convert">Convert</b><span data-t="The sound only, in the format you pick.">The sound only, in the format you pick.</span></button>
+            </div>
+          </div>
+          <div class="toolbodies">
+            <div class="toolbody" data-mode="Split">
+              <div class="lab-sec"><div class="label" data-t="HOW">HOW</div>
+                <div class="toggle" id="splithow"><span class="thumb"></span><button data-v="parts" data-t="Equal parts">Equal parts</button><button data-v="every" data-t="By length">By length</button></div></div>
+              <div class="lab-sec" id="partsec"><div class="label" id="partslabel" data-t="NUMBER OF PARTS">NUMBER OF PARTS</div><div class="chips" id="partchips"></div></div>
+              <div class="lab-sec"><div class="label" id="planlabel"></div><div class="partsgrid" id="partsgrid"></div><div class="steel small" id="splitnote"></div></div>
+            </div>
+            <div class="toolbody" data-mode="Compress">
+              <div class="lab-sec"><div class="label" data-t="SIZE">SIZE</div><div class="leveltiles" id="levels"></div>
+                <div class="steel small" data-t="A file that is already small is not made bigger. Lossless files (WAV, FLAC) become M4A.">A file that is already small is not made bigger. Lossless files (WAV, FLAC) become M4A.</div></div>
+            </div>
+            <div class="toolbody" data-mode="Convert">
+              <div class="lab-sec"><div class="label" data-t="FORMAT">FORMAT</div><div class="fmttiles" id="fmts"></div></div>
+              <div class="lab-sec"><div class="label" data-t="QUALITY">QUALITY</div><div class="chips" id="kbpschips"></div><div class="steel small" id="kbpsnote"></div></div>
+            </div>
+          </div>
+          <div class="lab-sec"><div class="label" data-t="SAVE TO">SAVE TO</div>
+            <div class="saveto"><span id="labout"></span><button class="textbtn" id="laboutchange" data-t="Change">Change</button><button class="textbtn" id="laboutreset" data-t="Next to the original">Next to the original</button></div>
+          </div>
+          <div class="labgo">
+            <button class="action wide" id="labgo"><span class="lbl"></span></button>
+            <div class="labprog" id="labprog"><div class="bar"><i></i></div><span id="labstatus" class="small"></span></div>
+          </div>
+        </div>
+        <aside class="sessions">
+          <div class="sesshead"><span class="label" id="sesslabel"></span><span class="grow"></span><button class="textbtn" id="sessclear" data-t="Clear list">Clear list</button></div>
+          <div id="sesslist"></div>
+          <div class="empty paper" id="sessempty"><div class="empty-title" data-t="Nothing here yet">Nothing here yet</div><div class="steel" data-t="Every split, compress and convert shows up here, with its files.">Every split, compress and convert shows up here, with its files.</div></div>
+          <button class="textbtn" id="sessmore" data-t="Show older" hidden>Show older</button>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ Settings -->
+  <section class="view" id="v-settings" data-view="settings">
+    <div class="scroll"><div class="settingspanel" id="settings"></div><div class="about steel small" id="about"></div></div>
+  </section>
+</main>
+
+<!-- the player: one element, moved between the preview card and the full window -->
+<div class="player" id="player">
+  <div class="stage" id="stage"><img id="still" alt=""><div class="stagemsg" id="stagemsg"></div><div class="spinner" id="stagespin"></div></div>
+  <div class="chrome" id="chrome">
+    <div class="seek" id="seek"><div class="track"><i class="buf"></i><i class="played"></i></div><span class="knob"></span><span class="tip" id="seektip"></span></div>
+    <div class="ctl">
+      <button class="pbtn playbtn" id="pplay" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+      <button class="pbtn" id="pback" aria-label="Back 10 seconds"><svg><use href="#i-back10"/></svg></button>
+      <button class="pbtn" id="pfwd" aria-label="Forward 10 seconds"><svg><use href="#i-fwd10"/></svg></button>
+      <span class="ptime" id="ptime">0:00 / 0:00</span>
+      <span class="pstate" id="pstate"></span>
+      <span class="grow"></span>
+      <button class="pbtn" id="pmute" aria-label="Mute"><svg><use href="#i-vol"/></svg></button>
+      <div class="vol" id="pvol"><div class="track"><i></i></div><span class="knob"></span></div>
+      <button class="chip" id="pspeed">1×</button>
+      <button class="chip" id="pquality"></button>
+      <button class="pbtn" id="pgear" aria-label="More"><svg><use href="#i-gear"/></svg></button>
+      <button class="pbtn" id="pfull" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+      <button class="pbtn" id="pclose" aria-label="Close" hidden><svg><use href="#i-x"/></svg></button>
+    </div>
+  </div>
+</div>
+<div class="theater" id="theater"><div class="playerhost" id="theaterhost"></div></div>
+
+<!-- cards and sheets over the window -->
+<div class="updatecard" id="updatecard" role="dialog"></div>
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="welcome" role="dialog"></div>
+<div class="sheet guide" id="guide" role="dialog"></div>
+<div class="sheet dialog" id="dialog" role="alertdialog"></div>
+<div class="menu" id="menu" role="listbox"></div>
+<div class="toast" id="toast"></div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mark" viewBox="0 0 1 1"><rect width="1" height="1" rx="0.22" fill="#F5C400"/><path d="M0.24 0.17H0.76L0.5 0.62Z" fill="#101214"/><rect x="0.24" y="0.72" width="0.52" height="0.10" fill="#101214"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.1-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/><path d="M4 4v4.5h4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-back10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l-3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed" font-weight="600">10</text></symbol>
+  <symbol id="i-fwd10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 0 6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed" font-weight="600">10</text></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M17.8 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-unfull" viewBox="0 0 24 24"><path d="M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h1.5M6.5 8v8M10 5v14M13.5 9v6M17 6.5v11M20.5 10.5v3" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="7" width="7.5" height="10" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><rect x="13.5" y="7" width="7.5" height="10" rx="2" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+  <symbol id="i-compress" viewBox="0 0 24 24"><path d="M12 3v6M9 6.5l3 3 3-3M12 21v-6M9 17.5l3-3 3 3M4 12h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-convert" viewBox="0 0 24 24"><path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" stroke="currentColor" stroke-width="2" fill="none"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a1 1 0 0 1 1-1h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h-1.5a2 2 0 1 0 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1h4z" stroke="currentColor" stroke-width="1.8" fill="none"/></symbol>
+</svg>
+<script src="app.js"></script>
+</body>
+</html>

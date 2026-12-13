@@ -1,0 +1,1326 @@
+/* VidGrab's window. Plain JavaScript, no framework, no build step.
+ *
+ * Python (vidgrab/webapp.py) does all the work; this file only draws. Calls go to
+ * window.pywebview.api.<name>(...) and return promises; news comes back through VG.recv(),
+ * a batch at a time. Motion is CSS: JavaScript only flips classes and writes transforms,
+ * so the browser's compositor runs every animation on the GPU at the display's rate.
+ */
+"use strict";
+
+const VG = (() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const URL_RE = /https?:\/\/\S+?(?=https?:\/\/|\s|$)/g;
+
+  let api = null;
+  let B = null;                 // what boot() returned
+  let S = {};                   // settings
+  let STR = {};                 // translations (empty in English)
+  const state = {
+    view: "download", mode: "video", qual: null, quals: { video: [], audio: [], real: false },
+    token: 0, previewUrl: null, autoName: "", nameTouched: false, playable: false, poster: "",
+    rows: new Map(), libOpen: false, libFilter: { text: "", kind: "all", state: "all", sort: "newest" }, libLimit: 40,
+    player: { open: false, where: null, state: "idle", dur: 0, pos: 0, labels: [], index: 0, subs: [], audio: [], fit: "-1", speed: 1, theater: false, file: false },
+    update: null, lab: null, still: false,
+  };
+
+  // ------------------------------------------------------------------ words
+  function t(key, vars) {
+    let s = (STR && STR[key]) || key;
+    if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+    return s;
+  }
+  function translateDom(root = document) {
+    $$("[data-t]", root).forEach(e => { e.textContent = t(e.dataset.t); });
+    $$("[data-ph]", root).forEach(e => { e.placeholder = t(e.dataset.ph); });
+  }
+
+  // ------------------------------------------------------------------ calls to Python
+  function call(name, ...args) {
+    const fn = api && api[name];
+    if (!fn) return Promise.reject(new Error("no api." + name));
+    return fn(...args).catch(err => { report(name + ": " + (err && (err.stack || err.message) || err)); throw err; });
+  }
+  function report(text) { try { api && api.log_error(String(text)); } catch (e) { /* the page is closing */ } console.error(text); }
+  window.addEventListener("error", e => report((e.error && e.error.stack) || e.message));
+  window.addEventListener("unhandledrejection", e => report("unhandled: " + ((e.reason && (e.reason.stack || e.reason.message)) || e.reason)));
+
+  // ------------------------------------------------------------------ helpers
+  const rtl = () => document.documentElement.dir === "rtl";
+  function fmtTime(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`;
+  }
+  function urls(text) { return (String(text || "").match(URL_RE) || []); }
+  let toastTimer = 0;
+  function toast(text, ms = 2200) {
+    const e = $("#toast"); e.textContent = text; e.classList.add("on");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), ms);
+  }
+  function copyText(text) {
+    const done = () => toast(t("Copied"));
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => { legacyCopy(text); done(); });
+    } else { legacyCopy(text); done(); }
+  }
+  function legacyCopy(text) {
+    const ta = el("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+  }
+  function setLabel(btn, text) {            // the Download button's word swaps with a small slide
+    const l = btn.querySelector(".lbl"); if (!l || l.textContent === text) return;
+    l.classList.add("swap");
+    setTimeout(() => { l.textContent = text; l.classList.remove("swap"); }, state.still ? 0 : 150);
+  }
+
+  // ------------------------------------------------------------------ appearance and motion
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function applyAppearance() {
+    const a = S.appearance || "System";
+    const dark = a === "Dark" || (a !== "Light" && (darkQuery.matches || (B && B.system_dark && !darkQuery.media)));
+    document.documentElement.classList.toggle("dark", !!dark);
+    call("titlebar", !!dark).catch(() => {});
+  }
+  function applyMotion() {
+    const pref = S.animations || "auto";
+    state.still = pref === "off" || (pref === "auto" && motionQuery.matches);
+    document.documentElement.classList.toggle("still", state.still);
+  }
+  darkQuery.addEventListener("change", applyAppearance);
+  motionQuery.addEventListener("change", applyMotion);
+
+  // ------------------------------------------------------------------ tabs and views
+  function moveTabLine() {
+    const on = $(`.tab[data-view="${state.view}"]`), line = $("#tabline"), nav = $("#tabs");
+    if (!on) return;
+    const r = on.getBoundingClientRect(), n = nav.getBoundingClientRect();
+    const w = r.width - 24, x = r.left - n.left + 12;
+    line.style.width = "10px";
+    line.style.transform = `translateX(${x}px) scaleX(${w / 10})`;
+  }
+  function show(view) {
+    if (view === state.view && $(`#v-${view}`).classList.contains("on")) return;
+    if (state.player.open && !state.player.theater && view !== "download") playerPause();
+    state.view = view;
+    $$(".view").forEach(v => v.classList.toggle("on", v.dataset.view === view));
+    $$(".tab").forEach(b => { b.classList.toggle("on", b.dataset.view === view); b.setAttribute("aria-selected", b.dataset.view === view); });
+    moveTabLine();
+    stage.sync(true);
+    if (view === "lab") lab.onShow();
+  }
+
+  // ------------------------------------------------------------------ menus (Select, player chips)
+  const menu = (() => {
+    const m = $("#menu"); let owner = null, onPick = null, items = [], kb = -1;
+    function close() { if (!owner) return; m.classList.remove("on"); owner.setAttribute("aria-expanded", "false"); owner = null; onPick = null; stage.sync(); }
+    function open(btn, list, current, pick, opts = {}) {
+      if (owner === btn) { close(); return; }
+      close();
+      owner = btn; onPick = pick; items = []; kb = -1;
+      m.textContent = ""; m.classList.toggle("dark-menu", !!opts.dark);
+      for (const it of list) {
+        if (it.head) { m.appendChild(el("div", "mh", it.head)); continue; }
+        const b = el("button"); b.type = "button";
+        b.innerHTML = '<svg class="tick"><use href="#i-check"/></svg>';
+        b.appendChild(el("span", null, it.label));
+        if (it.disabled) b.disabled = true;
+        if (String(it.value) === String(current) && (it.group || null) === (opts.group || it.group || null)) b.classList.add("on");
+        if (it.on) b.classList.add("on");
+        b.addEventListener("click", ev => { ev.stopPropagation(); const f = onPick; close(); f && f(it.value, it); });
+        m.appendChild(b); items.push(b);
+      }
+      const r = btn.getBoundingClientRect();
+      m.style.minWidth = Math.max(160, r.width) + "px";
+      m.classList.add("on"); m.classList.remove("up");
+      const h = m.offsetHeight, w = m.offsetWidth;
+      let top = r.bottom + 6, up = false;
+      if (top + h > innerHeight - 8 || opts.up) { top = r.top - h - 6; up = true; }
+      let left = rtl() ? r.right - w : r.left;
+      left = Math.max(8, Math.min(left, innerWidth - w - 8));
+      m.style.top = Math.max(8, top) + "px"; m.style.left = left + "px";
+      m.classList.toggle("up", up);
+      btn.setAttribute("aria-expanded", "true");
+      const on = items.find(b => b.classList.contains("on")); if (on) on.scrollIntoView({ block: "nearest" });
+      stage.sync();
+    }
+    document.addEventListener("pointerdown", e => { if (owner && !m.contains(e.target) && !owner.contains(e.target)) close(); }, true);
+    document.addEventListener("keydown", e => {
+      if (!owner) return;
+      if (e.key === "Escape") { close(); e.stopPropagation(); e.preventDefault(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        kb = (kb + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items.forEach((b, i) => b.classList.toggle("kb", i === kb)); items[kb].scrollIntoView({ block: "nearest" });
+        e.preventDefault(); e.stopPropagation();
+      } else if (e.key === "Enter" && kb >= 0) { items[kb].click(); e.preventDefault(); e.stopPropagation(); }
+    }, true);
+    window.addEventListener("resize", close);
+    return { open, close, get el() { return m; }, get isOpen() { return !!owner; } };
+  })();
+
+  function selectBox(btn, getList, getValue, onChange) {
+    const draw = () => { const v = getValue(); const it = getList().find(x => String(x.value) === String(v)); btn.querySelector(".val").textContent = it ? it.label : (getList()[0] || {}).label || ""; };
+    btn.addEventListener("click", () => menu.open(btn, getList(), getValue(), v => { onChange(v); draw(); }));
+    draw();
+    return draw;
+  }
+
+  function toggle(host, value, onChange) {
+    const thumb = host.querySelector(".thumb"), btns = $$("button", host);
+    const place = (v, instant) => {
+      btns.forEach(b => b.classList.toggle("on", b.dataset.v === v));
+      const on = btns.find(b => b.dataset.v === v); if (!on) return;
+      if (instant) thumb.style.transition = "none";
+      thumb.style.width = on.offsetWidth + "px";
+      thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+      if (instant) { thumb.offsetWidth; thumb.style.transition = ""; }
+    };
+    btns.forEach(b => b.addEventListener("click", () => { if (b.classList.contains("on")) return; place(b.dataset.v); onChange(b.dataset.v); }));
+    requestAnimationFrame(() => place(value, true));
+    return place;
+  }
+
+  // ------------------------------------------------------------------ sheets (dialog, welcome, guide)
+  const sheets = [];
+  function openSheet(e) { if (!sheets.includes(e)) sheets.push(e); e.classList.add("on"); $("#scrim").classList.add("on"); stage.sync(); }
+  function closeSheet(e) {
+    e.classList.remove("on"); const i = sheets.indexOf(e); if (i >= 0) sheets.splice(i, 1);
+    if (!sheets.length) $("#scrim").classList.remove("on");
+    stage.sync();
+  }
+  function confirmBox(title, body, ok, cancel, opts = {}) {
+    return new Promise(resolve => {
+      const d = $("#dialog"); d.textContent = "";
+      const b = el("div", "sh-body"); b.appendChild(el("h2", null, title));
+      if (opts.code) b.appendChild(el("div", "code", opts.code));
+      for (const p of [].concat(body || [])) if (p) b.appendChild(el("p", null, p));
+      const f = el("div", "sh-foot");
+      const done = v => { closeSheet(d); document.removeEventListener("keydown", key, true); resolve(v); };
+      if (opts.extra) { const x = el("button", "textbtn lead", opts.extra.label); x.onclick = () => opts.extra.run(); f.appendChild(x); }
+      if (cancel) { const c = el("button", "btn", cancel); c.onclick = () => done(false); f.appendChild(c); }
+      const o = el("button", "btn primary", ok); o.onclick = () => done(true); f.appendChild(o);
+      d.append(b, f);
+      const key = e => { if (e.key === "Escape") { done(null); e.stopPropagation(); } };   // null: dismissed
+      document.addEventListener("keydown", key, true);
+      openSheet(d); setTimeout(() => o.focus(), 30);
+    });
+  }
+
+  // ================================================================== DOWNLOAD PAGE
+  const linkEl = $("#link"), nameEl = $("#fname");
+
+  function qualityList() {
+    const raw = state.mode === "video" ? state.quals.video : state.quals.audio;
+    return raw.map(([label, value]) => ({ label, value }));
+  }
+  function pickQuality() {               // the saved choice is a ceiling: best real quality at or under it
+    const items = qualityList(); if (!items.length) return;
+    const pref = String(state.mode === "video" ? S.video_quality : S.audio_bitrate) || "";
+    const m = pref.match(/\d+/); const cap = m ? parseInt(m[0], 10) : 0;
+    let it = items[0];
+    if (cap) { const fits = items.filter(x => x.value && x.value <= cap); it = fits[0] || items[items.length - 1]; }
+    state.qual = it.value;
+    drawQuality();
+  }
+  let drawQuality = () => {};
+  function qualityValue() {
+    const items = qualityList();
+    const v = state.qual;
+    if (state.mode === "video") return (!v || (items[0] && v === items[0].value)) ? "best" : String(v);
+    return String(v || 320);
+  }
+  function setQualities(q) { state.quals = q; pickQuality(); }
+
+  function syncLinkUi() {
+    const list = urls(linkEl.value);
+    $("#linkclear").hidden = !linkEl.value;
+    $("#namebox").classList.toggle("on", list.length === 1);
+    return list;
+  }
+  function onLinkChanged() {
+    const list = syncLinkUi();
+    if (!list.length) { if (state.previewUrl) forgetPreview(); return; }
+    if (list.length > 1) { if (state.previewUrl) forgetPreview(); return; }
+    if (state.previewUrl && list[0] !== state.previewUrl) forgetPreview(false);
+  }
+  function maybePreview() {
+    const list = syncLinkUi();
+    if (list.length !== 1 || list[0] === state.previewUrl) return;
+    preview(list[0]);
+  }
+  function preview(url) {
+    state.previewUrl = url; state.autoName = ""; state.playable = false;
+    if (!state.nameTouched) nameEl.value = "";
+    playerClose();
+    const stub = $("#stub");
+    stub.className = "stub loading";
+    $("#posterimg").classList.remove("on"); $("#posterimg").removeAttribute("src");
+    $("#stubtitle").textContent = t("Checking the link…"); $("#stubmeta").textContent = ""; $("#stubdetails").textContent = "";
+    $("#stubwrap").classList.add("on");
+    state.token = -1;
+    call("probe", url, $("#playlist").checked).then(tok => {
+      if (state.previewUrl !== url) return;
+      state.token = tok;
+      const early = early_.get(tok); early_.clear();     // an answer can beat the call's own return
+      if (early) early.forEach(([fn, d]) => fn(d));
+    });
+  }
+  function forgetPreview(clearName = true) {
+    state.previewUrl = null; state.token = -2; state.playable = false; state.autoName = "";
+    playerClose();
+    $("#stubwrap").classList.remove("on");
+    if (clearName) { nameEl.value = ""; state.nameTouched = false; }
+    call("forget_preview").then(setQualities);
+  }
+  const early_ = new Map();
+  function stash(fn, d) {
+    if (state.token !== -1) return false;
+    if (!early_.has(d.token)) early_.set(d.token, []);
+    early_.get(d.token).push([fn, d]);
+    return true;
+  }
+  function onPreview(d) {
+    if (d.token !== state.token) { stash(onPreview, d); return; }
+    const stub = $("#stub");
+    stub.classList.remove("loading");
+    stub.classList.toggle("error", !d.ok);
+    $("#stubtitle").textContent = d.title || "";
+    $("#stubmeta").textContent = d.meta || ""; $("#stubdetails").textContent = d.details || "";
+    if (!d.ok) { call("qualities").then(setQualities); return; }
+    state.playable = !!d.playable;
+    stub.classList.toggle("playable", state.playable);
+    setQualities(d.qualities);
+    if (d.name && (!state.nameTouched || !nameEl.value)) {
+      state.autoName = d.name; nameEl.value = d.name; state.nameTouched = false;
+      nameEl.setSelectionRange(0, 0); nameEl.scrollLeft = 0;   // the start of the name shows
+    }
+  }
+  function onPreviewThumb(d) {
+    if (d.token !== state.token) { stash(onPreviewThumb, d); return; }
+    const img = $("#posterimg"); state.poster = d.src;
+    img.onload = () => img.classList.add("on"); img.src = d.src;
+  }
+
+  let noteTimer = 0;
+  function flashLink() { const f = $("#linkfield"); f.classList.add("flash"); setTimeout(() => f.classList.remove("flash"), 900); linkEl.focus(); }
+  function startDownload() {
+    const text = linkEl.value;
+    if (!urls(text).length) { flashLink(); return; }
+    let name = nameEl.value.trim();
+    if (name === state.autoName) name = "";
+    call("download", text, state.mode, qualityValue(), $("#playlist").checked, name).then(r => {
+      if (!r.ok) {
+        flashLink();
+        if (r.bad) {
+          state.previewUrl = null;
+          const stub = $("#stub"); stub.className = "stub error";
+          $("#stubtitle").textContent = t("That doesn't look like a video link"); $("#stubmeta").textContent = r.bad; $("#stubdetails").textContent = "";
+          $("#stubwrap").classList.add("on");
+        }
+        return;
+      }
+      if (r.clear) { linkEl.value = ""; nameEl.value = ""; state.nameTouched = false; onLinkChanged(); return; }
+      if (r.note) {
+        const btn = $("#download"); setLabel(btn, r.note);
+        clearTimeout(noteTimer); noteTimer = setTimeout(() => setLabel(btn, t("Download")), 1600);
+      }
+    });
+  }
+
+  function initDownload() {
+    linkEl.addEventListener("input", onLinkChanged);
+    linkEl.addEventListener("blur", maybePreview);
+    linkEl.addEventListener("paste", () => setTimeout(maybePreview, 0));
+    linkEl.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); maybePreview(); startDownload(); } });
+    nameEl.addEventListener("input", () => { state.nameTouched = true; });
+    nameEl.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); startDownload(); } });
+    $("#linkclear").addEventListener("click", () => { linkEl.value = ""; onLinkChanged(); linkEl.focus(); });
+    $("#paste").addEventListener("click", () => call("clipboard").then(text => {
+      const list = urls(text);
+      if (!list.length) { flashLink(); return; }
+      linkEl.value = list.join(" "); onLinkChanged(); maybePreview(); linkEl.focus();
+      linkEl.setSelectionRange(linkEl.value.length, linkEl.value.length);
+    }));
+    $("#download").addEventListener("click", startDownload);
+    $("#playlist").checked = !!S.playlist;
+    $("#playlist").addEventListener("change", () => {
+      call("set_setting", "playlist", $("#playlist").checked);
+      if (state.previewUrl) { const u = state.previewUrl; state.previewUrl = null; preview(u); }
+    });
+    state.mode = S.mode === "Audio (MP3)" ? "audio" : "video";
+    toggle($("#format"), state.mode, v => {
+      state.mode = v; call("set_setting", "mode", v === "video" ? "Video (MP4)" : "Audio (MP3)"); pickQuality();
+    });
+    drawQuality = selectBox($("#quality"), qualityList, () => state.qual, v => {
+      state.qual = v; const items = qualityList();
+      if (state.mode === "video") call("set_setting", "video_quality", (!v || (items[0] && v === items[0].value)) ? "Best" : `${v}p`);
+      else call("set_setting", "audio_bitrate", `${v} kbps`);
+    });
+    call("qualities").then(setQualities);
+    $("#changedir").addEventListener("click", () => call("choose_dir").then(d => { if (d) setDir(d); }));
+    $("#opendir").addEventListener("click", () => call("open_dir"));
+    $("#clearfin").addEventListener("click", () => call("clear_finished"));
+    $("#openlib").addEventListener("click", openLibrary);
+    $("#watch").addEventListener("click", watchPreview);
+    $("#watch2").addEventListener("click", watchPreview);
+    setDir(S.download_dir);
+  }
+  function setDir(d) {
+    S.download_dir = d;
+    $("#dirlbl").textContent = d; $("#dirlbl").title = d;
+    const sd = $("#setdir"); if (sd) { sd.textContent = d; sd.title = d; }
+  }
+
+  // ------------------------------------------------------------------ the board
+  function statusOf(r) {
+    const s = r.status;
+    if (s === "queued") return [t("WAITING"), "wait"];
+    if (s === "running") {
+      if (r.percent >= 99.95) return [t("FINISHING"), "active"];
+      return [r.percent > 0 ? `${Math.round(r.percent)}%` : t("BOARDING"), "active"];
+    }
+    if (s === "processing") return [t("FINISHING"), "active"];
+    if (s === "done") return [t("READY"), "done"];
+    if (s === "error") return [t("FAILED"), "error"];
+    if (s === "paused") return [t("PAUSED"), "paused"];
+    return [t("CANCELLED"), "cancel"];
+  }
+  const FLAP = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  function flap(e, text) {               // the split-flap: letters settle left to right
+    if (e.dataset.text === text) return;
+    const before = e.dataset.text; e.dataset.text = text;
+    clearInterval(e._flap);
+    if (state.still || !before || !/[A-Za-z؀-ۿ]/.test(text) || /%$/.test(text) || /[؀-ۿ]/.test(text)) { e.textContent = text; return; }
+    let frame = 0; const frames = 7;
+    e._flap = setInterval(() => {
+      frame++;
+      const settled = Math.floor(text.length * frame / frames);
+      let s = text.slice(0, settled);
+      for (let i = settled; i < text.length; i++) s += text[i] === " " ? " " : FLAP[(Math.random() * FLAP.length) | 0];
+      e.textContent = s;
+      if (frame >= frames) { clearInterval(e._flap); e.textContent = text; }
+    }, 32);
+  }
+  function rowActions(r, cat) {
+    const out = [];
+    if (cat === "active" || cat === "wait") out.push(["Cancel", () => call("cancel", r.id)]);
+    else if (cat === "paused") out.push(["Resume", () => call("resume", r.id)], ["Remove", () => removeRow(r.id)]);
+    else if (cat === "done") {
+      if (r.path && r.exists) out.push(["Play", () => call("play_path", r.path)], ["Show in folder", () => call("reveal_row", r.id)]);
+      else if (r.path) out.push(["Download again", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
+      else out.push(["Show in folder", () => call("reveal_row", r.id)]);
+    } else out.push(["Retry", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
+    return out;
+  }
+  function removeRow(id) { call("remove", id); }
+  function drawRow(r, fresh) {
+    let rec = state.rows.get(r.id);
+    if (!rec) {
+      const e = el("div", "row"); e.dataset.id = r.id;
+      e.innerHTML = '<span class="no"><b></b></span><div class="ti"><div class="t1"><span class="tt"></span><span class="item"></span></div><div class="t2"></div><div class="bar"><i></i></div></div><span class="st"></span><span class="sz"></span><div class="acts"></div>';
+      e.addEventListener("pointerenter", () => e.classList.remove("lit"));
+      rec = { e, cat: null, seq: r.seq, data: null };
+      state.rows.set(r.id, rec);
+      const host = $("#rows"); const after = Array.from(host.children).find(x => state.rows.get(x.dataset.id) && state.rows.get(x.dataset.id).seq > r.seq && !x.classList.contains("out"));
+      host.insertBefore(e, after || null);
+      if (fresh) { e.classList.add("lit"); setTimeout(() => e.classList.remove("lit"), 900); }
+      else e.style.animation = "none";
+    }
+    const e = rec.e; rec.data = r; rec.seq = r.seq;
+    e.querySelector(".no b").textContent = String(r.seq).padStart(2, "0");
+    const title = r.title || r.url;
+    e.querySelector(".tt").textContent = title;
+    e.querySelector(".item").textContent = r.item && !["done", "error", "cancelled"].includes(r.status) ? "   " + r.item : "";
+    e.querySelector(".t1").title = title;
+    e.querySelector(".t2").textContent = r.detail ? `${r.badge}  ·  ${r.detail}` : r.badge;
+    e.querySelector(".t2").title = r.detail || "";
+    const [word, cat] = statusOf(r);
+    const st = e.querySelector(".st"); st.className = "st s-" + cat; flap(st, word);
+    e.querySelector(".sz").textContent = r.size || "—";
+    e.classList.toggle("err", cat === "error");
+    e.classList.toggle("active", cat === "active");
+    if (cat === "active") e.querySelector(".bar i").style.transform = `scaleX(${Math.min(1, r.percent / 100)})`;
+    const actKey = cat + (r.exists ? "1" : "0") + (r.path ? "p" : "");
+    if (actKey !== rec.cat) {
+      if (rec.cat && (cat === "done" || cat === "error") && rec.cat[0] !== cat[0]) e.classList.add("lit");
+      rec.cat = actKey;
+      const acts = e.querySelector(".acts"); acts.textContent = "";
+      for (const [label, fn] of rowActions(r, cat)) { const b = el("button", "textbtn", t(label)); b.onclick = fn; acts.appendChild(b); }
+    }
+  }
+  function updateCounts() {
+    const cats = { active: 0, wait: 0, paused: 0, done: 0, error: 0 };
+    for (const { data } of state.rows.values()) { const c = statusOf(data)[1]; if (c in cats) cats[c]++; }
+    const parts = [];
+    for (const [cat, word] of [["active", "in progress"], ["wait", "waiting"], ["paused", "paused"], ["done", "ready"], ["error", "failed"]])
+      if (cats[cat]) parts.push(t("{n} " + word, { n: cats[cat] }));
+    $("#counts").textContent = parts.join("  ·  ");
+    $("#board").classList.toggle("has", state.rows.size > 0);
+  }
+  function onJobs(list) { for (const r of list) drawRow(r, !state.rows.has(r.id)); updateCounts(); if (state.libOpen) libRefreshSoon(); }
+  function onRowRemoved(id) {
+    const rec = state.rows.get(id); if (!rec) return;
+    state.rows.delete(id);
+    if (state.still) rec.e.remove(); else { rec.e.classList.add("out"); rec.e.addEventListener("animationend", () => rec.e.remove(), { once: true }); }
+    updateCounts();
+    if (state.libOpen) libRefreshSoon();
+  }
+
+  // ================================================================== LIBRARY
+  let libTimer = 0;
+  function libRefreshSoon() { clearTimeout(libTimer); libTimer = setTimeout(libRefresh, 250); }
+  function openLibrary() {
+    if (state.player.open && !state.player.theater) playerPause();
+    state.libOpen = true; state.libLimit = 40;
+    $("#v-download").classList.add("libopen"); $("#library").setAttribute("aria-hidden", "false");
+    stage.sync(true);
+    libRefresh(); call("library_scan");
+    setTimeout(() => $("#libsearch").focus({ preventScroll: true }), 300);
+  }
+  function closeLibrary() {
+    state.libOpen = false;
+    $("#v-download").classList.remove("libopen"); $("#library").setAttribute("aria-hidden", "true");
+    stage.sync(true);
+  }
+  function libStateWord(it) {
+    if (it.status === "present") return [t("On disk"), ""];
+    if (it.status === "missing") return [t("File is gone"), "missing"];
+    if (it.status === "running") return [`${Math.round(it.percent)}%`, ""];
+    if (it.status === "paused") return [t("Paused"), ""];
+    return [t("Failed"), "missing"];
+  }
+  function libActions(it) {
+    const out = [];
+    if (it.status === "present") out.push(["Play", () => playFile(it.path)], ["Show in folder", () => call("library_reveal", it.id)], ["Delete", () => libDelete(it)]);
+    else if (it.status === "missing") out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Find file", () => call("library_reveal", it.id)], ["Remove row", () => libDelete(it)]);
+    else if (it.status === "running" || it.status === "paused") out.push(["Show in folder", () => call("library_reveal", it.id)]);
+    else out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Remove row", () => libDelete(it)]);
+    return out;
+  }
+  async function libDelete(it) {
+    const q = await call("library_delete_text", it.id); if (!q) return;
+    if (!await confirmBox(q.title, q.body, q.ok, t("Cancel"))) return;
+    const r = await call("library_delete", it.id);
+    if (!r.ok) { await confirmBox(t("Couldn't delete"), r.why, t("OK")); }
+    libRefresh();
+  }
+  let libSeq = 0;
+  async function libRefresh() {
+    const my = ++libSeq, f = state.libFilter;
+    const res = await call("library_list", f.text, f.kind, f.state, f.sort, state.libLimit);
+    if (my !== libSeq) return;
+    const c = res.counts, parts = [t(res.all === 1 ? "{n} item" : "{n} items", { n: res.all })];
+    if (c.missing) parts.push(t("{n} gone", { n: c.missing }));
+    if (c.running) parts.push(t("{n} downloading", { n: c.running }));
+    if (c.paused) parts.push(t("{n} paused", { n: c.paused }));
+    $("#libcounts").textContent = parts.join("  ·  ");
+    const host = $("#liblist"), keep = new Map($$(".libitem", host).map(e => [e.dataset.id, e]));
+    const frag = document.createDocumentFragment(), want = [];
+    for (const it of res.items) {
+      let e = keep.get(it.id);
+      if (!e) {
+        e = el("div", "libitem"); e.dataset.id = it.id;
+        e.innerHTML = '<div class="libthumb"><svg><use href="#i-play"/></svg></div><div class="libtext"><div class="t1"></div><div class="t2"></div></div><span class="libstate"></span><div class="libacts"></div>';
+      } else { e.style.animation = "none"; keep.delete(it.id); }
+      e.querySelector(".t1").textContent = it.title; e.querySelector(".t1").title = it.title;
+      e.querySelector(".t2").textContent = [it.site, it.badge, it.size, it.when].filter(Boolean).join("  ·  ");
+      const [w, cls] = libStateWord(it); const s = e.querySelector(".libstate"); s.textContent = w; s.className = "libstate " + cls;
+      const th = e.querySelector(".libthumb");
+      if (it.thumb_src && !th.querySelector("img")) { th.textContent = ""; const i = el("img"); i.src = it.thumb_src; th.appendChild(i); }
+      else if (!it.thumb_src && it.thumb) { th.dataset.url = it.thumb; want.push(it.thumb); }
+      const key = it.status + (it.path ? 1 : 0);
+      if (e.dataset.acts !== key) {
+        e.dataset.acts = key; const a = e.querySelector(".libacts"); a.textContent = "";
+        for (const [label, fn] of libActions(it)) { const b = el("button", "textbtn", t(label)); b.onclick = fn; a.appendChild(b); }
+      }
+      frag.appendChild(e);
+    }
+    host.textContent = "";
+    host.appendChild(frag);
+    if (!res.items.length) host.appendChild(el("div", "libempty", res.all ? t("Nothing matches. Try other words or another filter.") : t("Nothing here yet. Download something and it will show up here.")));
+    if (res.total > res.shown) { const m = el("button", "btn libmore", t("Show more")); m.onclick = () => { state.libLimit += 40; libRefresh(); }; host.appendChild(m); }
+    if (want.length) call("library_thumbs", want);
+  }
+  function onLibThumb(d) {
+    for (const th of $$(".libthumb", $("#liblist"))) if (th.dataset.url === d.url) { th.textContent = ""; const i = el("img"); i.src = d.src; th.appendChild(i); delete th.dataset.url; }
+  }
+  function initLibrary() {
+    $("#libback").addEventListener("click", closeLibrary);
+    let typing = 0;
+    $("#libsearch").addEventListener("input", e => { clearTimeout(typing); typing = setTimeout(() => { state.libFilter.text = e.target.value; state.libLimit = 40; libRefresh(); }, 120); });
+    const kinds = () => [{ value: "all", label: t("Everything") }, { value: "video", label: t("Video") }, { value: "audio", label: t("Audio") }];
+    const states = () => [{ value: "all", label: t("Any state") }, { value: "present", label: t("On disk") }, { value: "missing", label: t("File is gone") }, { value: "running", label: t("Downloading") }, { value: "paused", label: t("Paused") }, { value: "failed", label: t("Failed") }];
+    const sorts = () => [{ value: "newest", label: t("Newest first") }, { value: "oldest", label: t("Oldest first") }, { value: "largest", label: t("Largest first") }, { value: "name", label: t("Name") }];
+    for (const [id, list, key] of [["#libkind", kinds, "kind"], ["#libstate", states, "state"], ["#libsort", sorts, "sort"]])
+      selectBox($(id), list, () => state.libFilter[key], v => { state.libFilter[key] = v; state.libLimit = 40; libRefresh(); });
+  }
+
+  // ================================================================== PLAYER
+  // The picture is drawn by libmpv into a native window that sits over this page at the
+  // rectangle of #stage. Anything that would cover it (a menu, a sheet, a moving view) hides
+  // the native window for that moment and the page shows the last frame (#still) instead.
+  const stage = (() => {
+    let raf = 0, hold = 0, lastKey = "";
+    function covered() {
+      if (!state.player.open) return true;
+      if (sheets.length || menu.isOpen || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
+      if (!state.player.theater && (state.view !== "download" || state.libOpen)) return true;
+      if (performance.now() < hold) return true;
+      return false;
+    }
+    function overlaps(e) {
+      const a = $("#stage").getBoundingClientRect(), b = e.getBoundingClientRect();
+      return !(b.right <= a.left || b.left >= a.right || b.bottom <= a.top || b.top >= a.bottom);
+    }
+    function send() {
+      raf = 0;
+      const r = $("#stage").getBoundingClientRect();
+      const vis = state.player.open && !covered() && r.width > 20 && r.height > 20;
+      const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",");
+      if (key === lastKey) return;
+      if (!vis && lastKey.endsWith("true")) still(true);
+      lastKey = key;
+      call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis).then(() => { if (vis) setTimeout(() => still(false), 60); });
+    }
+    function sync(moving) {
+      if (moving) hold = performance.now() + (state.still ? 0 : 420);   // while a view moves, show the still frame
+      if (!raf) raf = requestAnimationFrame(send);
+      if (moving && !state.still) setTimeout(() => { if (!raf) raf = requestAnimationFrame(send); }, 440);
+    }
+    let stillAsked = 0;
+    function still(on) {
+      const img = $("#still");
+      if (!on) { img.classList.remove("on"); return; }
+      const my = ++stillAsked;
+      if (state.player.state === "playing") call("player_snapshot").then(src => { if (my === stillAsked && src) { img.src = src; img.classList.add("on"); } });
+      else if (state.poster && !state.player.file) { img.src = state.poster; img.classList.add("on"); }
+    }
+    new ResizeObserver(() => sync()).observe($("#stage"));
+    window.addEventListener("resize", () => sync());
+    return { sync, reset() { lastKey = ""; } };
+  })();
+
+  function mountPlayer(where) {
+    const p = $("#player");
+    const host = where === "theater" ? $("#theaterhost") : $("#inlinehost");
+    if (p.parentElement !== host) host.appendChild(p);
+    p.classList.remove("parked");
+    state.player.where = where;
+  }
+  function sizeInline() {                  // the preview grows to a 16:9 player beside the details
+    const wrap = $("#stub"), w = wrap.clientWidth - 24;
+    const pw = Math.max(320, Math.min(Math.round(w * 0.62), 880));
+    const ph = Math.round(pw * 9 / 16) + 66;
+    wrap.style.setProperty("--pw", pw + "px"); wrap.style.setProperty("--ph", ph + "px");
+  }
+  async function watchPreview() {
+    if (!state.playable) return;
+    const d = await call("player_open");
+    if (!d) { toast(t("This video won't stream here. You can still download it."), 3600); return; }
+    state.player.file = false;
+    openPlayerUi(d, "inline");
+  }
+  async function playFile(path) {
+    const d = await call("player_file", path);
+    if (!d) return;                         // opened in Windows' own player instead
+    state.player.file = true;
+    openPlayerUi(d, "theater");
+  }
+  function openPlayerUi(d, where) {
+    Object.assign(state.player, { open: true, state: "loading", labels: d.labels, index: d.index, subs: d.subs || [], audio: [], speed: d.speed, fit: d.fit, dur: 0, pos: 0 });
+    $("#pquality").textContent = d.labels.length > 1 ? d.labels[d.index] : "";
+    $("#pspeed").textContent = fmtSpeed(d.speed);
+    setVolume(d.volume, false);
+    $("#still").classList.remove("on");
+    stageMsg(""); $("#stagespin").classList.add("on");
+    if (where === "theater") enterTheater(true);
+    else {
+      sizeInline(); mountPlayer("inline");
+      $("#stub").classList.add("watching");
+      $("#watch").textContent = t("Hide preview");
+      stage.sync(true);
+    }
+  }
+  function playerPause() { if (state.player.open) call("player_cmd", "pause"); }
+  function playerClose() {
+    if (!state.player.open) return;
+    if (state.player.theater) leaveTheater(true);
+    state.player.open = false; state.player.state = "idle";
+    $("#stub").classList.remove("watching");
+    $("#watch").textContent = t("Watch preview");
+    stage.reset(); stage.sync();
+    call("player_stop");
+  }
+  function enterTheater(file) {
+    state.player.theater = true;
+    $("#pclose").hidden = !file;
+    mountPlayer("theater");
+    $("#theater").classList.add("on");
+    $("#pfull").querySelector("use").setAttribute("href", "#i-unfull");
+    call("fullscreen", true);
+    stage.sync(true);
+  }
+  function leaveTheater(closing) {
+    state.player.theater = false;
+    $("#theater").classList.remove("on");
+    $("#pfull").querySelector("use").setAttribute("href", "#i-full");
+    call("fullscreen", false);
+    if (state.player.file || closing) {
+      setTimeout(() => { if (!state.player.theater) $("#player").classList.add("parked"); }, state.still ? 0 : 260);
+      if (state.player.file && !closing) { playerClose(); return; }
+    } else { mountPlayer("inline"); }
+    stage.sync(true);
+  }
+  function stageMsg(text) { const m = $("#stagemsg"); m.textContent = text; m.classList.toggle("on", !!text); }
+  const fmtSpeed = v => (Number(v) === 1 ? "1×" : `${Number(v)}×`);
+
+  function onPlayer(c) {
+    const p = state.player; if (!p.open) return;
+    p.state = c.state;
+    if (c.state === "error") {
+      $("#stagespin").classList.remove("on");
+      stageMsg(t("This video won't stream here. You can still download it."));
+      return;
+    }
+    if (c.state === "idle") return;
+    const loading = c.state === "loading" || c.buffering;
+    $("#stagespin").classList.toggle("on", loading);
+    stageMsg("");
+    if (c.dur != null) p.dur = c.dur || 0;
+    if (!seeking) p.pos = c.pos || 0;
+    $("#ptime").textContent = `${fmtTime(p.pos)} / ${fmtTime(p.dur)}`;
+    $("#pstate").textContent = c.buffering ? t("Buffering…") : c.stalled ? t("Stalled…") : "";
+    const icon = c.eof ? "#i-replay" : c.paused ? "#i-play" : "#i-pause";
+    $("#pplay use").setAttribute("href", icon);
+    const f = p.dur ? Math.min(1, p.pos / p.dur) : 0, b = p.dur ? Math.min(1, (p.pos + (c.cache || 0)) / p.dur) : 0;
+    if (!seeking) { $("#seek .played").style.transform = `scaleX(${f})`; placeKnob($("#seek .knob"), $("#seek"), f); }
+    $("#seek .buf").style.transform = `scaleX(${b})`;
+    if (!volDrag) setVolume(c.mute ? 0 : c.volume, c.mute);
+    if (c.speed) $("#pspeed").textContent = fmtSpeed(c.speed);
+    if (typeof c.index === "number" && p.labels.length > 1) $("#pquality").textContent = p.labels[c.index];
+  }
+  function placeKnob(knob, bar, f) {
+    const w = bar.clientWidth; const x = rtl() ? w * (1 - f) : w * f;
+    knob.style.transform = (knob.parentElement.matches(":hover") || bar.classList.contains("drag") ? "" : "") + `translateX(${x}px)`;
+    knob.style.left = "0";
+    knob.style.translate = `${x}px 0`;
+    knob.style.transform = "";
+  }
+  function setVolume(v, mute) {
+    const f = Math.max(0, Math.min(1, (mute ? 0 : v) / 100));
+    $("#pvol .track i").style.transform = `scaleX(${f})`;
+    placeKnob($("#pvol .knob"), $("#pvol"), f);
+    $("#pmute use").setAttribute("href", f === 0 ? "#i-mute" : "#i-vol");
+  }
+  function frac(e, bar) {
+    const r = bar.getBoundingClientRect();
+    let f = (e.clientX - r.left) / r.width; if (rtl()) f = 1 - f;
+    return Math.max(0, Math.min(1, f));
+  }
+  let seeking = false, volDrag = false;
+  function initPlayer() {
+    const seek = $("#seek");
+    seek.addEventListener("pointermove", e => {
+      const f = frac(e, seek), tip = $("#seektip");
+      tip.textContent = fmtTime(f * state.player.dur);
+      const r = seek.getBoundingClientRect(); tip.style.left = Math.max(0, Math.min(e.clientX - r.left - 20, r.width - 44)) + "px";
+      if (seeking) { $("#seek .played").style.transform = `scaleX(${f})`; placeKnob($("#seek .knob"), seek, f); state.player.pos = f * state.player.dur; $("#ptime").textContent = `${fmtTime(state.player.pos)} / ${fmtTime(state.player.dur)}`; }
+    });
+    seek.addEventListener("pointerdown", e => { seeking = true; seek.classList.add("drag"); seek.setPointerCapture(e.pointerId); seek.dispatchEvent(new PointerEvent("pointermove", e)); });
+    const endSeek = e => { if (!seeking) return; seeking = false; seek.classList.remove("drag"); if (state.player.dur) call("player_cmd", "seek", frac(e, seek) * state.player.dur); };
+    seek.addEventListener("pointerup", endSeek); seek.addEventListener("pointercancel", () => { seeking = false; seek.classList.remove("drag"); });
+    const vol = $("#pvol");
+    const volAt = e => { const f = frac(e, vol); setVolume(f * 100, false); call("player_cmd", "volume", Math.round(f * 100)); };
+    vol.addEventListener("pointerdown", e => { volDrag = true; vol.setPointerCapture(e.pointerId); volAt(e); });
+    vol.addEventListener("pointermove", e => { if (volDrag) volAt(e); });
+    vol.addEventListener("pointerup", () => { volDrag = false; });
+    vol.addEventListener("wheel", e => { e.preventDefault(); call("player_cmd", "volume", Math.max(0, Math.min(100, Math.round(currentVol() + (e.deltaY < 0 ? 5 : -5))))); }, { passive: false });
+    $("#pplay").onclick = () => call("player_cmd", "toggle");
+    $("#pback").onclick = () => call("player_cmd", "nudge", -10);
+    $("#pfwd").onclick = () => call("player_cmd", "nudge", 10);
+    $("#pmute").onclick = () => call("player_cmd", "mute");
+    $("#pfull").onclick = toggleFull;
+    $("#pclose").onclick = () => playerClose();
+    $("#watch").onclick = () => { if (state.player.open && !state.player.theater && state.player.where === "inline") playerClose(); else watchPreview(); };
+    $("#pspeed").onclick = e => menu.open(e.currentTarget, B.speeds.map(v => ({ value: v, label: fmtSpeed(v) })), state.player.speed, v => { state.player.speed = v; call("player_cmd", "speed", v); }, { dark: true, up: true });
+    $("#pquality").onclick = e => menu.open(e.currentTarget, state.player.labels.map((l, i) => ({ value: i, label: l })), state.player.index, v => { state.player.index = v; call("player_cmd", "quality", v); }, { dark: true, up: true });
+    $("#pgear").onclick = e => {
+      const p = state.player, list = [{ head: t("Picture shape") }];
+      B.fits.forEach(([label, v]) => list.push({ value: "fit:" + v, label, on: p.fit === v }));
+      if (p.audio.length > 1) { list.push({ head: t("Audio track") }); p.audio.forEach(a => list.push({ value: "aud:" + a, label: a, on: p.audioCur === a })); }
+      if (p.subs.length > 1) { list.push({ head: t("Subtitles") }); p.subs.forEach(s => list.push({ value: "sub:" + s, label: s, on: (p.subCur || p.subs[0]) === s })); }
+      menu.open(e.currentTarget, list, null, v => {
+        const [k, ...rest] = String(v).split(":"); const val = rest.join(":");
+        if (k === "fit") { p.fit = val; call("player_cmd", "fit", val); }
+        else if (k === "aud") { p.audioCur = val; call("player_cmd", "audio", val); }
+        else if (k === "sub") { p.subCur = val; call("player_cmd", "subtitle", val); }
+      }, { dark: true, up: true });
+    };
+    document.addEventListener("keydown", e => {
+      if (!state.player.open || sheets.length || menu.isOpen) return;
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (!state.player.theater && (state.view !== "download" || state.libOpen)) return;
+      const k = e.key, back = rtl() ? 5 : -5;
+      const map = {
+        " ": () => call("player_cmd", "toggle"), k: () => call("player_cmd", "toggle"), K: () => call("player_cmd", "toggle"),
+        ArrowLeft: () => call("player_cmd", "nudge", back), ArrowRight: () => call("player_cmd", "nudge", -back),
+        ArrowUp: () => call("player_cmd", "volume", Math.min(100, currentVol() + 5)), ArrowDown: () => call("player_cmd", "volume", Math.max(0, currentVol() - 5)),
+        f: toggleFull, F: toggleFull, m: () => call("player_cmd", "mute"), M: () => call("player_cmd", "mute"),
+        Escape: () => { if (state.player.theater) leaveTheater(); },
+      };
+      if (map[k]) { e.preventDefault(); map[k](); }
+    });
+  }
+  function currentVol() { const tr = $("#pvol .track i").style.transform.match(/[\d.]+/); return tr ? parseFloat(tr[0]) * 100 : 100; }
+  function toggleFull() { if (state.player.theater) leaveTheater(); else enterTheater(false); }
+  function onPointer(kind) {
+    if (kind === "click") call("player_cmd", "toggle");
+    else if (kind === "dblclick") toggleFull();
+  }
+
+  // ================================================================== AUDIO LAB
+  const lab = (() => {
+    const L = { file: null, mode: "Split", how: "parts", parts: 2, every: 10, level: "medium", format: "mp3", kbps: 192, busy: false, finished: new Set(), cards: new Map(), shown: 30, plan: null, outDir: null, jobId: null };
+    const LEVEL_WORDS = { light: ["High", "Hard to tell from the original."], medium: ["Medium", "Good for music."], small: ["Small", "Speech and casual music."], tiny: ["Tiny", "Speech only, one channel."] };
+    const FORMAT_WORDS = { mp3: "Plays everywhere", m4a: "Small, good quality", aac: "Plain AAC", ogg: "Open format", opus: "Best for speech", flac: "Lossless, large", wav: "Uncompressed, largest", wma: "Older Windows players", aiff: "Uncompressed, Apple" };
+    let placeHow = null;
+
+    function init() {
+      const lb = B.lab; L.outDir = lb.out_dir;
+      $("#labchoose").onclick = choose; $("#labchange").onclick = choose;
+      $("#labremove").onclick = () => { L.file = null; drawFile(); plan(); };
+      $("#labplay").onclick = () => L.file && playFile(L.file.path);
+      $$(".tooltile").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+      placeHow = toggle($("#splithow"), L.how, v => { L.how = v; drawChips(); plan(); });
+      $("#laboutchange").onclick = () => call("lab_out_dir", true).then(r => { L.outDir = r.dir; drawOut(); });
+      $("#laboutreset").onclick = () => call("lab_out_dir", false).then(r => { L.outDir = r.dir; drawOut(); });
+      $("#labgo").onclick = go;
+      $("#sessclear").onclick = async () => { if (await confirmBox(t("Clear the list?"), t("The files stay where they are. Only this list is cleared."), t("Clear list"), t("Cancel"))) { await call("lab_clear"); loadCards(); } };
+      $("#sessmore").onclick = () => { L.shown += 30; loadCards(); };
+      drawChips(); drawLevels(); drawFormats(); drawKbps(); drawOut(); setMode(L.mode, true); drawFile(); plan();
+      drawGo(); loadCards();
+    }
+    function onShow() { if (placeHow) requestAnimationFrame(() => placeHow(L.how, true)); }
+    async function choose() {
+      const p = await call("lab_choose"); if (!p) return;
+      const r = await call("lab_read", p);
+      if (!r.ok) { status(r.why, true); return; }
+      if (!r.has_audio) { status(t("This file has no sound to work on."), true); return; }
+      L.file = r; status(""); drawFile(); drawFormats(); plan();
+    }
+    function drawFile() {
+      const f = L.file;
+      $("#fileempty").hidden = !!f; $("#filefull").hidden = !f;
+      if (f) { $("#filename").textContent = f.name; $("#filename").title = f.path; $("#filefacts").textContent = f.facts.join("  ·  "); }
+      drawChips(); drawOut();
+    }
+    function setMode(m, instant) {
+      L.mode = m;
+      $$(".tooltile").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+      $$(".toolbody").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+      if (m === "Split" && placeHow) requestAnimationFrame(() => placeHow(L.how, true));
+      drawGo();
+    }
+    function chip(label, on, disabled, fn) { const b = el("button", on ? "on" : "", label); b.disabled = !!disabled; b.onclick = fn; return b; }
+    function drawChips() {
+      const host = $("#partchips"); host.textContent = "";
+      const dur = L.file && L.file.duration;
+      $("#partslabel").textContent = t(L.how === "every" ? "ONE PART EVERY" : "NUMBER OF PARTS");
+      if (L.how === "parts") {
+        for (const n of B.lab.parts) host.appendChild(chip(String(n), n === L.parts, dur && dur / n < 1, () => { L.parts = n; drawChips(); plan(); }));
+      } else {
+        for (const m of B.lab.every) host.appendChild(chip(t("{n} min", { n: m }), m === L.every, dur && (m * 60 >= dur || dur / (m * 60) > 24), () => { L.every = m; drawChips(); plan(); }));
+      }
+    }
+    function drawLevels(est) {
+      const host = $("#levels"); host.textContent = "";
+      for (const lv of Object.keys(LEVEL_WORDS)) {
+        const b = el("button", "opt" + (lv === L.level ? " on" : ""));
+        b.appendChild(el("b", null, t(LEVEL_WORDS[lv][0])));
+        b.appendChild(el("span", null, `${B.lab.levels[lv]} kbps`));
+        b.appendChild(el("span", null, est && est[lv] ? est[lv] : t(LEVEL_WORDS[lv][1])));
+        b.onclick = () => { L.level = lv; drawLevels(est); };
+        host.appendChild(b);
+      }
+    }
+    function drawFormats() {
+      const host = $("#fmts"); host.textContent = "";
+      const have = L.file && L.file.formats;
+      for (const f of B.lab.formats) {
+        const b = el("button", "opt" + (f === L.format ? " on" : ""));
+        const ok = !have || have.includes(f);
+        b.appendChild(el("b", null, f.toUpperCase()));
+        b.appendChild(el("span", null, ok ? t(FORMAT_WORDS[f] || "") : t("Not in this ffmpeg")));
+        b.disabled = !ok;
+        b.onclick = () => { L.format = f; drawFormats(); drawKbps(); };
+        host.appendChild(b);
+      }
+    }
+    function drawKbps() {
+      const host = $("#kbpschips"); host.textContent = "";
+      const lossless = B.lab.lossless.includes(L.format);
+      for (const k of B.lab.kbps) host.appendChild(chip(`${k} kbps`, k === L.kbps, lossless, () => { L.kbps = k; drawKbps(); }));
+      $("#kbpsnote").textContent = lossless ? t("Lossless: every detail is kept, so there is no quality to pick.") : "";
+    }
+    function drawOut() {
+      $("#labout").textContent = L.outDir || (L.file ? t("Next to the original file") + "  ·  " + L.file.dir : t("Next to the original file"));
+      $("#labout").title = L.outDir || (L.file && L.file.dir) || "";
+      $("#laboutreset").hidden = !L.outDir;
+    }
+    let planSeq = 0;
+    async function plan() {
+      const f = L.file, my = ++planSeq;
+      const grid = $("#partsgrid");
+      if (!f || !f.duration) {
+        grid.textContent = ""; $("#planlabel").textContent = "";
+        $("#splitnote").textContent = t("Choose a file to see its parts here. Each part can be saved on its own.");
+        drawLevels(); return;
+      }
+      const r = await call("lab_plan", f.duration, L.how, L.parts, L.every, f.size, f.ext, f.bitrate || 0);
+      if (my !== planSeq) return;
+      drawLevels(r.levels);
+      grid.textContent = "";
+      if (!r.plan) { $("#planlabel").textContent = ""; $("#splitnote").textContent = r.error || ""; return; }
+      const n = r.plan.length;
+      $("#planlabel").textContent = t("{n} parts · press one to save just that part", { n });
+      $("#splitnote").textContent = "";
+      r.plan.forEach(([s, ln, a, b, len, size], i) => {
+        const p = el("div", "part"); p.style.animationDelay = Math.min(i * 18, 200) + "ms";
+        p.appendChild(el("b", null, t("Part {i} of {n}", { i: i + 1, n })));
+        p.appendChild(el("span", null, `${a} – ${b}`));
+        p.appendChild(el("span", null, size ? t("{t} long · ≈ {size}", { t: len, size }) : t("{t} long", { t: len })));
+        const save = el("button", "textbtn", t("Save this part")); save.onclick = () => go([i + 1], n);
+        p.appendChild(save); grid.appendChild(p);
+      });
+    }
+    function drawGo() { const b = $("#labgo"); b.classList.toggle("busy", L.busy); b.querySelector(".lbl").textContent = L.busy ? t("Cancel") : t(L.mode); }
+    function status(text, err) {
+      const pr = $("#labprog"); $("#labstatus").textContent = text || ""; $("#labstatus").classList.toggle("err", !!err);
+      pr.classList.toggle("msg", !!text && !L.busy); pr.classList.toggle("on", L.busy);
+    }
+    async function go(only, total) {
+      if (L.busy) { call("lab_cancel"); status(t("Cancelling…")); return; }
+      if (!L.file) { status(t("Choose a file first."), true); return; }
+      const params = { path: L.file.path, mode: L.mode, how: L.how, parts: L.parts, every: L.every, level: L.level, format: L.format, kbps: L.kbps };
+      if (Array.isArray(only)) { params.only = only; params.total = total; }
+      const r = await call("lab_go", params);
+      if (!r.ok) { status(r.why, true); return; }
+      if (L.finished.has(r.card.id)) return;     // it already ended before this call came back
+      L.busy = true; L.jobId = r.card.id; drawGo();
+      $("#labprog .bar i").style.transform = "scaleX(0)";
+      status(t("Working…"));
+      addCard(r.card, true);
+    }
+    function onProgress(d) {
+      if (d.id === L.jobId) { $("#labprog .bar i").style.transform = `scaleX(${d.p})`; status(t("Working…") + `  ${Math.round(d.p * 100)}%`); }
+      const c = L.cards.get(d.id); if (c) { c.querySelector(".pill").textContent = t("Working {p}%", { p: Math.round(d.p * 100) }); c.querySelector(".bar i").style.transform = `scaleX(${d.p})`; }
+    }
+    function onDone(card) {
+      L.finished.add(card.id);
+      if (card.id === L.jobId) { L.busy = false; L.jobId = null; drawGo(); status(card.message, card.status === "failed"); }
+      addCard(card, false);
+    }
+    async function loadCards() {
+      const r = await call("lab_cards", 0, L.shown);
+      $("#sesslist").textContent = ""; L.cards.clear();
+      r.cards.forEach(c => addCard(c, false, true));
+      $("#sessmore").hidden = r.total <= L.shown;
+      sessHead(r.total);
+    }
+    function sessHead(n) {
+      n = n == null ? L.cards.size : n;
+      $("#sesslabel").textContent = t("SESSIONS") + (n ? `  ${n}` : "");
+      $("#sessempty").hidden = n > 0; $("#sessclear").hidden = !n;
+    }
+    function pillText(c) { return c.status === "running" ? t("Working {p}%", { p: Math.round((c.progress || 0) * 100) }) : t({ done: "Done", failed: "Failed", cancelled: "Cancelled" }[c.status] || "Done"); }
+    function addCard(c, top, append) {
+      let e = L.cards.get(c.id); const open = e && e.classList.contains("open");
+      const n = el("div", "scard" + (open ? " open" : ""));
+      n.innerHTML = '<button class="scard-head"><svg class="disc"><use href="#i-wave"/></svg><div class="scard-text"><div class="t1"></div><div class="t2"></div></div><span class="pill"></span><span class="when"></span><svg class="chev"><use href="#i-chev"/></svg></button><div class="bar"><i></i></div><div class="scard-body"><div><div class="scard-in"></div></div></div>';
+      n.querySelector(".t1").textContent = c.name; n.querySelector(".t1").title = c.src;
+      n.querySelector(".t2").textContent = c.summary;
+      const pill = n.querySelector(".pill"); pill.textContent = pillText(c); pill.className = "pill " + c.status;
+      n.querySelector(".when").textContent = c.when;
+      n.querySelector(".bar").hidden = c.status !== "running";
+      n.querySelector(".bar i").style.transform = `scaleX(${c.progress || 0})`;
+      n.querySelector(".scard-head").onclick = () => n.classList.toggle("open");
+      fillCard(n.querySelector(".scard-in"), c);
+      if (e) { n.style.animation = "none"; e.replaceWith(n); }
+      else if (append) $("#sesslist").appendChild(n);
+      else $("#sesslist").prepend(n);
+      L.cards.set(c.id, n);
+      sessHead(Math.max(L.cards.size, top ? L.cards.size : 0));
+    }
+    function fillCard(box, c) {
+      const dl = el("dl", "facts");
+      const tool = { split: "Split", compress: "Compress", convert: "Convert" }[c.tool] || c.tool;
+      for (const [k, v] of [["TOOL", c.settings_text || t(tool)], ["FROM", c.src], ["SAVED TO", c.saved_to], ["TOOK", c.took_text], ["RESULT", c.status === "running" ? "" : c.message]]) {
+        if (!v) continue; dl.appendChild(el("dt", null, t(k))); dl.appendChild(el("dd", null, v));
+      }
+      box.appendChild(dl);
+      if (c.files && c.files.length) {
+        box.appendChild(el("div", "label", t("FILES · {n}", { n: c.files.length })));
+        for (const f of c.files) {
+          const r = el("div", "sfile");
+          const nm = el("span", "nm", f.name); nm.title = f.path; r.appendChild(nm);
+          r.appendChild(el("span", "sz", f.size));
+          if (f.there) {
+            const a = el("button", "textbtn", t("Show in folder")); a.onclick = () => call("reveal", f.path); r.appendChild(a);
+            const b = el("button", "textbtn", t("Save a copy…")); b.onclick = () => saving(box, call("lab_save_copy", f.path)); r.appendChild(b);
+            const p = el("button", "textbtn", t("Play")); p.onclick = () => playFile(f.path); r.appendChild(p);
+          }
+          box.appendChild(r);
+        }
+      }
+      const acts = el("div", "scard-acts");
+      const add = (label, fn) => { const b = el("button", "textbtn", t(label)); b.onclick = fn; acts.appendChild(b); };
+      if (c.status === "running") add("Cancel", () => { call("lab_cancel"); status(t("Cancelling…")); });
+      else {
+        if ((c.files || []).filter(f => f.there).length > 1) add("Save all to a folder…", () => saving(box, call("lab_save_all", c.id)));
+        add("Use this file again", () => reuse(c));
+        add("Remove from list", async () => { await call("lab_forget", c.id); const e = L.cards.get(c.id); if (e) { e.remove(); L.cards.delete(c.id); } sessHead(); });
+      }
+      box.appendChild(acts);
+      box.appendChild(el("div", "scard-note"));
+    }
+    function saving(box, promise) {
+      const note = box.querySelector(".scard-note"); note.textContent = t("Saving…");
+      promise.then(r => { note.textContent = r ? r.text : ""; });
+    }
+    async function reuse(c) {
+      const r = await call("lab_read", c.src);
+      if (!r.ok) { status(r.why, true); return; }
+      L.file = r; const s = c.settings || {};
+      if (c.tool === "split") { L.how = s.how || "parts"; if (s.parts) L.parts = +s.parts; if (s.every) L.every = +s.every; placeHow && placeHow(L.how); }
+      if (s.level) L.level = s.level; if (s.format) L.format = s.format; if (s.kbps) L.kbps = +s.kbps;
+      setMode({ split: "Split", compress: "Compress", convert: "Convert" }[c.tool] || "Split");
+      drawFile(); drawFormats(); drawKbps(); plan(); status("");
+      $("#lab").scrollTo({ top: 0, behavior: state.still ? "auto" : "smooth" });
+    }
+    return { init, onShow, onProgress, onDone };
+  })();
+
+  // ================================================================== SETTINGS
+  function initSettings() {
+    const host = $("#settings"); host.textContent = "";
+    const row = (title, hint, control) => {
+      const r = el("div", "srow"), l = el("div", "sl");
+      l.appendChild(el("div", "st1", t(title))); if (hint) l.appendChild(el("div", "st2", t(hint)));
+      const c = el("div", "sc"); control(c); r.append(l, c); host.appendChild(r);
+    };
+    const sw = key => c => {
+      const s = el("button", "switch" + (S[key] ? " on" : "")); s.setAttribute("role", "switch"); s.setAttribute("aria-checked", !!S[key]);
+      s.onclick = () => { S[key] = !S[key]; s.classList.toggle("on", S[key]); s.setAttribute("aria-checked", S[key]); call("set_setting", key, S[key]); };
+      c.appendChild(s);
+    };
+    const sel = (key, values, labels, after) => c => {
+      const b = el("button", "select"); b.innerHTML = '<span class="val"></span><svg class="chev"><use href="#i-chev"/></svg>';
+      c.appendChild(b);
+      selectBox(b, () => values.map(v => ({ value: v, label: labels ? labels[v] || v : String(v) })), () => S[key], v => {
+        if (after && after(v) === false) return;
+        S[key] = v; if (key !== "language") call("set_setting", key, v);
+      });
+    };
+    row("Download folder", "Where new videos and MP3s are saved.", c => {
+      const p = el("span", "path"); p.id = "setdir"; p.textContent = S.download_dir; p.title = S.download_dir; c.appendChild(p);
+      const b = el("button", "textbtn", t("Change")); b.onclick = () => call("choose_dir").then(d => d && setDir(d)); c.appendChild(b);
+    });
+    row("Downloads at the same time", "More is faster on a quick connection.", sel("concurrent", [1, 2, 3, 4, 5]));
+    row("Prefer H.264 video", "Plays everywhere: Windows player, phones, editors. Turn off to get 4K and other high resolutions where only newer formats exist.", sw("prefer_h264"));
+    row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", sw("embed_thumbnail"));
+    row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.",
+      sel("cookies_browser", B.browsers, { None: t("None") }));
+    row("Appearance", null, sel("appearance", ["Light", "Dark", "System"], { Light: t("Light"), Dark: t("Dark"), System: t("System") }, v => { S.appearance = v; applyAppearance(); }));
+    row("Animations", "Off makes every change instant. Automatic follows Windows' own setting.", sel("animations", ["auto", "on", "off"], { auto: t("Automatic"), on: t("On"), off: t("Off") }, v => { S.animations = v; applyMotion(); }));
+    const langs = { auto: t("Automatic"), en: "English", ar: "العربية" };
+    row("Language / اللغة", null, sel("language", Object.keys(langs), langs, v => { changeLanguage(v); return false; }));
+    row("Browser extension", "Download the video you are watching in Chrome or Edge. It pairs with a code shown here, and only this computer can reach it.", c => {
+      const s = el("span", "state"); s.id = "extstate"; c.appendChild(s);
+      const g = el("button", "textbtn", t("Install guide")); g.onclick = () => guide.open(); c.appendChild(g);
+      const p = el("button", "textbtn", t("Pair…")); p.onclick = pair; c.appendChild(p);
+      const d = el("button", "textbtn", t("Disconnect")); d.id = "extunpair"; d.onclick = () => call("extension_unpair").then(drawExt); c.appendChild(d);
+    });
+    row("Updates", "VidGrab looks for a new version when it starts and asks before installing it.", c => {
+      const s = el("span", "state steel"); s.id = "updstate"; s.textContent = t("You have {v}", { v: B.version }); c.appendChild(s);
+      const b = el("button", "textbtn", t("Check now")); b.id = "updbtn"; b.onclick = updateClicked; c.appendChild(b);
+    });
+    row("Check for updates on start", null, sw("check_updates"));
+    drawExt(B.extension);
+  }
+  function drawExt(x) { if (!x) return; const s = $("#extstate"); if (s) s.textContent = x.text; const d = $("#extunpair"); if (d) d.disabled = !x.paired; B.extension = x; }
+  async function pair() {
+    const x = await call("extension_state"); drawExt(x);
+    if (!x.running) { await confirmBox(t("Browser extension"), t("VidGrab couldn't open its local door: another program is using the ports it needs. Close what's using them and try again."), t("OK")); return; }
+    const again = await confirmBox(t("Pair the browser extension"), [t("In Chrome or Edge, open the VidGrab popup and type this code:"), t("The code changes when VidGrab closes. A new one costs nothing: press «New code».")],
+      t("Done"), t("New code"), { code: x.code });
+    if (again === false) { const y = await call("extension_new_code"); drawExt(y); pair(); }
+  }
+  async function changeLanguage(v) {
+    if (v === S.language) return;
+    const active = Array.from(state.rows.values()).filter(r => ["queued", "running", "processing"].includes(r.data.status)).length;
+    const body = active ? t("Downloads in progress pause and wait on the board: Resume continues them.") : "";
+    if (!await confirmBox(t("Restart VidGrab now to switch the language?"), body, t("Restart"), t("Not now"))) return;
+    S.language = v;
+    await call("language", v);
+    toast(t("Restarting…"));
+    call("restart");
+  }
+
+  // ================================================================== UPDATES
+  function updateClicked() {
+    if (state.update && state.update.state === "found") { showUpdate(state.update); return; }
+    const b = $("#updbtn"); b.disabled = true; $("#updstate").textContent = t("Checking…");
+    call("check_update", false);
+  }
+  function onUpdate(u) {
+    const b = $("#updbtn"); if (b) b.disabled = false;
+    const s = $("#updstate");
+    if (u.state === "found") {
+      state.update = u;
+      if (s) s.textContent = t("VidGrab {v} is ready", { v: u.version });
+      if (b) b.textContent = t("Install {v}", { v: u.version });
+      if (u.show || !u.quiet) showUpdate(u);
+    } else if (u.state === "latest") { if (s && !u.quiet) s.textContent = t("{v} is the latest version", { v: B.version }); }
+    else if (u.state === "unreachable") { if (s) s.textContent = t("Couldn't reach GitHub. Check your connection."); }
+    else if (u.state === "installing") card(t("Installing"), t("VidGrab restarts in a moment."), [], { indet: true });
+    else if (u.state === "failed") card(t("The update didn't finish"), u.why || "", [[t("Try again"), () => install(true), true], [t("Later"), hideUpdate]]);
+  }
+  function card(h, p, actions, opts = {}) {
+    const c = $("#updatecard"); c.textContent = "";
+    const top = el("div", "uc-top"); const tile = el("div", "uc-tile"); tile.innerHTML = '<svg><use href="#i-down"/></svg>';
+    const tx = el("div"); tx.appendChild(el("div", "uc-h", h)); if (p) tx.appendChild(el("div", "uc-p", p));
+    top.append(tile, tx); c.appendChild(top);
+    if (opts.notes && opts.notes.length) {
+      const n = el("div", "uc-notes"); const inner = el("div"); const ul = el("ul"); ul.style.margin = "0"; ul.style.padding = "0";
+      opts.notes.forEach(x => ul.appendChild(el("li", null, "• " + x))); inner.appendChild(ul); n.appendChild(inner); c.appendChild(n);
+      c._notes = n;
+    }
+    if (opts.bar || opts.indet) { const b = el("div", "uc-bar" + (opts.indet ? " indet" : "")); b.appendChild(el("i")); c.appendChild(b); }
+    if (actions.length) {
+      const a = el("div", "uc-acts");
+      for (const [label, fn, primary] of actions) { const b = el("button", primary ? "btn primary" : "btn", label); b.onclick = fn; a.appendChild(b); }
+      c.appendChild(a);
+    }
+    c.classList.add("on"); stage.sync();
+  }
+  function hideUpdate() { $("#updatecard").classList.remove("on"); stage.sync(); }
+  function showUpdate(u) {
+    card(t("VidGrab {v} is ready", { v: u.version }), t("You have {v}. It takes a few seconds.", { v: B.version }),
+      [[t("Update now"), () => install(false), true], [t("Later"), () => { call("skip_update"); hideUpdate(); }],
+       ...(u.notes && u.notes.length ? [[t("What's new"), () => { const n = $("#updatecard")._notes; n && n.classList.toggle("on"); }]] : [])],
+      { notes: u.notes });
+  }
+  async function install(confirmed) {
+    const r = await call("install_update", confirmed);
+    if (r.state === "confirm") {
+      const n = r.running;
+      card(t("Stop downloads and update?"), t(n === 1 ? "{n} download is still running." : "{n} downloads are still running.", { n }) + " " +
+        t("They stop when VidGrab restarts and pick up where they left off if you download the same link again."),
+        [[t("Update anyway"), () => install(true), true], [t("Not now"), hideUpdate]]);
+    } else if (r.state === "started") {
+      card(t("Updating to {v}", { v: state.update.version }), t("Downloading… keep VidGrab open."), [], { bar: true });
+    } else if (r.state === "page") hideUpdate();
+  }
+  function onUpdateProgress(p) {
+    const c = $("#updatecard"), i = c.querySelector(".uc-bar i"); if (i) i.style.transform = `scaleX(${p.frac || 0})`;
+    const s = c.querySelector(".uc-p"); if (s) s.textContent = p.waiting ? t("Connection lost — retrying…") : t("Downloading… keep VidGrab open.") + `  ${Math.round((p.frac || 0) * 100)}%`;
+  }
+
+  // ================================================================== WELCOME
+  const TIPS = [
+    ["Paste, then Download", "Copy a video link in your browser, come back here, and press Ctrl+V then Enter. You can paste several links at once.",
+      "A moment after you paste, VidGrab reads the link: the Quality list then shows the sizes that video really has, with how big each file will be."],
+    ["Watch the board", "Every download gets its own row on the board below, with its progress.",
+      "When it says READY, use Play or Show in folder. If it says FAILED, the reason is written under the title and Retry tries again."],
+    ["Two more things", "For music, pick MP3 audio next to the link before you press Download: you get just the sound.",
+      "If a video only plays when you're signed in, open Settings and pick your browser under “Use cookies from browser”."],
+  ];
+  function welcome(step = 0) {
+    const w = $("#welcome"); w.textContent = "";
+    const body = el("div", "sh-body stepslide"), foot = el("div", "sh-foot");
+    const finish = () => { closeSheet(w); call("set_setting", "welcomed", true); S.welcomed = true; maybeGuide(); linkEl.focus(); };
+    if (step === 0) {
+      body.appendChild(el("div", "label kicker", t("WELCOME TO VIDGRAB")));
+      body.appendChild(el("h2", null, t("Where should your downloads go?")));
+      body.appendChild(el("p", null, t("Pick a folder once. You can change it any time in Settings.")));
+      const d = el("div", "welcome-dir"); d.innerHTML = '<svg><use href="#i-folder"/></svg>';
+      const p = el("span", "path", S.download_dir); d.appendChild(p);
+      const c = el("button", "textbtn", t("Choose another folder")); c.onclick = () => call("choose_dir").then(x => { if (x) { setDir(x); p.textContent = x; } }); d.appendChild(c);
+      body.appendChild(d);
+      const go = el("button", "btn primary", t("Use this folder")); go.onclick = () => welcome(1); foot.appendChild(go);
+    } else {
+      const [h, a, b] = TIPS[step - 1];
+      body.appendChild(el("div", "label kicker", t("STEP {n} OF {total}", { n: step, total: TIPS.length })));
+      body.appendChild(el("h2", null, t(h))); body.appendChild(el("p", null, t(a))); body.appendChild(el("p", null, t(b)));
+      const skip = el("button", "textbtn lead", t("Skip tips")); skip.onclick = finish; foot.appendChild(skip);
+      const back = el("button", "btn", t("Back")); back.onclick = () => welcome(step - 1); foot.appendChild(back);
+      const next = el("button", "btn primary", step === TIPS.length ? t("Start") : t("Next")); next.onclick = () => step === TIPS.length ? finish() : welcome(step + 1);
+      foot.appendChild(next);
+    }
+    w.append(body, foot); openSheet(w);
+  }
+  function maybeGuide() { if (B.first_guide && !guide.seen) setTimeout(() => guide.open(), state.still ? 0 : 600); }
+
+  // ================================================================== EXTENSION GUIDE
+  const guide = (() => {
+    let data = null, sel = null, expanded = false;
+    const g = { seen: false };
+    g.open = async () => {
+      data = await call("guide");
+      sel = sel && data.browsers[sel] ? sel : (data.primary[0] || Object.keys(data.browsers)[0]);
+      draw(); openSheet($("#guide"));
+    };
+    function close() { closeSheet($("#guide")); g.seen = true; call("set_setting", "extension_guide_seen", true); }
+    function draw() {
+      const s = $("#guide"); s.textContent = "";
+      const x = el("button", "iconbtn closex"); x.innerHTML = '<svg><use href="#i-x"/></svg>'; x.onclick = close; s.appendChild(x);
+      const body = el("div", "sh-body");
+      body.appendChild(el("h2", null, t("Install the browser extension")));
+      body.appendChild(el("p", null, t("Four steps, one time only. Then a download button appears on videos in your browser.")));
+      if (!data.path) { body.appendChild(el("p", null, t("This copy of VidGrab doesn't carry the extension. Download it again from the releases page."))); }
+      const chips = el("div", "bchips");
+      body.appendChild(el("div", "label", t("Your browser")));
+      const keys = expanded ? data.primary.concat(data.rest) : data.primary.slice();
+      if (!keys.includes(sel)) keys.push(sel);
+      for (const k of keys) { const b = el("button", k === sel ? "on" : "", data.browsers[k].name); b.onclick = () => { sel = k; draw(); }; chips.appendChild(b); }
+      if (!expanded && data.rest.length) { const m = el("button", "more", t("More browsers")); m.onclick = () => { expanded = true; draw(); }; chips.appendChild(m); }
+      body.appendChild(chips);
+      const steps = el("div", "gsteps");
+      data.browsers[sel].steps.forEach((st, i) => {
+        const r = el("div", "gstep"); r.style.animationDelay = (i * 40) + "ms";
+        r.appendChild(el("span", "gnum", String(i + 1)));
+        const c = el("div"); c.style.minWidth = "0"; c.style.flex = "1";
+        c.appendChild(el("div", "gt", st.title)); if (st.body && st.body !== st.value) c.appendChild(el("div", "gb", st.body));
+        if (st.value) {
+          const v = el("div", "gv"); v.appendChild(el("code", null, st.value));
+          const cp = el("button", "textbtn", t("Copy")); cp.onclick = () => copyText(st.action === "code" ? st.value.replace(/\s/g, "") : st.value); v.appendChild(cp);
+          if (st.action === "path") { const o = el("button", "textbtn", t("Open folder")); o.onclick = () => call("open_folder", st.value); v.appendChild(o); }
+          c.appendChild(v);
+        }
+        r.appendChild(c); steps.appendChild(r);
+      });
+      body.appendChild(steps);
+      const hint = el("div", "ghint"); hint.innerHTML = '<svg><use href="#i-puzzle"/></svg>';
+      hint.appendChild(el("span", null, t("No VidGrab icon? Click the puzzle piece in the toolbar and pin it.")));
+      body.appendChild(hint);
+      const foot = el("div", "sh-foot"); const ok = el("button", "btn primary", t("Got it")); ok.onclick = close; foot.appendChild(ok);
+      s.append(body, foot);
+    }
+    return g;
+  })();
+
+  // ================================================================== CLOSING
+  async function askQuit(n) {
+    const ok = await confirmBox(t(n === 1 ? "{n} download is still running. Quit anyway?" : "{n} downloads are still running. Quit anyway?", { n }),
+      t("They wait on the board, paused, for next time: Resume continues where they stopped."), t("Quit"), t("Cancel"));
+    if (ok) call("quit");
+  }
+
+  // ================================================================== EVENTS FROM PYTHON
+  const handlers = {
+    jobs: onJobs, "row-removed": onRowRemoved, preview: onPreview, "preview-thumb": onPreviewThumb,
+    player: onPlayer, "player-pointer": onPointer,
+    "player-tracks": d => { state.player.audio = d.audio || []; state.player.audioCur = d.current; },
+    "player-available": v => { B.player = v; },
+    about: text => { $("#about").textContent = text; },
+    update: onUpdate, "update-progress": onUpdateProgress,
+    "lib-thumb": onLibThumb, "lib-changed": () => state.libOpen && libRefresh(),
+    "lab-progress": d => lab.onProgress(d), "lab-done": d => lab.onDone(d),
+    "ask-quit": askQuit,
+  };
+  function recv(batch) {
+    for (const [kind, data] of batch) {
+      const h = handlers[kind];
+      if (!h) { report("unknown event " + kind); continue; }
+      try { h(data); } catch (e) { report(kind + ": " + (e.stack || e)); }
+    }
+  }
+
+
+  // ================================================================== SMOKE (Windows CI only)
+  // VIDGRAB_SMOKE=1 runs this tour inside the real WebView2 window: it moves through every view,
+  // measures frames and what animates, plays a local clip in the native player when one is
+  // given, and hands the numbers to Python, which writes them to smoke.json and quits.
+  async function runSmoke() {
+    const out = { ua: navigator.userAgent, dpr: devicePixelRatio, steps: {}, player: null };
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const frames = []; let rec = true;
+    (function tick(t) { if (rec) { frames.push(t); requestAnimationFrame(tick); } })(performance.now());
+    async function step(name, fn, ms = 700) {
+      frames.length = 0; const props = new Set(); let look = true;
+      (function l() { if (!look) return; for (const a of document.getAnimations()) props.add(a.transitionProperty || a.animationName); requestAnimationFrame(l); })();
+      const t0 = performance.now();
+      try { await fn(); } catch (e) { report("smoke " + name + ": " + (e.stack || e)); }
+      await wait(ms); look = false;
+      const gaps = []; for (let i = 1; i < frames.length; i++) gaps.push(frames[i] - frames[i - 1]);
+      out.steps[name] = { frames: frames.length, ms: Math.round(performance.now() - t0), worst: Math.round(Math.max(0, ...gaps)), over34: gaps.filter(g => g > 34).length, props: [...props] };
+    }
+    await wait(1500);
+    for (const v of ["lab", "settings", "download", "lab", "download"]) await step("tab-" + v, () => show(v));
+    await step("format-audio", () => $('#format button[data-v="audio"]').click(), 400);
+    await step("format-video", () => $('#format button[data-v="video"]').click(), 400);
+    await step("library-open", () => openLibrary());
+    await step("library-close", () => closeLibrary());
+    await step("update-card", () => recv([["update", { state: "found", version: "9.9.9", notes: ["smoke"], show: true }]]));
+    hideUpdate();
+    if (B.smoke_video) {
+      const p = { opened: false, states: [] };
+      await step("player-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
+      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) { await wait(250); }
+      p.states.push(state.player.state);
+      const pos0 = state.player.pos; await wait(2000); p.advanced = state.player.pos - pos0;
+      p.dur = state.player.dur;
+      const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
+      await step("player-overlay-menu", () => $("#pspeed").click(), 500);
+      menu.close();
+      await step("player-leave-theater", () => leaveTheater(), 600);
+      p.states.push(state.player.state);
+      out.player = p;
+    }
+    rec = false;
+    call("smoke_report", out);
+  }
+
+  // ================================================================== START
+  async function start() {
+    api = window.pywebview.api;
+    B = await call("boot");
+    S = B.settings; STR = B.strings || {};
+    document.documentElement.lang = B.lang;
+    document.documentElement.dir = B.lang === "ar" ? "rtl" : "ltr";
+    document.title = B.title;
+    if (B.test) $("#testbadge").hidden = false;
+    applyMotion(); applyAppearance();
+    translateDom();
+    $$(".tab").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
+    initDownload(); initLibrary(); initPlayer(); initSettings(); lab.init();
+    $("#player").classList.add("parked");
+    for (const r of B.rows) drawRow(r, false);
+    updateCounts();
+    show("download");
+    document.fonts.ready.then(() => { moveTabLine(); $$(".toggle").forEach(x => x.querySelector("button.on") && x.querySelector("button.on").offsetWidth); });
+    window.addEventListener("resize", () => { moveTabLine(); if (state.player.where === "inline" && state.player.open) sizeInline(); });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.body.classList.remove("booting"); document.body.classList.add("ready");
+      call("ready");
+      if (B.smoke) { runSmoke(); return; }
+      if (!S.welcomed) setTimeout(() => welcome(0), state.still ? 0 : 500);
+      else { maybeGuide(); linkEl.focus(); }
+    }));
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && state.libOpen && !sheets.length && !menu.isOpen && !state.player.theater) closeLibrary();
+      if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V") && document.activeElement !== linkEl && document.activeElement.tagName !== "INPUT" && state.view === "download" && !state.libOpen && !sheets.length) {
+        e.preventDefault(); $("#paste").click();
+      }
+    });
+  }
+
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.boot) start();
+  else window.addEventListener("pywebviewready", start, { once: true });
+
+  return { recv, t, _state: state };
+})();
+window.VG = VG;
