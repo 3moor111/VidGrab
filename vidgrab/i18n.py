@@ -500,6 +500,8 @@ AR = {
     "Connection dropped. Trying again…": "انقطع الاتصال. جارٍ المحاولة مجددًا…",
     "The connection to the site kept dropping. Check your internet and try again.":
         "ظل الاتصال بالموقع ينقطع. تحقق من اتصالك بالإنترنت وحاول مجددًا.",
+    "Your internet couldn't find {host}. Your provider may be blocking this site, or the site may have moved to a new address.":
+        "تعذّر على اتصالك بالإنترنت العثور على {host}. ربما يحجب مزوّد الخدمة هذا الموقع، أو ربما انتقل الموقع إلى عنوان جديد.",
     "This site only answers connections that look like a web browser, which this version can't make.":
         "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
     "This site isn't supported (no video found on the page).":
@@ -696,4 +698,65 @@ AR = {
     '{n} parts · press one to save just that part': '{n} أجزاء · اضغط على جزء لحفظه وحده',
     '{t} long': 'مدته {t}',
     '{t} s': '{t} ث',
+    # the web window (vidgrab/webapp.py, vidgrab/webui)
+    "DEPARTURES": "التحميلات",
+    "LINK": "الرابط",
+    "PLAYLIST": "قائمة التشغيل",
+    "Buffering…": "جارٍ التحميل…",
+    "Stalled…": "الاتصال متوقف…",
+    "Clear the list?": "مسح القائمة؟",
+    "The files stay where they are. Only this list is cleared.": "تبقى الملفات في مكانها. تُمسح القائمة فقط.",
+    "Couldn't delete": "تعذّر الحذف",
+    "FILES · {n}": "الملفات · {n}",
+    "Nothing matches. Try other words or another filter.": "لا شيء مطابق. جرّب كلمات أخرى أو عامل تصفية آخر.",
+    "On": "تشغيل",
+    "Pair the browser extension": "ربط إضافة المتصفح",
+    "Quit": "إنهاء",
+    "Restart": "إعادة التشغيل",
+    "That doesn't look like a video link": "لا يبدو هذا رابط فيديو",
+    "Working {p}%": "جارٍ العمل {p}%",
+    "{t} long · ≈ {size}": "مدته {t} · ≈ {size}",
+    "Animations": "الحركة",
+    "{n} item": "عنصر واحد",
+    "Off makes every change instant. Automatic follows Windows' own setting.": "الإيقاف يجعل كل تغيير فوريًا. التلقائي يتبع إعداد ويندوز نفسه.",
+    "WHAT'S NEW · VERSION {v}":
+        'الجديد · الإصدار {v}',
+    "What's new in VidGrab":
+        'الجديد في VidGrab',
+    'What changed in this version, with a picture for each.':
+        'ما الذي تغيّر في هذا الإصدار، مع صورة لكل تغيير.',
+    'Show':
+        'عرض',
+    'A new, smoother window':
+        'نافذة جديدة أكثر سلاسة',
+    'Every screen was rebuilt. Tabs, the library and the player now move at a steady 60 frames a second, without the stutter.':
+        'أُعيد بناء كل الشاشات. التبويبات والمكتبة والمشغّل تتحرك الآن بثبات بمعدل 60 إطارًا في الثانية، دون تقطيع.',
+    'Watch before you download':
+        'شاهِد قبل أن تنزّل',
+    'The preview plays right in the card or full screen, with quality, speed and subtitle menus.':
+        'تعمل المعاينة داخل البطاقة نفسها أو بملء الشاشة، مع قوائم للجودة والسرعة والترجمة.',
+    'Every download in the library':
+        'كل التنزيلات في المكتبة',
+    'Finished downloads slide into the library, which keeps all of them with search, filters and sorting.':
+        'تنتقل التنزيلات المكتملة إلى المكتبة، التي تحتفظ بها كلها مع البحث والتصفية والترتيب.',
+    'A clearer Audio Lab':
+        'معمل صوت أوضح',
+    'Split, compress or convert a file from one page, with the parts and their sizes shown before you save.':
+        'قسّم ملفًا أو اضغطه أو حوّله من صفحة واحدة، مع عرض الأجزاء وأحجامها قبل الحفظ.',
+    'Easier extension setup':
+        'إعداد أسهل للإضافة',
+    'Four short steps for your browser, and a code to pair it with VidGrab.':
+        'أربع خطوات قصيرة لمتصفحك، ورمز لربطه بـ VidGrab.',
+    'Paste any link':
+        'الصق أي رابط',
+    "Older links from Windows' clipboard history (Win+V), and links copied without https://, now paste straight in.":
+        'الروابط الأقدم من سجل حافظة Windows \u200f(Win+V)، والروابط المنسوخة بدون https://، تُلصق الآن مباشرة.',
+    'Sites your internet blocks':
+        'مواقع يحجبها اتصالك',
+    "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
+        'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Truer file sizes':
+        'أحجام ملفات أدق',
+    "The sizes in the Quality menu now come from the site's own server, for the exact files the download will fetch.":
+        'الأحجام في قائمة الجودة تأتي الآن من خادم الموقع نفسه، للملفات نفسها التي سيجلبها التنزيل.',
 }

@@ -9,7 +9,14 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from vidgrab.ui import run
+# When the computer's DNS can't find a site (some providers block file hosts by name), ask
+# DNS-over-HTTPS instead. Installed before anything opens a connection.
+from vidgrab import dnsfix
+dnsfix.install()
+
+# The window is a web page drawn by WebView2 (vidgrab/webapp.py). Without WebView2 it falls back
+# to the classic Tk window in vidgrab/ui.py, which stays complete for that case.
+from vidgrab.webapp import run
 
 if __name__ == "__main__":
     run()

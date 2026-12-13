@@ -29,6 +29,7 @@ DEFAULTS = {
     "player_fit": "-1",         # -1 fit, "16:9", "4:3" (mpv video-aspect-override)
     "settings_version": 2,
     "welcomed": False,          # first-run folder choice and tips have been shown
+    "whats_new_seen": "",       # the version whose "What's new" cards were last shown
     "check_updates": not TEST_BUILD,   # look for a new release on start (never in a test copy)
     "skipped_version": "",      # release the user said "Not now" to (not asked again on start)
     "language": "auto",         # "auto" (follow Windows), "en" or "ar"
