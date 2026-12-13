@@ -500,6 +500,8 @@ AR = {
     "Connection dropped. Trying again…": "انقطع الاتصال. جارٍ المحاولة مجددًا…",
     "The connection to the site kept dropping. Check your internet and try again.":
         "ظل الاتصال بالموقع ينقطع. تحقق من اتصالك بالإنترنت وحاول مجددًا.",
+    "Your internet couldn't find {host}. Your provider may be blocking this site, or the site may have moved to a new address.":
+        "تعذّر على اتصالك بالإنترنت العثور على {host}. ربما يحجب مزوّد الخدمة هذا الموقع، أو ربما انتقل الموقع إلى عنوان جديد.",
     "This site only answers connections that look like a web browser, which this version can't make.":
         "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
     "This site isn't supported (no video found on the page).":

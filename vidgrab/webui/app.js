@@ -54,6 +54,13 @@ const VG = (() => {
     return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`;
   }
   function urls(text) { return (String(text || "").match(URL_RE) || []); }
+  // A link copied without its "https://" (from a chat, or a browser that hides it): a word with
+  // a dot in its name and a path after it. Only for pasted text, where a link is meant.
+  const BARE_RE = /(?:^|(?<=\s))(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\/\S*/gi;
+  function linksIn(text) {
+    const s = String(text || "").trim(), full = urls(s);
+    return full.length ? full : (s.match(BARE_RE) || []).map(m => "https://" + m);
+  }
   let toastTimer = 0;
   function toast(text, ms = 2200) {
     const e = $("#toast"); e.textContent = text; e.classList.add("on");
@@ -329,20 +336,47 @@ const VG = (() => {
     });
   }
 
+  // Pasted links replace what is selected (all of it after Ctrl+V outside the box, or the Paste
+  // button) and stand apart from any link already there, so two never run together.
+  let pasted = false;
+  function insertLinks(list) {
+    const v = linkEl.value, a = linkEl.selectionStart ?? v.length, b = linkEl.selectionEnd ?? v.length;
+    let before = v.slice(0, a), after = v.slice(b), add = list.join(" ");
+    if (before && !/\s$/.test(before)) add = " " + add;
+    if (after && !/^\s/.test(after)) add += " ";
+    linkEl.value = before + add + after;
+    const at = (before + add).length;
+    linkEl.focus(); linkEl.setSelectionRange(at, at);
+    onLinkChanged(); maybePreview();
+  }
+  function pasteFromClipboard() {
+    call("clipboard").then(text => {
+      const list = linksIn(text);
+      if (!list.length) { flashLink(); return; }
+      if (document.activeElement !== linkEl) linkEl.select();
+      insertLinks(list);
+    });
+  }
+
   function initDownload() {
     linkEl.addEventListener("input", onLinkChanged);
     linkEl.addEventListener("blur", maybePreview);
-    linkEl.addEventListener("paste", () => setTimeout(maybePreview, 0));
+    linkEl.addEventListener("paste", e => {
+      pasted = true;
+      const text = e.clipboardData ? (e.clipboardData.getData("text/plain") || e.clipboardData.getData("text")) : "";
+      if (!text) {                       // the page got nothing: read the clipboard ourselves
+        e.preventDefault(); pasteFromClipboard(); return;
+      }
+      const list = linksIn(text);
+      if (!list.length) { setTimeout(maybePreview, 0); return; }   // not a link: paste it as it is
+      e.preventDefault();
+      insertLinks(list);
+    });
     linkEl.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); maybePreview(); startDownload(); } });
     nameEl.addEventListener("input", () => { state.nameTouched = true; });
     nameEl.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); startDownload(); } });
     $("#linkclear").addEventListener("click", () => { linkEl.value = ""; onLinkChanged(); linkEl.focus(); });
-    $("#paste").addEventListener("click", () => call("clipboard").then(text => {
-      const list = urls(text);
-      if (!list.length) { flashLink(); return; }
-      linkEl.value = list.join(" "); onLinkChanged(); maybePreview(); linkEl.focus();
-      linkEl.setSelectionRange(linkEl.value.length, linkEl.value.length);
-    }));
+    $("#paste").addEventListener("click", () => { linkEl.select(); pasteFromClipboard(); });
     $("#download").addEventListener("click", startDownload);
     $("#playlist").checked = !!S.playlist;
     $("#playlist").addEventListener("change", () => {
@@ -1313,7 +1347,10 @@ const VG = (() => {
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && state.libOpen && !sheets.length && !menu.isOpen && !state.player.theater) closeLibrary();
       if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V") && document.activeElement !== linkEl && document.activeElement.tagName !== "INPUT" && state.view === "download" && !state.libOpen && !sheets.length) {
-        e.preventDefault(); $("#paste").click();
+        // Let the system's own paste land in the link box (Windows' clipboard history, Win+V,
+        // pastes this way too); read the clipboard ourselves only if nothing arrived.
+        pasted = false; linkEl.focus(); linkEl.select();
+        setTimeout(() => { if (!pasted) pasteFromClipboard(); }, 120);
       }
     });
   }

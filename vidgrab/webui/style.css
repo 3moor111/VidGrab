@@ -105,11 +105,15 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 
 /* --------------------------------------------------------------------------- views */
 #views { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* The view coming in fades over the one going out, which stays fully drawn underneath until
+   the new one has covered it. Fading both at once let the window's own background show
+   through for a moment: a light flash between the dark board and the other views.
+   The delayed 0s transitions on .view do the "stays drawn" part. */
 .view {
-  position: absolute; inset: 0; opacity: 0; visibility: hidden; transform: translateY(8px);
-  transition: opacity 200ms ease, transform 260ms var(--ease-out), visibility 0s linear 260ms;
+  position: absolute; inset: 0; background: var(--paper); opacity: 0; visibility: hidden; transform: translateY(8px); z-index: 0;
+  transition: opacity 0s linear 300ms, transform 0s linear 300ms, visibility 0s linear 300ms;
 }
-.view.on { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease 40ms, transform 320ms var(--ease-out) 40ms, visibility 0s; z-index: 1; }
+.view.on { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease, transform 300ms var(--ease-out), visibility 0s; z-index: 2; }
 
 /* --------------------------------------------------------------------------- shared controls */
 .textbtn {

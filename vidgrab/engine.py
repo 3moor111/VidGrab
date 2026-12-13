@@ -251,6 +251,10 @@ def worth_retrying(msg) -> bool:
     return dropped_connection(msg) or "impersonate targets are available" in str(msg)
 
 
+_UNRESOLVED = re.compile(r"(?:Could not resolve host:?|Failed to resolve ['\"]?|Name or service not known.*?host ['\"]?)"
+                         r"\s*([\w.-]+\.[a-z]{2,})", re.I)
+
+
 def clean_error(msg: str) -> str:
     msg = _ANSI.sub("", str(msg)).replace("ERROR: ", "").strip()
     if dropped_connection(msg):
@@ -258,6 +262,10 @@ def clean_error(msg: str) -> str:
     if "impersonate targets are available" in msg:
         return tr("This site only answers connections that look like a web browser, which this version can't make.")
     msg = re.sub(r"^\[[\w:]+\] (?:[\w.-]+: )?", "", msg)
+    host = _UNRESOLVED.search(msg)
+    if host:
+        return tr("Your internet couldn't find {host}. Your provider may be blocking this site, or the site "
+                  "may have moved to a new address.", host=host.group(1).rstrip(".:"))
     if "Unsupported URL" in msg:
         return tr("This site isn't supported (no video found on the page).")
     low = msg.lower()
