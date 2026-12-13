@@ -146,9 +146,12 @@ def drm_locked(src: dict) -> bool:
     try:
         import urllib.request
         h = {k: val for k, val in src["headers"].items() if k.lower() in ("user-agent", "referer", "origin", "cookie")}
-        if src.get("relay"):
+        if src.get("relay"):            # asked the way the relay will ask (streamrelay.wrap)
             from curl_cffi import requests as creq
-            text = creq.get(v["url"], headers=h, impersonate="chrome", timeout=3).text[:65536]
+            from . import streamrelay
+            h = {k: val for k, val in src["headers"].items()
+                 if k.lower() in ("referer", "origin", "cookie", "accept-language")}
+            text = creq.get(v["url"], headers=h, impersonate=streamrelay.browser_target(), timeout=3).text[:65536]
         else:
             with urllib.request.urlopen(urllib.request.Request(v["url"], headers=h), timeout=3) as r:
                 text = r.read(65536).decode("utf-8", "replace")

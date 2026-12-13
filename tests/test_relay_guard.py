@@ -67,3 +67,25 @@ def test_an_unsigned_stream_is_left_as_it_was():
     out = streamrelay._rewrite_playlist("#EXTM3U\nseg-0.ts\n", "https://cdn.example/v.m3u8", _key(relay))
     piece = urllib.parse.unquote(out.splitlines()[1].split("?u=")[1])
     assert piece == "https://cdn.example/seg-0.ts"
+
+
+def test_the_relay_asks_as_the_same_browser_as_the_download():
+    """LuluStream refused curl_cffi's own newer Chrome on every stream request while yt-dlp's
+    pick (the probe's and the download's browser) got through: the relay uses yt-dlp's pick."""
+    target = streamrelay.browser_target()
+    assert isinstance(target, str) and target
+    try:
+        from yt_dlp.networking._curlcffi import CurlCFFIRH
+    except ImportError:                  # no curl_cffi here: the fallback
+        assert target == "chrome"
+    else:
+        assert target == next(iter(CurlCFFIRH._SUPPORTED_IMPERSONATE_TARGET_MAP.values()))
+
+
+def test_the_language_header_reaches_the_file_host():
+    url = streamrelay.wrap("https://cdn.example.com/hls/index.m3u8",
+                           {"Referer": "https://host.example/e/x", "Accept-Language": "en-US,en;q=0.9",
+                            "Accept": "text/html", "Sec-Fetch-Mode": "navigate"})
+    key = url.split("/r/")[1].split("?")[0]
+    sent = streamrelay._routes[key]["headers"]
+    assert sent == {"Referer": "https://host.example/e/x", "Accept-Language": "en-US,en;q=0.9"}

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -56,6 +57,28 @@ def _diagnose(url):
         print(f"relay: {parts.hostname} {addr[0]} port {port}: {result}", file=sys.stderr, flush=True)
 
 
+_target = None
+
+
+def browser_target() -> str:
+    """The browser the relay passes for: the same one yt-dlp picks for the probe and the download
+    (engine.probe / build_options use ImpersonateTarget(), i.e. yt-dlp's first choice).
+
+    File hosts sign the stream link for the browser that opened the page. curl_cffi's own
+    "chrome" is a newer Chrome than yt-dlp's pick, and LuluStream answered 403 to it on every
+    stream request while the download, asking as yt-dlp's Chrome, got 200 (site check, Dec 13)."""
+    global _target
+    if _target is None:
+        try:
+            from yt_dlp.networking._curlcffi import CurlCFFIRH
+            _target = next(iter(CurlCFFIRH._SUPPORTED_IMPERSONATE_TARGET_MAP.values()))
+        except Exception as e:           # an older or newer yt-dlp without this table
+            print(f"relay: yt-dlp's browser target unknown ({e}); using curl_cffi's Chrome",
+                  file=sys.stderr, flush=True)
+            _target = "chrome"
+    return _target
+
+
 def _take_session():
     """A session with a warm connection to the host if one is free (each new TLS handshake
     costs a second or more on these hosts); sessions aren't thread-safe, so one per request."""
@@ -63,7 +86,7 @@ def _take_session():
         if _idle:
             return _idle.pop()
     from curl_cffi import requests as creq
-    return creq.Session(impersonate="chrome")
+    return creq.Session(impersonate=browser_target())
 
 
 def _give_back(s):
@@ -428,7 +451,9 @@ def wrap(url: str, headers: dict, extra: str = "") -> str:
     # Only who-is-asking headers. curl_cffi sends Chrome's own User-Agent, Accept and Sec-Fetch-*
     # to match its TLS; adding yt-dlp's page-visit ones (Accept: text/html, Sec-Fetch-Mode:
     # navigate) on top makes LuluStream's video server answer 403.
-    keep = ("referer", "origin", "cookie", "authorization")
+    # Accept-Language stays: LuluStream signs the stream for the page visit's language (see
+    # extractors._UA_PAGE_HEADERS), and yt-dlp's download sends it too.
+    keep = ("referer", "origin", "cookie", "authorization", "accept-language")
     clean = {k: v for k, v in (headers or {}).items() if k.lower() in keep}
     _store(key, {"headers": clean, "hosts": set(), "extra": extra or ""})
     return _relay_url(key, url)      # also records the host it was handed out for

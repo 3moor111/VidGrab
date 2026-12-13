@@ -35,7 +35,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from vidgrab import config, engine, extractors, player  # noqa: E402
+from vidgrab import config, engine, extractors, player, streamrelay  # noqa: E402
 
 
 def with_timeout(fn, seconds):
@@ -157,78 +157,9 @@ def preview(url, settings, info):
                "split_audio": bool(src.get("audio"))}
         if src.get("relay") and str(v.get("url", "")).startswith("http"):
             out["asked_with"] = which_headers(v["url"], src["headers"])
-            out["fresh_look"] = fresh_look(url, settings)
         return out
     finally:
         p.close()
-
-
-def fresh_look(url, settings):
-    """New looks at the page, each stream asked for straight away a different way: tells a link
-    that is only good once from one the host refuses because of how it is asked."""
-    import urllib.request
-    from curl_cffi import requests as creq
-    yt_dlp = engine._ytdlp()
-    from yt_dlp.networking.impersonate import ImpersonateTarget
-    out = {}
-
-    def look():
-        from yt_dlp.networking.impersonate import ImpersonateTarget
-        ydl = yt_dlp.YoutubeDL({"quiet": True, "skip_download": True, "js_runtimes": engine.JS_RUNTIMES,
-                                "impersonate": ImpersonateTarget()})     # as engine.probe does
-        extractors.register(ydl)
-        info = ydl.extract_info(url, download=False, ie_key=extractors.ie_for(url))
-        f = info["requested_formats"][0] if info.get("requested_formats") else info
-        return ydl, f["url"], dict(f.get("http_headers") or {})
-
-    def relayish(h, also=()):
-        return {k: v for k, v in h.items() if k.lower() in ("referer", "origin", "cookie", *also)}
-    ways = {
-        "ydl as download": lambda ydl, u, h: ydl.urlopen(yt_dlp.networking.Request(
-            u, headers=h, extensions={"impersonate": ImpersonateTarget()})).status,
-        "chrome relay+lang": lambda ydl, u, h: creq.get(
-            u, headers=relayish(h, ("accept-language",)), impersonate="chrome", timeout=15).status_code,
-        "chrome relay+lang+cookies": lambda ydl, u, h: creq.get(
-            u, headers={**relayish(h, ("accept-language",)),
-                        "Cookie": ydl.cookiejar.get_cookie_header(u) or ""}, impersonate="chrome",
-            timeout=15).status_code,
-        "chrome ytdlp-target relay+lang": lambda ydl, u, h: creq.get(
-            u, headers=relayish(h, ("accept-language",)), impersonate=yt_target(), timeout=15,
-            stream=True).status_code,
-        "session ytdlp-target relay+lang": lambda ydl, u, h: creq.Session().get(
-            u, headers=relayish(h, ("accept-language",)), impersonate=yt_target(), timeout=15,
-            stream=True, max_redirects=5).status_code,
-        "urllib all": lambda ydl, u, h: urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=15).status,
-        "chrome all": lambda ydl, u, h: creq.get(u, headers=h, impersonate="chrome", timeout=15).status_code,
-        "chrome relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), impersonate="chrome", timeout=15).status_code,
-        "plain curl relay": lambda ydl, u, h: creq.get(u, headers=relayish(h), timeout=15).status_code,
-
-    }
-    out["ytdlp_target"] = yt_target()
-    try:
-        echo = "https://httpbin.org/headers"
-        ydl, u, h = look()
-        out["echo ydl"] = sorted(json.loads(ydl.urlopen(yt_dlp.networking.Request(
-            echo, headers=h, extensions={"impersonate": ImpersonateTarget()})).read())["headers"].items())
-        out["echo relay"] = sorted(creq.get(echo, headers=relayish(h, ("accept-language",)),
-                                            impersonate="chrome", timeout=15).json()["headers"].items())
-    except Exception as e:      # noqa: BLE001 - reported
-        out["echo"] = type(e).__name__
-    for name, way in ways.items():
-        try:
-            ydl, u, h = look()
-            out[name] = way(ydl, u, h)
-            if name == "ydl as download":
-                out["sent"] = sorted(h)
-                out["shape"] = u.split("?")[0].rsplit("/", 1)[-1]
-        except Exception as e:      # noqa: BLE001 - reported
-            out[name] = str(getattr(e, "status", "") or getattr(e, "code", "") or type(e).__name__)
-    return out
-
-
-def yt_target():
-    from yt_dlp.networking._curlcffi import CurlCFFIRH
-    return next(iter(CurlCFFIRH._SUPPORTED_IMPERSONATE_TARGET_MAP.values()))
 
 
 def which_headers(url, headers):
@@ -248,7 +179,8 @@ def which_headers(url, headers):
     got = {}
     for name, h in ways.items():
         try:
-            got[name] = creq.get(url, headers={k: v for k, v in h.items() if v}, impersonate="chrome",
+            got[name] = creq.get(url, headers={k: v for k, v in h.items() if v},
+                                 impersonate=streamrelay.browser_target(),
                                  timeout=15, stream=True).status_code
         except Exception as e:      # noqa: BLE001 - reported
             got[name] = type(e).__name__
