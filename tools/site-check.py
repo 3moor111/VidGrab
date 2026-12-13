@@ -355,7 +355,7 @@ def main(argv):
             full = engine.cached_info(url, settings) or {}
             print(say(f"   reader: {full.get('extractor_key')}  formats:"), flush=True)
             for f in (full.get("formats") or [])[-12:]:
-                host = re.sub(r"^https?://([^/]+).*", r"\\1", f.get("url") or "")
+                host = re.sub(r"^https?://([^/]+).*", r"\1", f.get("url") or "")
                 print(say(f"     {f.get('format_id')} {f.get('protocol')} {f.get('ext')} "
                           f"{f.get('height') or ''} {f.get('vcodec')}/{f.get('acodec')} @ {host}"), flush=True)
         row = {"name": name, "url": url, "read": rd}
