@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -247,6 +248,17 @@ def table(rows):
     return "\n".join(out)
 
 
+def secret_parts(urls):
+    """What --private keeps out of the output: each whole link, and every piece of it that names
+    the file (path parts, MEGA's key after #), longest first so a part never hides half a word."""
+    parts = set()
+    for u in urls:
+        parts.add(u)
+        rest = re.sub(r"^https?://[^/]+", "", u)
+        parts.update(p for p in re.split(r"[/#?!&=]", rest) if len(p) >= 6)
+    return sorted(parts, key=len, reverse=True)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("links", nargs="?", default=str(HERE / "site-links.txt"))
@@ -254,13 +266,22 @@ def main(argv):
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--only", default="", help="only names containing this (case-insensitive)")
     ap.add_argument("--json", default="")
+    ap.add_argument("--private", action="store_true",
+                    help="links come from $VG_PRIVATE_LINKS (spaces between them) instead of a file, "
+                         "and no link, file code or key is written anywhere: for links someone "
+                         "sent that shouldn't end up in a public log")
     ap.add_argument("--strict", action="store_true",
                     help="exit 1 when any link can't be read (off by default: sites that block data "
                          "centres would make every run red)")
     a = ap.parse_args(argv[1:])
 
     links = []
-    for ln in pathlib.Path(a.links).read_text(encoding="utf-8").splitlines():
+    lines = pathlib.Path(a.links).read_text(encoding="utf-8").splitlines() if not a.private else []
+    if a.private:
+        for n, u in enumerate(os.environ.get("VG_PRIVATE_LINKS", "").split(), 1):
+            kind = (extractors.match(u) or "link").replace("IE", "")
+            links.append((f"{kind} (link {n})", u))
+    for ln in lines:
         ln = ln.strip()
         if not ln or ln.startswith("#"):
             continue
@@ -271,10 +292,17 @@ def main(argv):
     if a.only:
         links = [(n, u) for n, u in links if a.only.lower() in n.lower()]
 
+    hide = secret_parts([u for _, u in links]) if a.private else []
+
+    def say(text):
+        for part in hide:
+            text = text.replace(part, "…")
+        return text
+
     settings = dict(config.DEFAULTS)
     rows = []
     for name, url in links:
-        print(f"== {name}: {url}", flush=True)
+        print(say(f"== {name}: {url}"), flush=True)
         info, rd = read(url, settings)
         row = {"name": name, "url": url, "read": rd}
         if info is not None:
@@ -286,11 +314,11 @@ def main(argv):
                 row["download"], err = with_timeout(lambda: download(url, settings, info), 420)
                 if err:
                     row["download"] = {"ok": False, "why": err}
-        print("   " + json.dumps({k: v for k, v in row.items() if k not in ("name", "url")},
-                                 ensure_ascii=False), flush=True)
+        print(say("   " + json.dumps({k: v for k, v in row.items() if k not in ("name", "url")},
+                                       ensure_ascii=False)), flush=True)
         rows.append(row)
 
-    md = table(rows)
+    md = say(table(rows))
     read_ok = sum(1 for r in rows if r["read"]["ok"])
     pv_ok = sum(1 for r in rows if (r.get("preview") or {}).get("ok"))
     dl_ok = sum(1 for r in rows if (r.get("download") or {}).get("ok"))
@@ -300,7 +328,7 @@ def main(argv):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write("## Sites\n\n" + md + "\n" + summary)
-    if a.json:
+    if a.json and not a.private:
         pathlib.Path(a.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
     return 1 if a.strict and read_ok < len(rows) else 0
 
