@@ -152,11 +152,38 @@ def preview(url, settings, info):
         why = "mpv could not open the stream" if "error" in events else "it never started playing"
         said = [ln for ln in p.said if ln][-3:]
         v = src["video"]
-        return {"ok": False, "why": why + (": " + " / ".join(said) if said else ""), "label": src["label"],
-                "relay": bool(src.get("relay")), "protocol": v.get("protocol"), "ext": v.get("ext"),
-                "split_audio": bool(src.get("audio"))}
+        out = {"ok": False, "why": why + (": " + " / ".join(said) if said else ""), "label": src["label"],
+               "relay": bool(src.get("relay")), "protocol": v.get("protocol"), "ext": v.get("ext"),
+               "split_audio": bool(src.get("audio"))}
+        if src.get("relay") and str(v.get("url", "")).startswith("http"):
+            out["asked_with"] = which_headers(v["url"], src["headers"])
+        return out
     finally:
         p.close()
+
+
+def which_headers(url, headers):
+    """When the relay is refused: the server's answer to the same link asked a few ways, so the
+    report shows which request header the host now checks (status code per way)."""
+    from curl_cffi import requests as creq
+    relay = {k: v for k, v in headers.items() if k.lower() in ("referer", "origin", "cookie", "authorization")}
+    pick = {k.lower(): v for k, v in headers.items()}
+    ways = {
+        "relay": relay,
+        "+ua": {**relay, "User-Agent": pick.get("user-agent", "")},
+        "+lang": {**relay, "Accept-Language": pick.get("accept-language", "")},
+        "+ua+lang": {**relay, "User-Agent": pick.get("user-agent", ""),
+                     "Accept-Language": pick.get("accept-language", "")},
+        "all": dict(headers),
+    }
+    got = {}
+    for name, h in ways.items():
+        try:
+            got[name] = creq.get(url, headers={k: v for k, v in h.items() if v}, impersonate="chrome",
+                                 timeout=15, stream=True).status_code
+        except Exception as e:      # noqa: BLE001 - reported
+            got[name] = type(e).__name__
+    return got
 
 
 # --------------------------------------------------------------------------- download
@@ -305,6 +332,8 @@ def main(argv):
         print(say(f"== {name}: {url}"), flush=True)
         info, rd = read(url, settings)
         row = {"name": name, "url": url, "read": rd}
+        if a.private and rd.get("title"):
+            rd["title"] = "…"      # someone else's file: its name stays out of the log too
         if info is not None:
             if not a.no_preview:
                 row["preview"], err = with_timeout(lambda: preview(url, settings, info), 150)
