@@ -18,12 +18,16 @@ output keeps the input's own format whenever ffmpeg can write it.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import subprocess
 import threading
 import time
 from collections import deque
+
+log = logging.getLogger(__name__)
 
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -35,7 +39,10 @@ LEVELS = {
     "tiny": 64,         # speech only
 }
 LEVEL_NAMES = ("light", "medium", "small", "tiny")
-PARTS = (2, 3, 4)
+PARTS = tuple(range(2, 11))          # equal parts: 2 to 10 (the phone app offers 2, 3, 4)
+EVERY_MIN = (5, 10, 15, 20, 30, 45, 60)   # or a part every so many minutes
+MAX_PARTS = 24                       # "every 5 minutes" of a three-hour file is not a split
+CONVERT_KBPS = (128, 192, 256, 320)  # what a lossy convert can be written at
 
 # output format -> (extension, encoder, extra args). Lossless ones take no bitrate.
 FORMATS = {
@@ -80,6 +87,8 @@ class AudioLabError(Exception):
 # --------------------------------------------------------------------------- reading a file
 _DUR = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _BITRATE = re.compile(r"Audio:.*?(\d+)\s*kb/s")
+_AUDIO = re.compile(r"Stream #\S+.*?Audio:\s*([A-Za-z0-9_]+)[^,\n]*(?:,\s*(\d+)\s*Hz)?(?:,\s*([^,\n]+))?")
+_TOTAL_BITRATE = re.compile(r"Duration:.*?bitrate:\s*(\d+)\s*kb/s")
 
 
 def _info_text(ff: str, path: str) -> str:
@@ -94,7 +103,18 @@ def parse_info(text: str) -> dict:
     d = _DUR.search(text)
     dur = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)) if d else None
     b = _BITRATE.search(text)
-    return {"duration": dur, "has_audio": "Audio:" in text, "bitrate": int(b.group(1)) if b else None}
+    out = {"duration": dur, "has_audio": "Audio:" in text, "bitrate": int(b.group(1)) if b else None,
+           "codec": None, "sample_rate": None, "channels": None, "has_video": "Video:" in text}
+    a = _AUDIO.search(text)
+    if a:
+        out["codec"] = a.group(1)
+        out["sample_rate"] = int(a.group(2)) if a.group(2) else None
+        out["channels"] = (a.group(3) or "").strip() or None
+    if out["bitrate"] is None:
+        t = _TOTAL_BITRATE.search(text)
+        if t and not out["has_video"]:
+            out["bitrate"] = int(t.group(1))
+    return out
 
 
 def info(ff: str, path: str) -> dict:
@@ -117,6 +137,43 @@ def split_plan(duration: float, parts: int) -> list[tuple[float, float]]:
         length = round(duration - start, 3) if i == parts - 1 else round(step, 3)
         out.append((start, length))
     return out
+
+
+def split_plan_every(duration: float, seconds: float) -> list[tuple[float, float]]:
+    """(start, length) of parts `seconds` long; the last one is what is left. A last piece
+    shorter than a few seconds joins the one before it instead of becoming a file of its own."""
+    if not duration or duration <= 0:
+        raise AudioLabError("Couldn't read how long this file is.")
+    if not seconds or seconds <= 0:
+        raise AudioLabError("Pick a length.")
+    out, start = [], 0.0
+    while start < duration - 1e-6:
+        length = min(seconds, duration - start)
+        out.append((round(start, 3), round(length, 3)))
+        start += seconds
+    if len(out) > 1 and out[-1][1] < 5:
+        s0, l0 = out[-2]
+        out[-2:] = [(s0, round(duration - s0, 3))]
+    return out
+
+
+def plan_for(duration: float, parts: int | None = None, every: float | None = None) -> list[tuple[float, float]]:
+    """The split the window shows and split() cuts: equal parts, or a part every `every` seconds."""
+    if every:
+        plan = split_plan_every(duration, every)
+        if len(plan) > MAX_PARTS:
+            raise AudioLabError("That makes too many parts. Pick a longer length.")
+        return plan
+    if parts not in PARTS:
+        raise AudioLabError("Split into 2 to 10 parts.")
+    return split_plan(duration, parts)
+
+
+def estimate_size(duration: float | None, kbps: int | None) -> int | None:
+    """Bytes a file of this length takes at this bitrate (for the size shown before a job)."""
+    if not duration or not kbps:
+        return None
+    return int(duration * kbps * 1000 / 8)
 
 
 def compress_target(src_ext: str, level: str, source_kbps: int | None) -> tuple[str, int]:
@@ -228,24 +285,31 @@ def _check_source(ff: str, src: str) -> dict:
 
 
 # --------------------------------------------------------------------------- the three jobs
-def split(ff: str, src: str, parts: int, out_dir: str | None = None, cancel=None, progress=None) -> list[str]:
-    """Cut `src` into `parts` equal pieces: name (part 1 of 3).ext ... Returns the new paths."""
-    if parts not in PARTS:
-        raise AudioLabError("Split into 2, 3 or 4 parts.")
+def split(ff: str, src: str, parts: int | None = None, out_dir: str | None = None, cancel=None, progress=None,
+          *, every: float | None = None, only=None) -> list[str]:
+    """Cut `src` into `parts` equal pieces, or a piece every `every` seconds: name (part 1 of 3).ext
+    ... `only` (1-based part numbers) cuts just those parts. Returns the new paths."""
+    if not every and parts not in PARTS:
+        raise AudioLabError("Split into 2 to 10 parts.")
     meta = _check_source(ff, src)
-    plan = split_plan(meta["duration"], parts)
+    plan = plan_for(meta["duration"], parts, every)
+    total = len(plan)
+    wanted = sorted({int(i) for i in only}) if only else list(range(1, total + 1))
+    if not wanted or wanted[0] < 1 or wanted[-1] > total:
+        raise AudioLabError("That part is not in this split.")
     out_dir = out_dir or os.path.dirname(os.path.abspath(src))
     stem, ext = os.path.splitext(os.path.basename(src))
     video_in = ext.lower() in VIDEO_EXTS
     out_ext = ".m4a" if video_in else ext
     made = []
     try:
-        for i, (start, length) in enumerate(plan, 1):
-            dest = unique_path(os.path.join(out_dir, f"{stem} (part {i} of {parts}){out_ext}"))
+        for n, i in enumerate(wanted):
+            start, length = plan[i - 1]
+            dest = unique_path(os.path.join(out_dir, f"{stem} (part {i} of {total}){out_ext}"))
 
-            def piece(p, i=i):
+            def piece(p, n=n):
                 if progress:
-                    progress((i - 1 + p) / parts)
+                    progress((n + p) / len(wanted))
             cmd = [ff, "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src, "-vn", "-map", "0:a:0",
                    "-map_metadata", "0"]
             ok = False
@@ -259,7 +323,7 @@ def split(ff: str, src: str, parts: int, out_dir: str | None = None, cancel=None
                 fmt = "m4a" if video_in else {**_SAME, **_LOSSLESS_SAME}.get(out_ext.lower())
                 if fmt is None or not has_encoder(ff, FORMATS[fmt][1]):
                     fmt = "m4a"
-                    dest = unique_path(os.path.join(out_dir, f"{stem} (part {i} of {parts}).m4a"))
+                    dest = unique_path(os.path.join(out_dir, f"{stem} (part {i} of {total}).m4a"))
                 kb = None if fmt in LOSSLESS else max(128, meta["bitrate"] or 192)
                 _run(cmd + _codec_args(fmt, kb) + [dest], length, cancel, piece, dest)
             made.append(dest)
@@ -293,8 +357,9 @@ def compress(ff: str, src: str, level: str, out_dir: str | None = None, cancel=N
             "kbps": kbps, "format": fmt}
 
 
-def convert(ff: str, src: str, fmt: str, out_dir: str | None = None, cancel=None, progress=None) -> str:
-    """The sound of any video or audio file, written as `fmt`."""
+def convert(ff: str, src: str, fmt: str, out_dir: str | None = None, cancel=None, progress=None,
+            *, kbps: int | None = None) -> str:
+    """The sound of any video or audio file, written as `fmt` (lossy ones at `kbps`, 192 by default)."""
     if fmt not in FORMATS:
         raise AudioLabError("Pick a format.")
     if not has_encoder(ff, FORMATS[fmt][1]):
@@ -303,7 +368,7 @@ def convert(ff: str, src: str, fmt: str, out_dir: str | None = None, cancel=None
     out_dir = out_dir or os.path.dirname(os.path.abspath(src))
     stem = os.path.splitext(os.path.basename(src))[0]
     dest = unique_path(os.path.join(out_dir, f"{stem}.{FORMATS[fmt][0]}"))
-    kb = None if fmt in LOSSLESS else 192
+    kb = None if fmt in LOSSLESS else (kbps if kbps in CONVERT_KBPS else 192)
     cmd = [ff, "-y", "-i", src, "-vn", "-map", "0:a:0", "-map_metadata", "0", *_codec_args(fmt, kb)]
     _run(cmd + [dest], meta["duration"], cancel, progress, dest)
     if progress:
@@ -317,3 +382,47 @@ def human_size(n: float) -> str:
             return f"{n:.0f} B" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n} B"
+
+
+def fmt_time(secs: float | None) -> str:
+    """1:05, 12:30, 1:02:03."""
+    if secs is None:
+        return ""
+    secs = int(round(secs))
+    h, rest = divmod(secs, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+# --------------------------------------------------------------------------- the list of sessions
+SESSIONS_FILE = "audiolab.json"
+SESSIONS_LIMIT = 200
+
+
+def load_sessions(path: str) -> list[dict]:
+    """The window's list of past jobs, newest first. A missing or broken file is an empty list
+    (and a broken one is logged): the list is a convenience, never a reason not to open."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        log.warning("the audio lab's list could not be read (%s): %s", path, e)
+        return []
+    items = data.get("sessions") if isinstance(data, dict) else None
+    return [d for d in (items or []) if isinstance(d, dict) and d.get("id")][:SESSIONS_LIMIT]
+
+
+def save_sessions(path: str, sessions: list[dict]) -> bool:
+    """Write the list whole (to a temporary file, then swapped in), so a crash mid-write never
+    leaves half a file. Jobs still running are saved as they were last seen."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "sessions": list(sessions)[:SESSIONS_LIMIT]}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except OSError as e:
+        log.warning("the audio lab's list could not be saved (%s): %s", path, e)
+        return False

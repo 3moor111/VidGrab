@@ -38,6 +38,20 @@ def pieces_of(size: int, piece: int):
     return [(o, min(o + piece, size)) for o in range(0, size, piece)]
 
 
+def whole_file_chunks(info_dict: dict, chunk: int | None) -> dict:
+    """The format with VidGrab's range size for a whole-file download (see engine: "vidgrab_
+    chunk_size"). Only this downloader, the one for plain http(s) files, applies it; the pieces
+    of HLS/DASH streams come through yt-dlp's fragment downloader and never see it. A format
+    that is itself one byte range (a Range header) or names its own size is left alone."""
+    if not chunk:
+        return info_dict
+    opts = info_dict.get("downloader_options") or {}
+    headers = {k.lower() for k in (info_dict.get("http_headers") or {})}
+    if opts.get("http_chunk_size") or "range" in headers:
+        return info_dict
+    return {**info_dict, "downloader_options": {**opts, "http_chunk_size": chunk}}
+
+
 def _downloader_class():
     from yt_dlp.downloader.http import HttpFD
     from yt_dlp.networking import Request
@@ -50,6 +64,7 @@ def _downloader_class():
 
     class ParallelHttpFD(HttpFD):
         def real_download(self, filename, info_dict):
+            info_dict = whole_file_chunks(info_dict, self.params.get("vidgrab_chunk_size"))
             conns = int(self.params.get("concurrent_fragment_downloads") or 1)
             headers = HTTPHeaderDict({"Accept-Encoding": "identity"}, info_dict.get("http_headers"))
             if (conns < 2 or filename == "-" or self.params.get("test") or self.params.get("ratelimit")

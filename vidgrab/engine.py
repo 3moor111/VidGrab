@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import importlib
 import os
 import queue
@@ -16,6 +17,8 @@ from dataclasses import dataclass, field
 from . import DATA_DIR_NAME, plugin_path
 from .config import app_data_dir
 from .i18n import tr
+
+log = logging.getLogger(__name__)
 
 # yt-dlp takes over a second to import, so it loads on a background thread after the
 # window is up (warm_up) instead of delaying the app's start.
@@ -251,6 +254,10 @@ def worth_retrying(msg) -> bool:
     return dropped_connection(msg) or "impersonate targets are available" in str(msg)
 
 
+_UNRESOLVED = re.compile(r"(?:Could not resolve host:?|Failed to resolve ['\"]?|Name or service not known.*?host ['\"]?)"
+                         r"\s*([\w.-]+\.[a-z]{2,})", re.I)
+
+
 def clean_error(msg: str) -> str:
     msg = _ANSI.sub("", str(msg)).replace("ERROR: ", "").strip()
     if dropped_connection(msg):
@@ -258,6 +265,10 @@ def clean_error(msg: str) -> str:
     if "impersonate targets are available" in msg:
         return tr("This site only answers connections that look like a web browser, which this version can't make.")
     msg = re.sub(r"^\[[\w:]+\] (?:[\w.-]+: )?", "", msg)
+    host = _UNRESOLVED.search(msg)
+    if host:
+        return tr("Your internet couldn't find {host}. Your provider may be blocking this site, or the site "
+                  "may have moved to a new address.", host=host.group(1).rstrip(".:"))
     if "Unsupported URL" in msg:
         return tr("This site isn't supported (no video found on the page).")
     low = msg.lower()
@@ -591,8 +602,11 @@ class DownloadManager:
                 opts["impersonate"] = ImpersonateTarget()
         else:
             # Plain file links come down in 10 MB ranges: some CDNs (Bilibili's) refuse a request
-            # for the whole file with "403 Forbidden", and others throttle it.
-            opts["http_chunk_size"] = 10 << 20
+            # for the whole file with "403 Forbidden", and others throttle it. Not yt-dlp's own
+            # http_chunk_size: that also reaches the pieces of DASH streams that are byte ranges
+            # of one file (VK's low qualities), where yt-dlp asks past the piece's end ("Conflicting
+            # range") and the download ends empty. parallel.py applies it to whole files only.
+            opts["vidgrab_chunk_size"] = 10 << 20
             if job.gentle:
                 opts["concurrent_fragment_downloads"] = 2
         browser = s.get("cookies_browser", "None")
@@ -758,6 +772,19 @@ def _size(f, duration) -> float:
     return size or 0
 
 
+def _is_video(f) -> bool:
+    """A format with a picture. yt-dlp writes vcodec "none" for audio-only and leaves it None
+    when the site did not say (Twitch and Kick clips, Streamable, Loom, Imgur): those still
+    have a picture when they have a resolution, and dropping them left only MP3 to choose."""
+    return f.get("vcodec") != "none" and bool(_res(f))
+
+
+def _has_audio(f) -> bool:
+    """Sound in this format. Neither codec named means one ordinary file with both in it."""
+    a = f.get("acodec")
+    return a not in (None, "none") or (a is None and f.get("vcodec") is None)
+
+
 def _is_h264(f) -> bool:
     return (f.get("vcodec") or "").startswith(("avc", "h264"))
 
@@ -766,10 +793,10 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
     """One entry per real resolution of this video, best first, with the size it will download at."""
     formats = info.get("formats") or []
     duration = info.get("duration")
-    videos = [f for f in formats if f.get("vcodec") not in (None, "none") and _res(f)
+    videos = [f for f in formats if _is_video(f)
               and "watermark" not in (f.get("format_note") or "").lower()]
     if not videos:
-        videos = [f for f in formats if f.get("vcodec") not in (None, "none") and _res(f)]
+        videos = [f for f in formats if _is_video(f)]
     audios = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
     if prefer_h264:   # what the download's sort order (acodec:aac, ext:m4a) will pick
         audios.sort(key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0))
@@ -784,18 +811,188 @@ def video_options(info: dict, prefer_h264: bool) -> list[dict]:
             at = [f for f in at if _is_h264(f)]
         pick = max(at, key=lambda f: (f.get("fps") or 0, f.get("tbr") or 0))
         fps = round(pick.get("fps") or 0)
-        has_audio = pick.get("acodec") not in (None, "none")
+        has_audio = _has_audio(pick)
         size = _size(pick, duration) + (0 if has_audio else _size(audio, duration))
         label = f"{res}p" + (str(fps) if fps > 30 else "")
         if (pick.get("dynamic_range") or "SDR") != "SDR":
             label += " HDR"
-        options.append({"res": res, "fps": fps, "label": label, "size": size})
+        options.append({"res": res, "fps": fps, "label": label, "size": size,
+                        "formats": [x["format_id"] for x in (pick, None if has_audio else audio) if x and x.get("format_id")]})
+    # The download doesn't pick by this simple rule: it runs yt-dlp's own format choice with its
+    # sort order. Ask that same choice which files each quality will really fetch.
+    try:
+        for o in options:
+            picked = download_pick(info, prefer_h264, o["res"])
+            if picked:
+                o["formats"] = [f["format_id"] for f in picked if f.get("format_id")]
+                o["size"] = sum(_size(f, duration) for f in picked)
+    except Exception:
+        log.info("couldn't ask yt-dlp which formats the download will use", exc_info=True)
+    return options
+
+
+VIDEO_FORMAT = "bv*[format_note!*=?watermark]+ba/b[format_note!*=?watermark]/bv*+ba/b"
+
+
+def video_sort(quality, prefer_h264: bool) -> list[str]:
+    """The download's format_sort for a quality ("best" or a resolution)."""
+    sort = [] if str(quality) == "best" else [f"res:{quality}"]
+    if prefer_h264:
+        sort += ["vcodec:h264", "acodec:aac"]
+    return sort + ["ext:mp4:m4a"]
+
+
+def download_pick(info: dict, prefer_h264: bool, quality) -> list[dict]:
+    """The formats a video download at this quality will fetch: yt-dlp's own choice, made with
+    the download's format string and sort order. [] when it picks nothing."""
+    formats = [f for f in info.get("formats") or [] if f.get("format_id")]
+    if not formats:
+        return []
+    yt_dlp = _ytdlp()
+    opts = {"quiet": True, "no_warnings": True, "logger": _Logger(None),
+            "format": VIDEO_FORMAT, "format_sort": video_sort(quality, prefer_h264)}
+    if find_ffmpeg():
+        opts["ffmpeg_location"] = find_ffmpeg()
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        work = {"formats": [dict(f) for f in formats], "_format_sort_fields": info.get("_format_sort_fields") or []}
+        ydl.sort_formats(work)
+        chosen = ydl._select_formats(work["formats"], ydl.build_format_selector(VIDEO_FORMAT))
+    if not chosen:
+        return []
+    top = chosen[0]
+    return list(top.get("requested_formats") or [top])
+
+
+# --------------------------------------------------------------------------- real sizes
+# The sites' own numbers are often missing (then size = bitrate × length, a guess) or rough. The
+# preview asks the server instead: a file's real length from its headers, and for HLS streams
+# the size of a few of its pieces spread over the video, scaled to the whole.
+_MEASURE_TIMEOUT = 6
+
+
+def _http_length(ydl, url, headers) -> int:
+    from yt_dlp.networking import Request
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        try:
+            with ydl.urlopen(Request(url, headers={**(headers or {}), **extra}, method=method)) as r:
+                h = r.headers
+                total = re.search(r"/(\d+)\s*$", h.get("Content-Range") or "")
+                if total:
+                    return int(total.group(1))
+                if method == "HEAD" and (h.get("Content-Length") or "").isdigit():
+                    n = int(h["Content-Length"])
+                    if n > 1024:
+                        return n
+        except Exception as e:
+            log.info("size check %s failed: %s", method, e)
+    return 0
+
+
+def _hls_size(ydl, url, headers) -> int:
+    from yt_dlp.networking import Request
+    from urllib.parse import urljoin
+    with ydl.urlopen(Request(url, headers=headers or {})) as r:
+        text = r.read(4 << 20).decode("utf-8", "replace")
+    if "#EXT-X-STREAM-INF" in text:          # a master list, not the stream itself
+        return 0
+    segs, dur, byterange = [], None, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            try:
+                dur = float(line[8:].split(",")[0])
+            except ValueError:
+                dur = None
+        elif line.startswith("#EXT-X-BYTERANGE:"):
+            byterange = int(line.split(":", 1)[1].split("@")[0])
+        elif line and not line.startswith("#"):
+            segs.append((urljoin(url, line), dur or 0.0, byterange))
+            dur, byterange = None, None
+    if not segs:
+        return 0
+    if all(b for _, _, b in segs):            # the list itself says how big every piece is
+        return sum(b for _, _, b in segs)
+    total = sum(d for _, d, _ in segs)
+    n = len(segs)
+    picks = sorted({n // 4, n // 2, (3 * n) // 4} if n >= 4 else set(range(n)))
+    got, got_dur = 0, 0.0
+    for i in picks:
+        u, d, _ = segs[i]
+        size = _http_length(ydl, u, headers)
+        if size and d:
+            got += size
+            got_dur += d
+    if not got_dur or not total:
+        return 0
+    return int(got / got_dur * total)
+
+
+def _measure(ydl, f) -> int:
+    if f.get("filesize"):
+        return int(f["filesize"])
+    proto = f.get("protocol") or ""
+    url, headers = f.get("url"), f.get("http_headers") or {}
+    if not url:
+        return 0
+    if proto in ("http", "https"):
+        return _http_length(ydl, url, headers)
+    if proto in ("m3u8", "m3u8_native"):
+        return _hls_size(ydl, url, headers)
+    return 0
+
+
+def measure_sizes(url: str, settings: dict, options: list[dict]) -> dict:
+    """{format_id: real size in bytes} for the formats these options will download, as far as
+    the servers tell. Formats it couldn't measure are left out."""
+    info = cached_info(url, settings)
+    if not info:
+        return {}
+    by_id = {f.get("format_id"): f for f in info.get("formats") or [] if f.get("format_id")}
+    wanted = []
+    for o in options:
+        for fid in o.get("formats") or []:
+            if fid in by_id and fid not in wanted:
+                wanted.append(fid)
+    if not wanted:
+        return {}
+    from . import extractors
+    yt_dlp = _ytdlp()
+    opts = {"quiet": True, "no_warnings": True, "logger": _Logger(None), "socket_timeout": _MEASURE_TIMEOUT}
+    browser = settings.get("cookies_browser", "None")
+    if browser and browser != "None":
+        opts["cookiesfrombrowser"] = (browser.lower(),)
+    if extractors.match(url) and _can_impersonate():
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        opts["impersonate"] = ImpersonateTarget()
+    out = {}
+    from concurrent.futures import ThreadPoolExecutor
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        def one(fid):
+            try:
+                return fid, _measure(ydl, by_id[fid])
+            except Exception as e:
+                log.info("couldn't measure format %s: %s", fid, e)
+                return fid, 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for fid, size in pool.map(one, wanted[:12]):
+                if size:
+                    out[fid] = size
+    return out
+
+
+def apply_sizes(options: list[dict], sizes: dict) -> list[dict]:
+    """The options with each size replaced by the measured one, where all its files were measured."""
+    for o in options:
+        ids = o.get("formats") or []
+        if ids and all(i in sizes for i in ids):
+            o["size"] = sum(sizes[i] for i in ids)
+            o["exact"] = True
     return options
 
 
 def _best_video(info: dict, prefer_h264: bool) -> dict:
     """The format a "Best" video download will most likely use (for the preview's details)."""
-    formats = [f for f in info.get("formats") or [] if f.get("vcodec") not in (None, "none") and _res(f)]
+    formats = [f for f in info.get("formats") or [] if _is_video(f)]
     if not formats:
         return info if _res(info) else {}
     top = max(_res(f) for f in formats)

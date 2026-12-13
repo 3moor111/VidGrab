@@ -6,6 +6,7 @@ read from vendor/mpv. Without it the preview simply isn't offered.
 from __future__ import annotations
 
 import os
+import logging
 import queue
 import re
 import sys
@@ -13,6 +14,7 @@ import threading
 
 from . import engine
 
+log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _mpv = None
 _tried = False
@@ -91,16 +93,17 @@ def sources(info: dict) -> list[dict]:
     formats = [f for f in info.get("formats") or [] if f.get("url")]
     if not formats and info.get("url"):
         formats = [info]
-    audios = [f for f in formats if _has(f, "acodec") and not _has(f, "vcodec")]
+    audios = [f for f in formats if _has(f, "acodec") and not _has(f, "vcodec") and not engine._res(f)]
     audios.sort(key=lambda f: ((f.get("acodec") or "").startswith("mp4a"), f.get("abr") or f.get("tbr") or 0))
     best_audio = audios[-1] if audios else None
-    videos = [f for f in formats if _has(f, "vcodec") and engine._res(f)
+    # a site that names no codec still has a picture when it has a size (engine._is_video)
+    videos = [f for f in formats if engine._is_video(f)
               and "watermark" not in (f.get("format_note") or "").lower()]
     out = []
     for res in sorted({engine._res(f) for f in videos}, reverse=True):
         at = [f for f in videos if engine._res(f) == res]
         # complete files beat split streams, then the cheapest codec, then direct over HLS
-        pick = min(at, key=lambda f: (not _has(f, "acodec") and best_audio is not None, _codec_rank(f),
+        pick = min(at, key=lambda f: (not engine._has_audio(f) and best_audio is not None, _codec_rank(f),
                                       "m3u8" in (f.get("protocol") or ""), -(f.get("fps") or 0),
                                       -(f.get("tbr") or 0)))
         fps = round(pick.get("fps") or 0)
@@ -108,7 +111,7 @@ def sources(info: dict) -> list[dict]:
             "label": f"{res}p" + (str(fps) if fps > 30 else ""),
             "res": res,
             "video": pick,
-            "audio": None if _has(pick, "acodec") else best_audio,
+            "audio": None if engine._has_audio(pick) else best_audio,
             "headers": _headers(pick, info),
         })
     if not out and formats:   # unknown resolution (some file hosts): still playable
@@ -143,9 +146,12 @@ def drm_locked(src: dict) -> bool:
     try:
         import urllib.request
         h = {k: val for k, val in src["headers"].items() if k.lower() in ("user-agent", "referer", "origin", "cookie")}
-        if src.get("relay"):
+        if src.get("relay"):            # asked the way the relay will ask (streamrelay.wrap)
             from curl_cffi import requests as creq
-            text = creq.get(v["url"], headers=h, impersonate="chrome", timeout=3).text[:65536]
+            from . import streamrelay
+            h = {k: val for k, val in src["headers"].items()
+                 if k.lower() in ("referer", "origin", "cookie", "accept-language")}
+            text = creq.get(v["url"], headers=h, impersonate=streamrelay.browser_target(), timeout=3).text[:65536]
         else:
             with urllib.request.urlopen(urllib.request.Request(v["url"], headers=h), timeout=3) as r:
                 text = r.read(65536).decode("utf-8", "replace")
@@ -214,7 +220,9 @@ class Player:
             try:
                 fn()
             except Exception:
-                pass
+                # a refused property or a stream mpv couldn't open: the player carries on with
+                # the next command, but the reason is on record (it was dropped)
+                log.warning("mpv command failed", exc_info=True)
 
     def _later(self, fn):
         self._jobs.put(fn)
@@ -228,7 +236,9 @@ class Player:
                            demuxer_cache_time=0.0, paused_for_cache=False, pause=paused)
         video, audio = src["video"]["url"], src["audio"]["url"] if src["audio"] else None
         props = {}
-        if src.get("relay"):
+        # pieces that need the playlist's signature added (Loom): mpv can't do that, the relay can
+        extra = src["video"].get("extra_param_to_segment_url") or ""
+        if src.get("relay") or extra:
             # file hosts: the relay sends the headers and passes their browser check
             from . import streamrelay
             if src["video"].get("mega_key"):   # encrypted: the relay decrypts it while playing
@@ -236,8 +246,9 @@ class Player:
             elif src["video"].get("abyss_base"):   # its start is encrypted, and it may come in parts
                 video = streamrelay.wrap_abyss(src["video"])
             else:
-                video = streamrelay.wrap(video, src["headers"])
-            audio = audio and streamrelay.wrap(audio, src["headers"])
+                video = streamrelay.wrap(video, src["headers"], extra)
+            audio = audio and streamrelay.wrap(
+                audio, src["headers"], (src["audio"] or {}).get("extra_param_to_segment_url") or "")
             props = {"referrer": "", "http-header-fields": []}
         else:
             h = dict(src["headers"])

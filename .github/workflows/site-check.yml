@@ -1,0 +1,63 @@
+# Every sample link in tools/site-links.txt, read, previewed (libmpv with no window) and
+# downloaded at the smallest quality, the same way the app does it. GitHub's machines are in a
+# data centre, so a site that blocks data centres fails here and may still work at home: the
+# table says which step failed and the site's own words.
+name: site check
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Only sites whose name contains this (empty: all)"
+        required: false
+        default: ""
+      links:
+        description: "Links to check instead of the list, with spaces between them. They are masked in the log and never written to the summary or an artifact."
+        required: false
+        default: ""
+  push:
+    paths: ["tools/site-check.py", "tools/site-links.txt", ".github/workflows/site-check.yml",
+            "vidgrab/engine.py", "vidgrab/extractors.py", "vidgrab/player.py", "vidgrab/streamrelay.py",
+            "requirements.txt"]
+
+jobs:
+  sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4        # YouTube's player needs a JavaScript runtime
+        with:
+          node-version: "20"
+      - name: libmpv and ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q libmpv2 ffmpeg >/dev/null
+      - run: pip install -q -r requirements.txt
+      - name: Hide the links from the log
+        if: github.event.inputs.links != ''
+        # Read from the event file, not passed through env: a step's env is printed in its log
+        # header before any mask exists.
+        run: |
+          for u in $(jq -r .inputs.links "$GITHUB_EVENT_PATH"); do
+            echo "::add-mask::$u"
+            for part in $(echo "${u#*://*/}" | tr '/#?!&=' '      '); do
+              [ ${#part} -ge 6 ] && echo "::add-mask::$part"
+            done
+          done
+          true
+      - name: Check the links that were sent
+        if: github.event.inputs.links != ''
+        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private
+      - name: Check every site
+        if: github.event.inputs.links == ''
+        env:
+          ONLY: ${{ github.event.inputs.only }}
+        run: python tools/site-check.py tools/site-links.txt --json site-results.json --only "$ONLY"
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event.inputs.links == ''
+        with:
+          name: site-results
+          path: site-results.json
+          retention-days: 14

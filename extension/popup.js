@@ -6,10 +6,10 @@
    app's, so the extension can never drift out of step with it. */
 
 const S = globalThis.VidGrabStrings;      // strings.js: every word, both languages
+const P = globalThis.VidGrabPanel;        // panel.js: the answer, drawn as on the video
 let LANG = "ar";                         // chosen at init: override, else the app, else the browser
 const T = (text, fields) => S.t(LANG, text, fields);
 
-const PROBE_TIMEOUT = 90000;
 const B = globalThis.VidGrabBridge;      // bridge-client.js: one copy of the conversation
 
 const VIEW = document.getElementById("view");
@@ -20,7 +20,6 @@ let bridge = null;      // {port, token}
 let appInfo = null;     // what /v1/status said
 let probe = null;       // the app's answer about pageUrl
 let pageUrl = null;
-let mode = "video";
 
 /* --- small helpers ---------------------------------------------------------------------- */
 
@@ -43,20 +42,6 @@ function setFoot() {
   FOOT.textContent = bits.join(" · ");
 }
 
-function fmtSize(bytes) {
-  if (!bytes || bytes < 1) return "";
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} ${T("جيجا")}` : `${Math.round(mb)} ${T("ميجا")}`;
-}
-
-function fmtTime(sec) {
-  const s = Math.round(sec || 0);
-  if (!s) return "";
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-  const two = (n) => String(n).padStart(2, "0");
-  return h ? `${h}:${two(m)}:${two(r)}` : `${m}:${two(r)}`;
-}
-
 function browserName() {
   return /Edg\//.test(navigator.userAgent) ? "Edge" : "Chrome";
 }
@@ -65,6 +50,22 @@ function browserName() {
 
 async function call(port, path, opts) {
   return B.request(port, path, opts);
+}
+
+/** The worker's answer. Probes and downloads go through it, as the button on the video does:
+    one answer cache for both, and one question at a time to the app, so the popup and a button
+    on the page never collide in the app's one-at-a-time check. */
+function ask(message) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(message, (reply) => {
+        if (chrome.runtime.lastError) { resolve({ ok: false, error: "no_worker" }); return; }
+        resolve(reply || { ok: false, error: "no_reply" });
+      });
+    } catch (e) {
+      resolve({ ok: false, error: "no_worker" });
+    }
+  });
 }
 
 async function saveBridge(b) {
@@ -197,105 +198,18 @@ function renderPair(message) {
 
 function renderResult() {
   clear();
-  const d = probe || {};
   const card = node("div", "card");
-
-  if (d.thumbnail) {
-    const img = node("img", "thumb");
-    img.alt = "";
-    img.referrerPolicy = "no-referrer";
-    // Some hosts only serve the picture to their own player. Then there is no thumbnail: say
-    // nothing rather than leave an empty box where a picture should be.
-    img.onerror = () => img.remove();
-    img.src = d.thumbnail;
-    card.append(img);
-  }
-
-  card.append(node("div", "title", d.title || T("بدون عنوان")));
-  const bits = [];
-  if (d.uploader) bits.push(d.uploader);
-  if (d.duration) bits.push(fmtTime(d.duration));
-  if (d.is_playlist && d.count) bits.push(T("بلاي ليست فيها {n}", { n: d.count }));
-  if (bits.length) card.append(node("div", "meta", bits.join(" · ")));
-  if (d.is_playlist) {
-    card.append(node("p", "hint", T("هينزل الفيديو اللي في اللينك لوحده. البلاي ليست كلها من VidGrab نفسه.")));
-  }
-
-  const tabs = node("div", "tabs");
-  const vTab = node("button", "tab", T("فيديو"));
-  const aTab = node("button", "tab", T("صوت"));
-  tabs.append(vTab, aTab);
-  card.append(tabs);
-
-  const select = node("select");
-  const options = () => {
-    if (mode === "video") {
-      const list = [{ value: "best", label: T("أفضل جودة") }];
-      for (const o of d.video_options || []) {
-        const size = fmtSize(o.size);
-        list.push({ value: String(o.res), label: (o.label || `${o.res}p`) + (size ? ` · ${size}` : "") });
-      }
-      return list;
-    }
-    const list = (d.audio_options || []).map((o) => {
-      const size = fmtSize(o.size);
-      return { value: String(o.kbps), label: `${o.kbps} kbps` + (size ? ` · ${size}` : "") };
-    });
-    if (!list.length) list.push({ value: "320", label: "320 kbps" });
-    return list;
-  };
-  const fill = () => {
-    select.textContent = "";
-    for (const o of options()) {
-      const op = node("option", null, o.label);
-      op.value = o.value;
-      select.append(op);
-    }
-    if (mode === "audio") {                     // highest bitrate first, chosen by default
-      const vals = Array.from(select.options).map((o) => Number(o.value)).sort((a, b) => b - a);
-      if (vals.length) select.value = String(vals[0]);
-    }
-  };
-  const sync = () => {
-    vTab.setAttribute("aria-pressed", String(mode === "video"));
-    aTab.setAttribute("aria-pressed", String(mode === "audio"));
-    fill();
-  };
-  vTab.onclick = () => { mode = "video"; sync(); };
-  aTab.onclick = () => { mode = "audio"; sync(); };
-  sync();
-  card.append(select);
-
-  const go = node("button", "primary", T("تنزيل"));
-  card.append(go);
-  const note = node("p", "hint", T("هينزل بـ VidGrab على {where}، مش هنا في المتصفح.", { where: bridge ? T("جهازك") : T("الجهاز") }));
-  card.append(note);
-
-  go.onclick = async () => {
-    go.disabled = true;
-    go.textContent = T("بيضيف…");
-    const r = await call(bridge.port, "/v1/download", {
-      method: "POST", token: bridge.token,
-      body: { url: pageUrl, mode, quality: select.value }, timeout: 15000,
-    });
-    go.disabled = false;
-    go.textContent = T("تنزيل");
-    if (r && r.status === 200 && r.data && r.data.job_id) {
-      chrome.runtime.sendMessage({ type: "badge" }).catch(() => {});
-      return renderDone();
-    }
-    if (r && r.status === 401) {
-      await forgetBridge();
-      return renderPair(T("الجلسة اتلغت من VidGrab. اربط من جديد."));
-    }
-    const why = r && r.data && r.data.error;
-    note.className = "err";
-    note.textContent = why === "too_many"
-      ? T("طلبات كتير في وقت قصير. استنى دقيقة وجرّب.")
-      : T("مش قادر أضيف التحميل. اتأكد إن VidGrab لسه مفتوح.");
-  };
-
   VIEW.append(card);
+  P.render(card, probe || {}, {
+    T,
+    download: (spec) => ask({ type: "vg-download", spec: { url: pageUrl, mode: spec.mode, quality: spec.quality } }),
+    done: () => renderDone(),
+    failed: (why) => {
+      if (why !== "not_paired") return false;
+      forgetBridge().then(() => renderPair(T("الجلسة اتلغت من VidGrab. اربط من جديد.")));
+      return true;
+    },
+  });
   RECONNECT.hidden = false;
   setFoot();
 }
@@ -332,13 +246,13 @@ function renderCandidates(found) {
 
 async function probeCandidate(url) {
   renderLoading(T("بيدوّر على الفيديو…"));
-  const r = await call(bridge.port, "/v1/probe", { method: "POST", token: bridge.token, body: { url }, timeout: PROBE_TIMEOUT });
-  if (r && r.status === 200 && r.data) {
+  const r = await ask({ type: "vg-probe", url });
+  if (r && r.ok && r.data) {
     pageUrl = url;
     probe = r.data;
     return renderResult();
   }
-  if (r && r.status === 401) {
+  if (r && r.error === "not_paired") {
     await forgetBridge();
     return renderPair(T("الجلسة اتلغت من VidGrab. اربط من جديد."));
   }
@@ -395,28 +309,28 @@ async function scanPage() {
   renderCandidates(found);
 }
 
-async function renderProbe() {
+async function renderProbe(fresh) {
   const tab = await activeTab();
   if (!tab || !tab.url) return renderNoPage(T("مش قادر أقرا التاب ده."));
   if (!/^https?:/i.test(tab.url)) return renderNoPage(T("الصفحة دي مش صفحة ويب عادية."));
   pageUrl = tab.url;
-  mode = "video";
   probe = null;
   renderLoading(T("بيدوّر على الفيديو…"));
-  const r = await call(bridge.port, "/v1/probe", {
-    method: "POST", token: bridge.token, body: { url: pageUrl }, timeout: PROBE_TIMEOUT,
-  });
-  if (!r) return renderError(T("VidGrab مش بيرد. اتأكد إنه لسه مفتوح."), init);
-  if (r.status === 401) {
-    await forgetBridge();
-    return renderPair(T("الجلسة اتلغت من VidGrab. اربط من جديد."));
-  }
-  if (r.status === 200 && r.data) {
+  const r = await ask({ type: "vg-probe", url: pageUrl, fresh: !!fresh });
+  if (r && r.ok && r.data) {
     probe = r.data;
     return renderResult();
   }
-  if (r.data && r.data.error === "busy") {
-    return renderError(T("VidGrab مشغول بفيديو تاني. استنى لحظة وجرّب."), renderProbe);
+  const why = r && r.error;
+  if (why === "app_closed" || why === "no_worker" || why === "no_reply") {
+    return renderError(T("VidGrab مش بيرد. اتأكد إنه لسه مفتوح."), init);
+  }
+  if (why === "not_paired") {
+    await forgetBridge();
+    return renderPair(T("الجلسة اتلغت من VidGrab. اربط من جديد."));
+  }
+  if (why === "busy") {
+    return renderError(T("VidGrab مشغول بفيديو تاني. استنى لحظة وجرّب."), () => renderProbe(true));
   }
   return scanPage();       // the app could not read this page: look for the media in it
 }
@@ -444,6 +358,11 @@ async function applyLanguage() {
     select.value = (await chrome.storage.sync.get({ language: "auto" })).language;
   }
 }
+
+// the panel's look, once, from the same file that draws it on the video
+const PANEL_STYLE = document.createElement("style");
+PANEL_STYLE.textContent = P.CSS;
+document.head.append(PANEL_STYLE);
 
 async function init() {
   await applyLanguage();

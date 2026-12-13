@@ -1,0 +1,67 @@
+# Drives the real browser extension in a real Chromium against the real bridge (with a stand-in
+# probe), so the on-video button, its panel and the popup are checked on every change to them.
+# Results are plain PASS/FAIL lines in the log; the screenshots are kept as an artifact.
+name: extension check
+
+on:
+  push:
+    paths: ["extension/**", "vidgrab/bridge.py", "tools/extension-check.mjs", "tools/bridge-stub.py",
+            "tools/overlay-*.html", ".github/workflows/extension-check.yml"]
+  workflow_dispatch:
+
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04      # Playwright's Chromium has no build for newer Ubuntu yet
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Playwright and its Chromium
+        run: |
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i -s playwright@1.57.0
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y -q xvfb >/dev/null
+      - name: Run every mode
+        env:
+          PW_BASE: /tmp/pw
+        run: |
+          set +e
+          status=0
+          run_mode () {   # $1 = mode, $2.. = extra stub args
+            mode="$1"; shift
+            rm -f /tmp/bridge-state.json /tmp/bridge-probes.txt /tmp/bridge-queued.jsonl
+            python tools/bridge-stub.py --probes /tmp/bridge-probes.txt "$@" > /tmp/stub-$mode.log 2>&1 &
+            stub=$!
+            for i in $(seq 1 40); do [ -s /tmp/bridge-state.json ] && break; sleep 0.25; done
+            code=$(python -c "import json;print(json.load(open('/tmp/bridge-state.json'))['code'])")
+            echo "::group::mode $mode"
+            PROBES=/tmp/bridge-probes.txt QUEUE=/tmp/bridge-queued.jsonl \
+              xvfb-run -a --server-args="-screen 0 1280x900x24" \
+              node tools/extension-check.mjs --ext extension --mode "$mode" --code "$code" \
+                --url "https://example.com/watch?v=1" --title "فيديو تجريبي" --out "shots/$mode"
+            rc=$?
+            echo "::endgroup::"
+            echo "mode $mode -> exit $rc"
+            [ $rc -ne 0 ] && status=1
+            kill $stub 2>/dev/null; wait $stub 2>/dev/null
+          }
+          run_mode pair
+          run_mode wrong
+          run_mode overlay --fail-url vg=unreadable
+          run_mode page
+          # closed: no app at all
+          echo "::group::mode closed"
+          PW_BASE=/tmp/pw xvfb-run -a node tools/extension-check.mjs --ext extension --mode closed --out shots/closed
+          rc=$?; echo "::endgroup::"; echo "mode closed -> exit $rc"; [ $rc -ne 0 ] && status=1
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extension-check-shots
+          path: shots/
+          retention-days: 14

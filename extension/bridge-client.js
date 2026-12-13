@@ -44,7 +44,12 @@
     await chrome.storage.local.remove("bridge");
   }
 
-  /** The app, if it is running: {port, token, info}. token is null when not paired yet. */
+  /** The app, if it is running: {port, token, info}. token is null when not paired yet.
+
+      The saved token goes with every port, not only the one it was saved with: when another
+      program took the app's usual port, the app opens on the next one and the browser is still
+      the same paired browser there. Asking that port without the token read "not paired" and
+      sent people back to type a code they had already typed. */
   async function discover() {
     const saved = await stored();
     const order = saved && saved.port
@@ -52,11 +57,14 @@
       : PORTS.slice();
     for (const port of order) {
       const r = await request(port, "/v1/status", {
-        token: saved && saved.port === port ? saved.token : null,
+        token: saved ? saved.token : null,
         timeout: 1500,
       });
       if (!r || !r.data || r.data.bridge !== 1) continue;
-      if (r.status === 200) return { port, token: saved.token, info: r.data };
+      if (r.status === 200) {
+        if (saved && saved.port !== port) await remember({ port, token: saved.token });
+        return { port, token: saved.token, info: r.data };
+      }
       if (r.status === 401) return { port, token: null, info: r.data };
     }
     return null;

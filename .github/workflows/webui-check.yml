@@ -1,0 +1,62 @@
+# Drives VidGrab's web window in a real Chromium against the real Python Api
+# (tools/webui-bridge.py), in English on a first run and in Arabic. Prints PASS/FAIL lines,
+# including which properties move during every view change and how long the worst frame took.
+# The screenshots are kept as an artifact.
+name: webui check
+
+on:
+  push:
+    paths: ["vidgrab/webui/**", "vidgrab/webapp.py", "vidgrab/i18n.py", "tools/webui-*",
+            ".github/workflows/webui-check.yml"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Python side
+        run: pip install -q -r requirements.txt
+      - name: Playwright and its Chromium
+        run: |
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i -s playwright@1.57.0
+          npx playwright install --with-deps chromium
+      - name: Check the window
+        env:
+          PW_BASE: /tmp/pw
+        run: |
+          set +e
+          status=0
+          python tools/webui-bridge.py --port 8765 > /tmp/bridge-en.log 2>&1 &
+          en=$!
+          sleep 4
+          echo "::group::English, first run"
+          node tools/webui-check.mjs --port 8765 --lang en --out shots/en || status=1
+          echo "::endgroup::"
+          kill $en; wait $en 2>/dev/null
+          python tools/webui-bridge.py --port 8766 --lang ar --welcomed > /tmp/bridge-ar.log 2>&1 &
+          ar=$!
+          sleep 4
+          echo "::group::Arabic"
+          node tools/webui-check.mjs --port 8766 --lang ar --out shots/ar || status=1
+          echo "::endgroup::"
+          kill $ar; wait $ar 2>/dev/null
+          if [ $status -ne 0 ]; then echo "--- bridge logs"; tail -50 /tmp/bridge-*.log; fi
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webui-check-shots
+          path: shots/
+          retention-days: 14

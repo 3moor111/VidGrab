@@ -7,6 +7,7 @@ window handle) and without touching the main window.
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 import sys
@@ -21,14 +22,15 @@ from .i18n import has_rtl, tr, wrap_visual
 from .theme import (BOARD_MUTED, BOARD_TEXT, CHROME, CHROME_HOVER, CHROME_TRACK, ON_YELLOW, STAGE,
                     YELLOW, YELLOW_HOVER, Animator, ctk_icon, scale)
 
-SPEEDS = [("0.25×", 0.25), ("0.5×", 0.5), ("0.75×", 0.75), ("Normal", 1.0), ("1.25×", 1.25),
+SPEEDS = [("0.25×", 0.25), ("0.5×", 0.5), ("0.75×", 0.75), ("1×", 1.0), ("1.25×", 1.25),
           ("1.5×", 1.5), ("1.75×", 1.75), ("2×", 2.0)]
 # How the picture fills the panel: mpv's video-aspect-override. "-1" keeps the file's own
-# shape and letterboxes it (fit); the other two force a shape.
-FITS = [("Fit", "-1"), ("16:9", "16:9"), ("4:3", "4:3")]
-KEYS = [("Space", "Play / pause"), ("\u2190  \u2192", "Back / forward 5 s"), ("F", "Fullscreen"),
-        ("Esc", "Leave fullscreen"), ("M", "Mute"), ("Double-click", "Fullscreen"),
-        ("Click", "Play / pause")]
+# shape and letterboxes it; the other two stretch it to a shape. They live in the gear menu:
+# a chip that read "Fit" on the bar told nobody what it was for.
+FITS = [("Original shape", "-1"), ("Stretch to 16:9", "16:9"), ("Stretch to 4:3", "4:3")]
+SKIP_S = 10         # the back / forward buttons (the arrow keys keep their 5 s)
+MARK = "\u2713  "   # ahead of the current choice in the gear menu
+log = logging.getLogger(__name__)
 STALL_S = 4.0       # playing but the clock has not moved this long: say so
 BAR_H = 84
 
@@ -200,6 +202,17 @@ class SeekBar(tk.Canvas):
         self.coords(self.knob, xp - r, cy - r, xp + r, cy + r)
 
 
+def poster_parts(img):
+    """(dimmed poster, small copy of it) for PlayerPanel. Pure PIL, safe on any thread: about
+    10 ms for a 1280×720 thumbnail, which the link check now spends on its own thread instead
+    of the window's (it landed while the preview card was opening)."""
+    from PIL import ImageEnhance
+    dim = ImageEnhance.Brightness(img).enhance(0.45)
+    small = dim.copy()
+    small.thumbnail((480, 270))
+    return dim, small
+
+
 def _panel_for(widget):
     """Walk up the master chain to the enclosing PlayerPanel, if any."""
     w = widget
@@ -211,14 +224,18 @@ def _panel_for(widget):
 
 
 class Chip(ctk.CTkButton):
-    """Small dark dropdown on the control bar (speed, quality)."""
+    """Small dark dropdown on the control bar. With icon= it shows that icon instead of a
+    chevron (what the chip is for), and with text=False only the icon (the gear)."""
 
-    def __init__(self, master, fonts, values, command):
-        super().__init__(master, text="", width=10, height=round(30), corner_radius=8, fg_color=CHROME,
+    def __init__(self, master, fonts, values, command, icon=None, text=True):
+        super().__init__(master, text="", width=10 if text else 36, height=round(30) if text else 36,
+                         corner_radius=8, fg_color=CHROME if text else "transparent",
                          hover_color=CHROME_HOVER, text_color=BOARD_TEXT, font=fonts.medium,
-                         image=ctk_icon("chevron-down", 14, BOARD_MUTED), compound="right",
-                         command=self._open)
+                         image=ctk_icon(icon or "chevron-down", 16 if icon else 14,
+                                        BOARD_TEXT if icon else BOARD_MUTED),
+                         compound="left" if icon else "right", command=self._open)
         self.cmd = command
+        self.has_text = text
         self.menu = DropdownMenu(self, values=values, command=self._pick, fg_color="#1E2227",
                                  hover_color=CHROME_HOVER, text_color=BOARD_TEXT, font=fonts.body)
 
@@ -226,13 +243,15 @@ class Chip(ctk.CTkButton):
         self.menu.configure(values=values)
 
     def _open(self):
+        _Tip.hide_all()
         self.menu.open(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + 2)
         panel = _panel_for(self)
         if panel is not None:
             panel._chip_menu_open = True
 
     def _pick(self, value):
-        self.configure(text=value + " ")
+        if self.has_text:
+            self.show(value)
         self.cmd(value)
         panel = _panel_for(self)
         if panel is not None:
@@ -241,7 +260,99 @@ class Chip(ctk.CTkButton):
                 panel._motion()      # menu closed without moving the mouse: re-arm the hide timer
 
     def show(self, value):
-        self.configure(text=value + " ")
+        if self.has_text:
+            self.configure(text=(" " + value + " ") if self.cget("compound") == "left" else value + " ")
+
+
+class _Tip:
+    """A short label that appears above a control while the pointer rests on it: what the
+    button does and its key. Only one shows at a time; any click hides it."""
+
+    _live = []
+    DELAY_MS = 450
+
+    def __init__(self, widget, text, fonts):
+        self.w, self.text, self.f = widget, text, fonts
+        self.win = None
+        self.job = None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", lambda _e: self.hide(), add="+")
+        _Tip._live.append(self)
+
+    @classmethod
+    def hide_all(cls):
+        for tip in list(cls._live):
+            tip.hide()
+
+    def set(self, text):
+        self.text = text
+        if self.win is not None:
+            self.hide()
+
+    def _enter(self, _e=None):
+        if self.job is None and self.win is None:
+            self.job = self.w.after(self.DELAY_MS, self._show)
+
+    def _inside(self):
+        # CTkButton is a canvas plus a label: going from one to the other is a Leave and an
+        # Enter on the same button, which must not make the tip blink
+        try:
+            x, y = self.w.winfo_pointerxy()
+            x0, y0 = self.w.winfo_rootx(), self.w.winfo_rooty()
+            return x0 <= x < x0 + self.w.winfo_width() and y0 <= y < y0 + self.w.winfo_height()
+        except tk.TclError:
+            return False
+
+    def _leave(self, _e=None):
+        if not self._inside():
+            self.hide()
+
+    def _show(self):
+        self.job = None
+        try:
+            if not self.w.winfo_viewable() or not self._inside():
+                return
+        except tk.TclError:
+            return
+        _Tip.hide_all()
+        win = tk.Toplevel(self.w)
+        win.withdraw()
+        win.overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        lbl = tk.Label(win, text=self.text, bg="#1E2227", fg=BOARD_TEXT, bd=0, padx=8, pady=4,
+                       font=(self.f.small.cget("family"),
+                             -round(abs(int(self.f.small.cget("size"))) * scale(self.w))),
+                       highlightthickness=1, highlightbackground=CHROME_HOVER)
+        lbl.pack()
+        win.update_idletasks()
+        tw, th = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = self.w.winfo_rootx() + self.w.winfo_width() // 2 - tw // 2
+        y = self.w.winfo_rooty() - th - 6
+        sw = self.w.winfo_screenwidth()
+        x = max(4, min(x, sw - tw - 4))
+        if y < 4:
+            y = self.w.winfo_rooty() + self.w.winfo_height() + 6
+        win.geometry(f"+{x}+{y}")
+        win.deiconify()
+        self.win = win
+
+    def hide(self):
+        if self.job is not None:
+            try:
+                self.w.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
 
 
 def _icon_button(master, name, command, px=20, size=36):
@@ -300,31 +411,20 @@ class PlayerPanel(tk.Frame):
         self.seek.pack(fill="x", padx=8, pady=(4, 0))
         inner = ctk.CTkFrame(self.bar, fg_color=CHROME, corner_radius=0)
         inner.pack(fill="both", expand=True, padx=(12, 8), pady=(0, 6))
+        # Left: play, back / forward 10 s, the clock, sound. Right: fullscreen, the gear
+        # (picture shape), then the pickers, each shown only when there is something to pick:
+        # a chip with a single choice in it was a button that did nothing.
         self.play_btn = ctk.CTkButton(inner, text="", image=ctk_icon("play", 16, ON_YELLOW), width=40,
                                       height=40, corner_radius=20, fg_color=YELLOW, hover_color=YELLOW_HOVER,
                                       command=self.toggle)
-        self.play_btn.pack(side="left", padx=(0, 10))
+        self.play_btn.pack(side="left", padx=(0, 6))
+        self.back_btn = _icon_button(inner, "rewind", lambda: self.nudge(-SKIP_S), px=18, size=34)
+        self.back_btn.pack(side="left")
+        self.fwd_btn = _icon_button(inner, "forward", lambda: self.nudge(SKIP_S), px=18, size=34)
+        self.fwd_btn.pack(side="left", padx=(0, 8))
         self.time_lbl = ctk.CTkLabel(inner, text="0:00 / 0:00", font=fonts.small, text_color=BOARD_TEXT,
-                                     width=108, anchor="w")
+                                     width=96, anchor="w")
         self.time_lbl.pack(side="left")
-        self.fs_btn = _icon_button(inner, "expand", self.toggle_fullscreen)
-        self.fs_btn.pack(side="right")
-        self.quality = Chip(inner, fonts, [], self._pick_quality)
-        self.quality.pack(side="right", padx=(4, 4))
-        self.speed = Chip(inner, fonts, [tr(s) for s, _ in SPEEDS], self._pick_speed)
-        self.speed.show(tr("Normal"))
-        self.speed.pack(side="right", padx=4)
-        self.keys = Chip(inner, fonts, ["%s    %s" % (k, tr(d)) for k, d in KEYS], lambda _v: None)
-        self.keys.show("?")
-        self.keys.pack(side="right", padx=4)
-        self.audio = Chip(inner, fonts, [], self._pick_audio)   # packed only for 2+ audio tracks
-        self._audio_ids = {}
-        self.fit = Chip(inner, fonts, [tr(k) for k, _ in FITS], self._pick_fit)
-        self.fit.show(tr(next((k for k, v in FITS if v == self._setting("player_fit", "-1")), "Fit")))
-        self.fit.pack(side="right", padx=4)
-        self.subs = Chip(inner, fonts, [tr("Off")], self._pick_subtitle)
-        self.subs.show(tr("Off"))
-        self.subs.pack(side="right", padx=4)
         self.vol = ctk.CTkSlider(inner, from_=0, to=100, width=80, height=16, button_length=0,
                                  fg_color=CHROME_TRACK, progress_color=BOARD_TEXT, button_color=BOARD_TEXT,
                                  button_hover_color="#FFFFFF", command=self._volume)
@@ -332,6 +432,35 @@ class PlayerPanel(tk.Frame):
         self.vol_btn = _icon_button(inner, "volume", self._toggle_mute)
         self.vol_btn.pack(side="left", padx=(6, 0))
         self.vol.pack(side="left", padx=(2, 0))
+
+        self.fs_btn = _icon_button(inner, "expand", self.toggle_fullscreen)
+        self.gear = Chip(inner, fonts, [], self._pick_fit, icon="settings", text=False)
+        self._fill_gear()
+        self.quality = Chip(inner, fonts, [], self._pick_quality)          # 2+ sources
+        self.speed = Chip(inner, fonts, [tr(s) for s, _ in SPEEDS], self._pick_speed, icon="speed")
+        self.speed.show(tr("1×"))
+        self.subs = Chip(inner, fonts, [tr("Off")], self._pick_subtitle, icon="subtitles")   # 1+ files
+        self.subs.show(tr("Off"))
+        self.audio = Chip(inner, fonts, [], self._pick_audio, icon="audio-track")           # 2+ tracks
+        self._audio_ids = {}
+        self._sub_files = {tr("Off"): None}
+        self._right_shown = {"quality": False, "subs": False, "audio": False}
+        self._repack_right()
+
+        # what each control does, and its key, while the pointer rests on it
+        self.tips = {
+            "play": _Tip(self.play_btn, tr("Play / pause") + "  (Space)", fonts),
+            "back": _Tip(self.back_btn, tr("Back 10 seconds") + "  (\u2190 5 s)", fonts),
+            "fwd": _Tip(self.fwd_btn, tr("Forward 10 seconds") + "  (\u2192 5 s)", fonts),
+            "mute": _Tip(self.vol_btn, tr("Mute") + "  (M)", fonts),
+            "vol": _Tip(self.vol, tr("Volume") + "  (\u2191 \u2193)", fonts),
+            "fs": _Tip(self.fs_btn, tr("Fullscreen") + "  (F)", fonts),
+            "gear": _Tip(self.gear, tr("Picture shape"), fonts),
+            "quality": _Tip(self.quality, tr("Video quality"), fonts),
+            "speed": _Tip(self.speed, tr("Playback speed"), fonts),
+            "subs": _Tip(self.subs, tr("Subtitles"), fonts),
+            "audio": _Tip(self.audio, tr("Audio track"), fonts),
+        }
 
         inner.bind("<Configure>", self._fit_controls, add="+")
         self._slim = False
@@ -409,14 +538,49 @@ class PlayerPanel(tk.Frame):
         self._poster_hq_job = self.after(140, self._draw_poster)
 
     def _fit_controls(self, e):
-        """Narrow player: drop the volume slider (the mute button stays)."""
-        slim = e.width < round(560 * self.sc)
+        """Narrow player: drop the volume slider first (the mute button stays), then the back /
+        forward buttons (the arrow keys still skip)."""
+        slim = e.width < round(600 * self.sc)
+        tiny = e.width < round(470 * self.sc)
         if slim != self._slim:
             self._slim = slim
             if slim:
                 self.vol.pack_forget()
             else:
                 self.vol.pack(side="left", padx=(2, 0), after=self.vol_btn)
+        if tiny != getattr(self, "_tiny", False):
+            self._tiny = tiny
+            if tiny:
+                self.back_btn.pack_forget()
+                self.fwd_btn.pack_forget()
+            else:
+                self.back_btn.pack(side="left", after=self.play_btn)
+                self.fwd_btn.pack(side="left", padx=(0, 8), after=self.back_btn)
+
+    def _repack_right(self):
+        """Right side, from the edge in: fullscreen, gear, quality, speed, subtitles, audio.
+        Pickers with nothing to pick stay off the bar."""
+        order = [(self.fs_btn, True, (0, 0)), (self.gear, True, (2, 2)),
+                 (self.quality, self._right_shown["quality"], (4, 4)), (self.speed, True, (4, 4)),
+                 (self.subs, self._right_shown["subs"], (4, 4)), (self.audio, self._right_shown["audio"], (4, 4))]
+        for w, _show, _pad in order:
+            if w.winfo_manager():
+                w.pack_forget()
+        for w, show, pad in order:
+            if show:
+                w.pack(side="right", padx=pad)
+
+    def _show_right(self, name, show):
+        if self._right_shown.get(name) != bool(show):
+            self._right_shown[name] = bool(show)
+            self._repack_right()
+
+    def _fill_gear(self):
+        """The gear's menu: the picture shapes, a check mark ahead of the one in use."""
+        cur = self._setting("player_fit", "-1")
+        if cur not in [v for _, v in FITS]:
+            cur = "-1"
+        self.gear.set_values([(MARK if v == cur else "     ") + tr(k) for k, v in FITS])
 
     # ------------------------------------------------------------------ placement
     def dock(self, slot, size=None, hidden=False):
@@ -507,10 +671,7 @@ class PlayerPanel(tk.Frame):
         if not isinstance(s, dict) or s.get(key) == value:
             return
         s[key] = value
-        try:
-            config.save(s)
-        except Exception:
-            pass
+        config.save(s)               # logs its own failure; the choice still holds this run
 
     def _speed_value(self):
         v = self._setting("player_speed", 1.0)
@@ -522,7 +683,7 @@ class PlayerPanel(tk.Frame):
 
     def _speed_label(self):
         v = self._speed_value()
-        return tr(next((k for k, s in SPEEDS if abs(s - v) < 1e-6), "Normal"))
+        return tr(next((k for k, s in SPEEDS if abs(s - v) < 1e-6), "1×"))
 
     # ------------------------------------------------------------------ loading
     def prepare(self, srcs, poster=None):
@@ -537,6 +698,7 @@ class PlayerPanel(tk.Frame):
             self.quality.set_values([s["label"] for s in srcs])
         idx = player.default_source(srcs)
         self.quality.show(srcs[idx]["label"] if srcs else "—")
+        self._show_right("quality", len(srcs) > 1)
         self.speed.show(self._speed_label())
         self.player.set("video-aspect-override", self._setting("player_fit", "-1"))
         if poster is not None and poster is not self._poster_src:
@@ -597,6 +759,7 @@ class PlayerPanel(tk.Frame):
             values.append(name)
         self.subs.set_values(values)
         self.subs.show(tr("Off"))
+        self._show_right("subs", len(values) > 1)
 
     def _retry_through_relay(self):
         """A stream that failed to open gets one more try through the local relay before the
@@ -612,15 +775,13 @@ class PlayerPanel(tk.Frame):
         self.player.open(src, getattr(self, "_current_start", 0.0), False)
         return True
 
-    def _set_poster_src(self, img):
-        """Dim the poster once; keep a small copy to scale from while the player is resizing."""
+    def _set_poster_src(self, img, parts=None):
+        """Dim the poster once; keep a small copy to scale from while the player is resizing.
+        parts: poster_parts(img), made ahead on a worker thread (see there)."""
         self._poster_src, self._poster_dim, self._poster_small = img, None, None
         self._poster_bright = None
         if img is not None:
-            from PIL import ImageEnhance
-            self._poster_dim = ImageEnhance.Brightness(img).enhance(0.45)
-            self._poster_small = self._poster_dim.copy()
-            self._poster_small.thumbnail((480, 270))
+            self._poster_dim, self._poster_small = parts if parts is not None else poster_parts(img)
 
     def _poster_resized(self):
         """Mid-animation: a quick draw from the small copy now, the sharp one once it settles."""
@@ -629,8 +790,8 @@ class PlayerPanel(tk.Frame):
             self.after_cancel(self._poster_hq_job)
         self._poster_hq_job = self.after(140, self._draw_poster)
 
-    def set_poster(self, img):
-        self._set_poster_src(img)
+    def set_poster(self, img, parts=None):
+        self._set_poster_src(img, parts)
         if self.state in ("loading", "error"):
             self._draw_poster()
 
@@ -653,6 +814,11 @@ class PlayerPanel(tk.Frame):
                 self._hide_poster()
                 self._refresh_audio()
         elif name == "error":
+            if self.state not in ("loading", "playing"):
+                # mpv reports a failure of the stream that stop() just closed (Hide, a new
+                # link): it isn't this panel's news any more, and it used to put "won't stream
+                # here" over the next video's poster
+                return
             if self._retry_through_relay():
                 return
             self.state = "error"
@@ -780,7 +946,7 @@ class PlayerPanel(tk.Frame):
             tracks = []
         self._audio_ids = {}
         if len(tracks) < 2:
-            self.audio.pack_forget()
+            self._show_right("audio", False)
             return
         for n, t in enumerate(tracks, 1):
             name = " ".join(x for x in (t.get("title"), (t.get("lang") or "").upper()) if x) or "%s %d" % (tr("Audio"), n)
@@ -790,7 +956,7 @@ class PlayerPanel(tk.Frame):
         self.audio.set_values(list(self._audio_ids))
         cur = next((k for k, v in self._audio_ids.items() if v == self.player.get("aid")), next(iter(self._audio_ids)))
         self.audio.show(cur)
-        self.audio.pack(side="right", padx=4, before=self.keys)
+        self._show_right("audio", True)
 
     def _pick_audio(self, label):
         i = self._audio_ids.get(label)
@@ -798,8 +964,9 @@ class PlayerPanel(tk.Frame):
             self.player.set("aid", i)
 
     def _pick_fit(self, label):
-        value = {tr(k): v for k, v in FITS}.get(label, "-1")
+        value = {tr(k): v for k, v in FITS}.get(label.replace(MARK, "").strip(), "-1")
         self._remember("player_fit", value)
+        self._fill_gear()
         if self.player:
             self.player.set("video-aspect-override", value)
 
@@ -846,6 +1013,7 @@ class PlayerPanel(tk.Frame):
         muted = not self.player.get("mute", False)
         self.player.set("mute", muted)
         self.vol_btn.configure(image=ctk_icon("mute" if muted else "volume", 20, BOARD_TEXT))
+        self.tips["mute"].set(tr("Sound on" if muted else "Mute") + "  (M)")
 
     # ------------------------------------------------------------------ fullscreen
     def _can_fullscreen(self, force=False):
@@ -909,6 +1077,7 @@ class PlayerPanel(tk.Frame):
             self._fs_mode = "cover"
             self.place(in_=app, x=0, y=0, width=0, height=0, relwidth=1, relheight=1)
         self.fs_btn.configure(image=ctk_icon("shrink", 20, BOARD_TEXT))
+        self.tips["fs"].set(tr("Leave fullscreen") + "  (Esc)")
         try:
             app.update_idletasks()
             tk.Misc.lift(self)
@@ -965,6 +1134,7 @@ class PlayerPanel(tk.Frame):
             return
         self._show_bar()
         self.fs_btn.configure(image=ctk_icon("expand", 20, BOARD_TEXT))
+        self.tips["fs"].set(tr("Fullscreen") + "  (F)")
         if mode == "window":
             try:
                 self.tk.call("wm", "forget", self._w)
@@ -987,16 +1157,16 @@ class PlayerPanel(tk.Frame):
         if self.on_close_fullscreen is not None:
             try:
                 self.on_close_fullscreen()
-            except Exception:
-                pass
+            except Exception:        # the panel is restored either way; the app's refit failed
+                log.exception("re-fitting the window after fullscreen failed")
 
     def _any_menu_open(self):
         """True when a speed/quality Chip dropdown is open. The viewable check
         catches a menu closed by an outside click; the flag (set in Chip._open
         and cleared in Chip._pick) covers menus whose toplevel does not report
         itself as viewable."""
-        for chip in (getattr(self, "speed", None), getattr(self, "quality", None), getattr(self, "fit", None),
-                     getattr(self, "subs", None), getattr(self, "audio", None), getattr(self, "keys", None)):
+        for chip in (getattr(self, "speed", None), getattr(self, "quality", None), getattr(self, "gear", None),
+                     getattr(self, "subs", None), getattr(self, "audio", None)):
             if chip is None:
                 continue
             menu = getattr(chip, "menu", None)

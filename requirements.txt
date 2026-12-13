@@ -4,7 +4,7 @@
 # could ship different libraries (a yt-dlp bump alone changes what the app can download).
 # Raising a pin is now a deliberate commit, not something that happens during a build.
 #
-# customtkinter stays on 5.2.x on purpose: the window is written against 5.2's API
+# customtkinter is only the fallback window now (no WebView2), and stays on 5.2.x on purpose: the window is written against 5.2's API
 # (_deactivate_windows_window_header_manipulation, DropdownMenu's import path). 6.x is a
 # different API, so a floor of >=5.2 could have silently installed it.
 #
@@ -17,3 +17,6 @@ pillow==11.3.0
 curl_cffi==0.11.4
 python-mpv==1.0.8
 pycryptodomex==3.24.2
+# The window: pywebview hosts the page in Edge WebView2 (installed with Windows 10/11).
+# On Windows it brings pythonnet, which loads the WinForms host.
+pywebview==6.2.1

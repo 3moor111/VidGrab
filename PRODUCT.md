@@ -8,7 +8,11 @@ desktop (Windows native window; not web, iOS or Android)
 
 ## Stack
 
-Python 3.12 + CustomTkinter (Tkinter) UI, yt-dlp download engine, ffmpeg via imageio-ffmpeg, packaged with PyInstaller (`build.ps1`). The UI must stay native Tkinter — no embedded web view.
+Python 3.12, yt-dlp download engine, ffmpeg via imageio-ffmpeg, packaged with PyInstaller (`build.ps1`).
+
+The window is a web page (`vidgrab/webui/`: plain HTML, CSS and JavaScript, no framework and no build step) shown by Edge WebView2 through pywebview (`vidgrab/webapp.py`). Python keeps all the work: downloads, the board, the library, the Audio Lab, the extension's local bridge, updates. The page only draws and calls the Api; changes come back to it in batches of at most 20 a second. Motion is CSS transforms and opacity, run by the browser's compositor on the GPU; the one exception is the preview card growing open. The preview player is libmpv drawing into a native panel laid over the page (`vidgrab/webplayer.py`); the page reports where the panel goes, and shows a still frame while anything covers it.
+
+Before December 2026 the window was CustomTkinter. Tk redraws on the CPU and can't composite, so every animation and view change cost a full repaint; that was the lag and the flicker. `vidgrab/ui.py` still holds that window, and VidGrab falls back to it only where WebView2 is missing (or with `VIDGRAB_UI=tk`).
 
 ## Users
 

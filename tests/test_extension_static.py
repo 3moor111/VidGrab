@@ -60,7 +60,7 @@ def test_the_button_runs_in_every_frame_of_every_page():
     scripts = m["content_scripts"]
     assert len(scripts) == 1
     one = scripts[0]
-    assert one["js"] == ["strings.js", "content.js"]   # the words, then the button
+    assert one["js"] == ["strings.js", "panel.js", "content.js"]   # the words, the panel, the button
     assert one["matches"] == ["http://*/*", "https://*/*"]
     assert one["all_frames"] is True           # a video inside an iframe gets the button too
     assert one["match_about_blank"] is True
@@ -100,7 +100,7 @@ def test_no_remote_code_and_no_unsafe_policy():
 def test_every_file_it_names_exists():
     m = manifest()
     names = ["popup.html", "popup.css", "popup.js", "background.js",
-             "bridge-client.js", "content.js", "README-AR.md"]
+             "bridge-client.js", "content.js", "panel.js", "README-AR.md"]
     names += list(m["icons"].values())
     names += list(m["action"]["default_icon"].values())
     for name in names:
@@ -127,12 +127,14 @@ def test_the_conversation_with_the_app_exists_once():
     assert "importScripts" in worker and "bridge-client.js" in worker
 
 
-def test_the_button_never_asks_the_app_until_it_is_clicked():
-    """A probe is a network job in the app: the page script may only ask on a click."""
+def test_the_button_never_asks_the_app_until_it_is_pointed_at():
+    """A probe is a network job in the app: the page script may only ask when the button itself
+    is hovered for a moment or clicked, never because a video merely appeared."""
     js = content_js()
     for sink in ("fetch(", "XMLHttpRequest", "new WebSocket", "navigator.sendBeacon"):
         assert sink not in js, sink
-    assert js.count('"vg-probe"') == 1             # one place, inside the click path
+    assert js.count('"vg-probe"') == 1             # one place, shared by the hover and the click
+    assert "DWELL" in js                           # the hover waits before it asks
     assert "chrome.runtime.sendMessage" in js
 
 
@@ -167,12 +169,13 @@ def test_the_overlay_handles_the_cases_that_bite():
 
 
 def test_the_overlay_never_builds_markup_from_a_website():
-    js = content_js()
-    # the one innerHTML is the button's own icon, a constant in this file: nothing from a page
-    assert re.findall(r"\.innerHTML\s*=\s*([^;]+);", js) == ["ICON"]
-    for sink in (r"\.outerHTML\s*=", r"insertAdjacentHTML\s*\(", r"document\.write\s*\("):
-        assert not re.search(sink, js), sink
-    assert "textContent" in js                     # a title from a site goes in as text
+    for name in ("content.js", "panel.js"):
+        js = (EXT / name).read_text(encoding="utf-8")
+        # no markup is parsed at all, not even the icon: it is built node by node
+        for sink in (r"\.innerHTML\s*=", r"\.outerHTML\s*=", r"insertAdjacentHTML\s*\(",
+                     r"document\.write\s*\(", r"createElement\(\s*['\"]script"):
+            assert not re.search(sink, js), (name, sink)
+        assert "textContent" in js, name           # a title from a site goes in as text
 
 
 def test_the_popup_never_builds_markup_from_a_website():
@@ -195,7 +198,7 @@ def test_it_carries_no_second_engine():
 def test_the_popup_is_arabic_and_right_to_left():
     html = (EXT / "popup.html").read_text(encoding="utf-8")
     assert 'lang="ar"' in html and 'dir="rtl"' in html
-    js = (EXT / "popup.js").read_text(encoding="utf-8")
+    js = "".join((EXT / n).read_text(encoding="utf-8") for n in ("popup.js", "panel.js"))
     for phrase in ("اربط المتصفح", "تنزيل", "اتضاف للتحميل", "VidGrab مقفول"):
         assert phrase in js, phrase
 

@@ -42,7 +42,10 @@ try {
         --collect-data customtkinter `
         --collect-data imageio_ffmpeg `
         --collect-all yt_dlp_ejs `
+        --collect-all webview `
         --add-data "$root\vidgrab\assets;vidgrab\assets" `
+        --add-data "$root\vidgrab\webui;vidgrab\webui" `
+        --add-data "$root\extension;extension" `
         --add-binary "$mpvDll;mpv" `
         --workpath "$env:LOCALAPPDATA\VidGrab-build\work" `
         --specpath "$env:LOCALAPPDATA\VidGrab-build" `

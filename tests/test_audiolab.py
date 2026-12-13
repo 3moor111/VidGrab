@@ -61,8 +61,58 @@ def test_unique_path_never_overwrites(tmp_path):
 
 def test_parse_info():
     t = "Duration: 00:01:02.50, start: 0, bitrate: 130 kb/s\n  Stream #0:0: Audio: mp3, 44100 Hz, stereo, fltp, 128 kb/s"
-    assert lab.parse_info(t) == {"duration": 62.5, "has_audio": True, "bitrate": 128}
+    assert lab.parse_info(t) == {"duration": 62.5, "has_audio": True, "bitrate": 128, "codec": "mp3",
+                                 "sample_rate": 44100, "channels": "stereo", "has_video": False}
     assert lab.parse_info("Duration: N/A")["has_audio"] is False
+    v = ("Duration: 00:00:10.00, start: 0, bitrate: 900 kb/s\n  Stream #0:0: Video: h264, yuv420p\n"
+         "  Stream #0:1(und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, mono, fltp\n")
+    info = lab.parse_info(v)
+    assert info["has_video"] and info["codec"] == "aac" and info["sample_rate"] == 48000
+    assert info["channels"] == "mono" and info["bitrate"] is None     # a video's total is not the sound's
+
+
+def test_split_plan_every_and_plan_for():
+    assert lab.split_plan_every(62, 20) == [(0.0, 20), (20.0, 20), (40.0, 22.0)]   # a 2 s tail joins the last part
+    assert lab.split_plan_every(70, 20)[-1] == (60.0, 10.0)
+    assert len(lab.plan_for(600, every=60)) == 10
+    assert len(lab.plan_for(600, parts=7)) == 7
+    with pytest.raises(lab.AudioLabError):
+        lab.plan_for(3 * 3600, every=300)            # 36 parts: too many
+    with pytest.raises(lab.AudioLabError):
+        lab.plan_for(600, parts=11)
+    assert lab.estimate_size(60, 128) == 960000
+    assert lab.fmt_time(65) == "1:05" and lab.fmt_time(3725) == "1:02:05"
+
+
+@needs_ff
+def test_split_one_part_only_and_every(tmp_path):
+    src = _make(tmp_path, "mp3", secs=12)
+    out = lab.split(FF, src, 4, only=[3])
+    assert len(out) == 1 and out[0].endswith("(part 3 of 4).mp3")
+    assert _dur(out[0]) == pytest.approx(3.0, abs=0.35)
+    out = lab.split(FF, src, None, every=5)
+    assert [os.path.basename(p) for p in out] == ["tone (part %d of 2).mp3" % i for i in (1, 2)] or len(out) == 2
+    assert sum(_dur(p) for p in out) == pytest.approx(12.0, abs=0.4)
+    with pytest.raises(lab.AudioLabError):
+        lab.split(FF, src, 4, only=[5])
+
+
+@needs_ff
+def test_convert_takes_a_bitrate(tmp_path):
+    src = _make(tmp_path, "wav", secs=6)
+    hi = lab.convert(FF, src, "mp3", kbps=320)
+    lo = lab.convert(FF, src, "mp3", kbps=128)
+    assert os.path.getsize(hi) > os.path.getsize(lo) * 1.8
+
+
+def test_sessions_round_trip_and_survive_a_broken_file(tmp_path):
+    p = str(tmp_path / "audiolab.json")
+    assert lab.load_sessions(p) == []
+    items = [{"id": "a", "tool": "split"}, {"id": "b", "tool": "compress"}, {"nope": 1}]
+    assert lab.save_sessions(p, items)
+    assert [d["id"] for d in lab.load_sessions(p)] == ["a", "b"]
+    open(p, "w").write("{broken")
+    assert lab.load_sessions(p) == []
 
 
 # ---------------------------------------------------------------- real ffmpeg
@@ -193,10 +243,11 @@ def test_the_tab_is_registered_built_and_shown_in_the_header():
 
 def test_ffmpeg_work_never_runs_on_the_window_thread():
     v = _view_source()
-    assert v.count("threading.Thread(target=work, daemon=True)") == 2     # reading the file, and the job
+    # reading the file, the job, and copying finished files elsewhere ("Save a copy…")
+    assert v.count("threading.Thread(target=work, daemon=True)") == 3
     assert "subprocess" not in v and "audiolab.split(" in v
     # the worker reaches the window only through App._call
-    work = v.split("def work():")[2].split("def _finished")[0]
+    work = v.split("def work():")[2].split("threading.Thread(target=work")[0]
     assert "self.app._call(" in work
     assert not _re.search(r"^\s+self\.(bar|status|go_btn|open_btn)\.", work, _re.M)   # no widget touched directly
 

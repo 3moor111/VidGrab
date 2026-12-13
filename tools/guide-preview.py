@@ -26,13 +26,13 @@ def main() -> int:
 
     primary, rest = g.sections()
     print(i18n.tr("Install the browser extension"))
-    print("  " + i18n.tr("One time setup. The button then appears on any video you point at."))
-    print(f"  {i18n.tr('Pairing code')}: {g.code_text(args.code)}   [{i18n.tr('Copy code')}]")
+    print("  " + i18n.tr("Four steps, one time only. Then a download button appears on videos in your browser."))
     print()
     for key in primary + rest:
         b = g.BY_KEY[key]
         print(f"[{b['name']}]  {b['page']}")
-        flds = g.fields_for(key, args.code)
+        flds = g.fields_for(key, args.code, r"C:\Users\you\AppData\Roaming\VidGrab\extension")
+        flds["dev"], flds["load"] = i18n.tr(flds["dev"]), i18n.tr(flds["load"])
         for i, step in enumerate(g.steps(key), 1):
             print(f"  {i}. {i18n.tr(step['title'], **flds)}")
             print(f"     {i18n.tr(step['body'], **flds)}")
