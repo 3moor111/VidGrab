@@ -183,6 +183,13 @@ def which_headers(url, headers):
                                  timeout=15, stream=True).status_code
         except Exception as e:      # noqa: BLE001 - reported
             got[name] = type(e).__name__
+    import urllib.request
+    for name, h in (("urllib relay", relay), ("urllib all", dict(headers))):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=15) as r:
+                got[name] = r.status
+        except Exception as e:      # noqa: BLE001 - reported
+            got[name] = getattr(e, "code", type(e).__name__)
     return got
 
 
