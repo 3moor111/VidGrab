@@ -1274,12 +1274,16 @@ const VG = (() => {
     account: '<circle cx="92" cy="44" r="18" class="a-l2"/><path d="M58 104c4-22 18-32 34-32s30 10 34 32z" class="a-l2"/>' +
       '<rect x="134" y="30" width="74" height="58" rx="8" class="a-d"/><path d="M160 50l16 18M176 50l-16 18" class="a-sy"/>' +
       '<circle cx="190" cy="92" r="12" class="a-y"/><path d="M185 92l4 4 7-8" class="a-sk"/>',
+    update: '<rect x="30" y="22" width="100" height="8" rx="4" class="a-y"/><rect x="30" y="40" width="84" height="8" rx="4" class="a-y"/>' +
+      '<rect x="30" y="58" width="92" height="8" rx="4" class="a-y"/><rect x="30" y="76" width="76" height="8" rx="4" class="a-y"/>' +
+      '<rect x="150" y="24" width="60" height="72" rx="10" class="a-l2"/><path d="M180 40v34M168 62l12 12 12-12" class="a-sy"/><path d="M164 86h32" class="a-sy"/>',
     size: '<path d="M64 14h52l20 20v72H64z" class="a-d"/><path d="M116 14v20h20" class="a-l2f"/><rect x="74" y="48" width="52" height="6" rx="3" class="a-m"/><rect x="74" y="60" width="40" height="6" rx="3" class="a-m"/>' +
       '<rect x="146" y="30" width="54" height="64" rx="8" class="a-l2"/><text x="173" y="58" class="a-tx">MB</text><rect x="154" y="70" width="38" height="5" rx="2.5" class="a-m"/><rect x="154" y="70" width="27" height="5" rx="2.5" class="a-y"/><path d="M181 66v13" class="a-st"/>',
   };
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.2", "update", "Updates that finish, and faster", "Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner."],
     ["0.2.1", "account", "Sign in to X once", "Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open."],
     ["0.2.1", "globe", "More file-host links work", "Newer LuluStream addresses open and download, and Loom previews play."],
     ["0.2.1", "library", "A steadier library while downloading", "The library updates in place as downloads move on, without jumping back to the top."],

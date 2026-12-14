@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -36,6 +37,7 @@ class Release:
     asset_size: int
     page: str
     sums_url: str | None = None     # the release's SHA256SUMS.txt, when it publishes one
+    asset_name: str | None = None   # the zip's name on the release, as SHA256SUMS.txt lists it
 
 
 def _parse(v: str) -> tuple:
@@ -65,6 +67,15 @@ _NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
 _MAX_DOWNLOAD_ATTEMPTS = 5
 _MAX_LATEST_ATTEMPTS = 3
 _CHUNK = 256 * 1024
+
+# The update is ~115 MB. GitHub's file host gives each connection its own speed, and on many
+# home connections one connection is the slow part, so a big update comes down in pieces over
+# several connections at once (as single-file videos do, see parallel.py). Finished pieces are
+# listed next to the .part file, so a dropped or quit download resumes where it stopped.
+_PAR_MIN = 8 << 20              # smaller files: one connection
+_PAR_CONNECTIONS = 4
+_PAR_PIECE = 4 << 20
+_PIECES_EXT = ".pieces"
 
 
 def _backoff(n: int) -> float:
@@ -264,6 +275,160 @@ def _fetch_once(url: str, part: str, done: int, total: int, emit) -> tuple[int, 
     return done, total
 
 
+class _NoRanges(Exception):
+    """The file host did not prove it serves byte ranges: download over one connection."""
+
+
+def _pieces(total: int) -> list[tuple[int, int]]:
+    return [(o, min(o + _PAR_PIECE, total)) for o in range(0, total, _PAR_PIECE)]
+
+
+def _load_finished(part: str, total: int) -> set[int]:
+    """Pieces already on disk: from the .pieces list, or the prefix of an old one-connection .part."""
+    state = part + _PIECES_EXT
+    pieces = _pieces(total)
+    if os.path.exists(state):
+        try:
+            with open(state, encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("total") == total and data.get("piece") == _PAR_PIECE and os.path.exists(part):
+                return {i for i in data.get("done", []) if isinstance(i, int) and 0 <= i < len(pieces)}
+        except (OSError, ValueError):
+            pass
+        return set()
+    try:
+        prefix = os.path.getsize(part)
+    except OSError:
+        return set()
+    return {i for i, (_a, b) in enumerate(pieces) if b <= prefix}
+
+
+def _save_finished(part: str, total: int, finished: set[int]) -> None:
+    tmp = part + _PIECES_EXT + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"total": total, "piece": _PAR_PIECE, "done": sorted(finished)}, f)
+    os.replace(tmp, part + _PIECES_EXT)
+
+
+def _ranged(url: str, start: int, end: int):
+    """GET bytes [start, end) and check the host answered with exactly that range."""
+    req = urllib.request.Request(url, headers={"User-Agent": _HEADERS["User-Agent"],
+                                               "Range": f"bytes={start}-{end - 1}"})
+    r = urllib.request.urlopen(req, timeout=30)
+    first, size = _parse_content_range(r.headers.get("Content-Range"))
+    if getattr(r, "status", 200) != 206 or first != start:
+        r.close()
+        raise _NoRanges(f"no range answer for bytes {start}-{end - 1}")
+    return r, size
+
+
+def _fetch_parallel(asset_url: str, url: str, part: str, total: int, emit) -> tuple[int, int]:
+    """Download ``total`` bytes into ``part`` over several connections; return (total, total).
+
+    Raises _NoRanges before touching the disk when the host doesn't serve ranges of a file
+    this size. Any other failure leaves the finished pieces listed for the next attempt and
+    re-raises the first error (URLError/OSError/HTTPError), which download() retries.
+    """
+    r, size = _ranged(url, 0, 1)
+    r.close()
+    if size != total:
+        raise _NoRanges(f"the host reports {size} bytes, the release {total}")
+
+    pieces = _pieces(total)
+    finished = _load_finished(part, total)
+    with open(part, "ab"):
+        pass
+    with open(part, "r+b") as f:
+        f.truncate(total)
+    _save_finished(part, total, finished)
+
+    lock = threading.Lock()
+    todo = [i for i in range(len(pieces)) if i not in finished]
+    state = {"url": url, "live": 0, "error": None}
+    stop = threading.Event()
+
+    def fresh_url(old: str) -> str:
+        # The file host's address is signed and runs out after a few minutes; a long
+        # download asks GitHub for a new one when the old one is refused.
+        with lock:
+            if state["url"] == old:
+                state["url"] = _resolve_final_url(asset_url)
+            return state["url"]
+
+    def fetch(i: int) -> None:
+        start, end = pieces[i]
+        url_now = state["url"]
+        for renewed in (False, True):
+            got = 0
+            try:
+                r, _size = _ranged(url_now, start, end)
+                with r, open(part, "r+b") as f:
+                    f.seek(start)
+                    while not stop.is_set() and (chunk := r.read(min(_CHUNK, end - start - got))):
+                        f.write(chunk)
+                        got += len(chunk)
+                        with lock:
+                            state["live"] += len(chunk)
+                        if got >= end - start:
+                            break
+                if got != end - start:
+                    raise ConnectionError(f"piece {i} stopped at {got} of {end - start} bytes")
+                with lock:
+                    state["live"] -= got
+                    finished.add(i)
+                    _save_finished(part, total, finished)
+                return
+            except urllib.error.HTTPError as e:
+                with lock:
+                    state["live"] -= got
+                if renewed or e.code not in (401, 403, 410):
+                    raise
+                url_now = fresh_url(url_now)
+            except BaseException:
+                with lock:
+                    state["live"] -= got
+                raise
+
+    def worker() -> None:
+        while not stop.is_set():
+            with lock:
+                if not todo:
+                    return
+                i = todo.pop(0)
+            try:
+                fetch(i)
+            except BaseException as e:  # noqa: BLE001 - handed to the caller below
+                with lock:
+                    if state["error"] is None:
+                        state["error"] = e
+                stop.set()
+                return
+
+    def progress() -> float:
+        with lock:
+            have = sum(pieces[i][1] - pieces[i][0] for i in finished) + state["live"]
+        return have / total
+
+    threads = [threading.Thread(target=worker, daemon=True, name=f"update-piece-{n}")
+               for n in range(min(_PAR_CONNECTIONS, len(todo)))]
+    for t in threads:
+        t.start()
+    emit(progress())
+    while any(t.is_alive() for t in threads):
+        for t in threads:
+            t.join(0.25)
+        emit(progress())
+    if state["error"] is not None:
+        raise state["error"]
+    if len(finished) != len(pieces):
+        raise ConnectionError(f"download incomplete: {len(finished)} of {len(pieces)} pieces")
+    try:
+        os.remove(part + _PIECES_EXT)
+    except OSError:
+        pass
+    return total, total
+
+
 def latest(timeout: float = 10) -> Release:
     """The newest published release. Raises on network or API errors.
 
@@ -293,6 +458,7 @@ def latest(timeout: float = 10) -> Release:
         asset_size=asset["size"] if asset else 0,
         page=data.get("html_url") or RELEASES_PAGE,
         sums_url=sums["browser_download_url"] if sums else None,
+        asset_name=asset["name"] if asset else None,
     )
 
 
@@ -323,8 +489,13 @@ def can_self_update() -> bool:
     return install_dir() is not None
 
 
-def _published_sha256(rel: Release, name: str) -> str:
-    """The digest the release publishes for this file. Refuses to continue without one."""
+def _published_sha256(rel: Release, name: str, *also: str) -> str:
+    """The digest the release publishes for this file. Refuses to continue without one.
+
+    ``name`` is the asset's own name on the release (what SHA256SUMS.txt lists); ``also`` are
+    other names tried after it. Until 0.2.2 this looked up the local temp name
+    ("VidGrab-<version>.zip"), which no release ever listed, so every in-app update stopped here.
+    """
     if not rel.sums_url:
         raise RuntimeError(tr("This release doesn't publish a SHA-256 checksum, so it can't be "
                               "installed. Ask for a release that includes SHA256SUMS.txt."))
@@ -332,7 +503,7 @@ def _published_sha256(rel: Release, name: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": _HEADERS["User-Agent"]})
     with urllib.request.urlopen(req, timeout=20) as r:
         text = r.read(65536).decode("utf-8", "replace")
-    digest = parse_sha256sums(text, name)
+    digest = next((d for d in (parse_sha256sums(text, n) for n in (name, *also) if n) if d), None)
     if not digest:
         raise RuntimeError(tr("The release's checksum file has no entry for {name}", name=name))
     return digest
@@ -363,6 +534,9 @@ def download(rel: Release, progress=None) -> str:
     part = zpath + ".part"
     total = int(rel.asset_size or 0)
     done = _part_size(part, total)
+    if os.path.exists(part + _PIECES_EXT):
+        done = 0    # a .part from the several-connection download is full size from the start
+    parallel = total >= _PAR_MIN
 
     supports_waiting = _accepts_waiting(progress)
 
@@ -387,6 +561,18 @@ def download(rel: Release, progress=None) -> str:
                 # Re-resolved per attempt: the redirect target is a signed
                 # URL that can expire during a long backoff.
                 url = _resolve_final_url(rel.asset_url)
+                if parallel:
+                    try:
+                        done, total = _fetch_parallel(rel.asset_url, url, part, total, emit)
+                        break
+                    except _NoRanges:
+                        parallel = False
+                        for leftover in (part, part + _PIECES_EXT):
+                            try:
+                                os.remove(leftover)
+                            except OSError:
+                                pass
+                        done = 0
                 done, total = _fetch_once(url, part, done, total, emit)
                 break
             except urllib.error.HTTPError as e:
@@ -420,7 +606,7 @@ def download(rel: Release, progress=None) -> str:
         raise ConnectionError(f"download incomplete: {done} of {total} bytes")
     os.replace(part, zpath)
     # Nothing is unpacked, and nothing runs, until the bytes match what the release published.
-    expected = _published_sha256(rel, os.path.basename(zpath))
+    expected = _published_sha256(rel, rel.asset_name or os.path.basename(zpath), os.path.basename(zpath))
     verify_sha256(zpath, expected)
     out = os.path.join(work, rel.version)
     if os.path.isdir(out):

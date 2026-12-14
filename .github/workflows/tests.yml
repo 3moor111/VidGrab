@@ -18,7 +18,8 @@ jobs:
       - run: pip install -q yt-dlp pycryptodomex pytest
       - run: python -m pytest tests -q
 
-  # The phone app's Kotlin compiles (the signed APK itself is built on the release PC).
+  # The phone app builds into a signed APK the way the release does (android/ci-build-apk.sh),
+  # here with a throwaway key made for this run.
   android-compile:
     runs-on: ubuntu-latest
     steps:
@@ -28,5 +29,11 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - run: chmod +x gradlew && ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
-        working-directory: android
+      - name: Build and sign with a throwaway key
+        run: |
+          k="$RUNNER_TEMP/throwaway.jks"
+          keytool -genkeypair -keystore "$k" -alias vidgrab -keyalg RSA -keysize 2048 -validity 2 \
+            -storepass throwaway -keypass throwaway -dname "CN=throwaway" 2>/dev/null
+          export EXPECT_CERT_SHA256=$(keytool -exportcert -keystore "$k" -alias vidgrab -storepass throwaway | sha256sum | cut -d' ' -f1)
+          export ANDROID_SIGNING="$(printf 'storePassword=throwaway\nkeyAlias=vidgrab\nkeyPassword=throwaway\nkeystore=%s\n' "$(base64 -w0 "$k")")"
+          bash android/ci-build-apk.sh
