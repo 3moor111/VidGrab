@@ -51,7 +51,16 @@ jobs:
           $env:VIDGRAB_SMOKE = "1"
           $env:VIDGRAB_SMOKE_VIDEO = $clip
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
-          if (-not $p.WaitForExit(150000)) { Write-Host "still running after 150 s"; Stop-Process -Id $p.Id -Force }
+          if (-not $p.WaitForExit(150000)) {
+            Write-Host "still running after 150 s"
+            # what the window shows when it gets stuck, attached to the run below
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save((Join-Path $env:RUNNER_TEMP "smoke-stuck.png"))
+            Stop-Process -Id $p.Id -Force
+          }
           $smoke = Get-ChildItem $data -Recurse -Filter smoke.json | Select-Object -First 1
           Get-ChildItem $data -Recurse -Filter app.log | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
           if (-not $smoke) { throw "no smoke.json: the web window did not finish its tour" }
@@ -64,3 +73,11 @@ jobs:
           Write-Host "player alone: $($r.player.stats | ConvertTo-Json -Compress)"
           Write-Host "player under load: $($r.player_load.stats | ConvertTo-Json -Compress)"
           Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"
+      - name: Picture of a stuck smoke run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-stuck
+          path: ${{ runner.temp }}/smoke-stuck.png
+          if-no-files-found: ignore
+          retention-days: 3
