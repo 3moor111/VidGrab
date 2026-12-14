@@ -59,6 +59,10 @@ jobs:
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
             $bmp.Save((Join-Path $env:RUNNER_TEMP "smoke-stuck.png"))
+            $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width / 2)), ([int]($b.Height / 2))
+            $ms = New-Object System.IO.MemoryStream
+            $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            Write-Host "STUCK-JPEG-BASE64 $([Convert]::ToBase64String($ms.ToArray()))"
             Stop-Process -Id $p.Id -Force
           }
           $smoke = Get-ChildItem $data -Recurse -Filter smoke.json | Select-Object -First 1
