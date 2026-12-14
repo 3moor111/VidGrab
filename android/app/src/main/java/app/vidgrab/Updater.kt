@@ -106,19 +106,174 @@ object Updater {
     /** The newer release with an Android build, or null. */
     fun check(): Release? = latest().takeIf { isNewer(it.version) && it.apkUrl != null }
 
+    // The APK is ~115 MB. GitHub's file host gives each connection its own speed, and on many
+    // phone connections one connection is the slow part, so a big update comes down in pieces over
+    // several connections at once. Finished pieces are listed next to the file, so a dropped
+    // download resumes where it stopped.
+    private const val PAR_MIN = 8L shl 20
+    private const val PAR_CONNECTIONS = 4
+    private const val PAR_PIECE = 4L shl 20
+
+    private class NoRanges(msg: String) : Exception(msg)
+
+    /** Where GitHub's download address leads: the file host's signed address (no Range sent). */
+    private fun resolve(start: String): URL {
+        var url = URL(start)
+        var hops = 0
+        while (true) {
+            requireHttps(url)
+            val c = url.openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.requestMethod = "HEAD"
+            c.connectTimeout = 15000; c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", UA)
+            val code = c.responseCode
+            if (code in 300..399) {
+                if (++hops > MAX_REDIRECTS) throw IllegalStateException("the update address redirected too many times")
+                val next = c.getHeaderField("Location") ?: throw IllegalStateException("redirect without a location")
+                url = URL(url, next); c.disconnect(); continue
+            }
+            c.disconnect()
+            return url
+        }
+    }
+
+    /** GET bytes [from, to) and check the host answered with exactly that range; returns (connection, file size). */
+    private fun ranged(url: URL, from: Long, to: Long): Pair<HttpURLConnection, Long> {
+        requireHttps(url)
+        val c = url.openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.connectTimeout = 15000; c.readTimeout = 30000
+        c.setRequestProperty("User-Agent", UA)
+        c.setRequestProperty("Range", "bytes=$from-${to - 1}")
+        val code = c.responseCode
+        if (code == 401 || code == 403 || code == 410) { c.disconnect(); throw SecurityException("expired: $code") }
+        val m = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+)").find(c.getHeaderField("Content-Range") ?: "")
+        if (code != 206 || m == null || m.groupValues[1].toLong() != from) {
+            c.disconnect(); throw NoRanges("no range answer for bytes $from-${to - 1} ($code)")
+        }
+        return c to m.groupValues[3].toLong()
+    }
+
+    private fun piecesOf(size: Long): List<Pair<Long, Long>> =
+        (0 until size step PAR_PIECE).map { it to minOf(it + PAR_PIECE, size) }
+
+    private fun fetchParallel(rel: Release, f: File, size: Long, progress: (Float) -> Unit) {
+        var url = resolve(rel.apkUrl!!)
+        val (probe, reported) = ranged(url, 0, 1)
+        probe.disconnect()
+        if (reported != size) throw NoRanges("the host reports $reported bytes, the release $size")
+        val pieces = piecesOf(size)
+        val state = File(f.path + ".pieces")
+        val finished = java.util.Collections.synchronizedSet(HashSet<Int>())
+        if (state.exists() && f.exists()) {
+            val lines = runCatching { state.readLines() }.getOrDefault(emptyList())
+            if (lines.firstOrNull() == "$size $PAR_PIECE")
+                lines.drop(1).mapNotNull { it.trim().toIntOrNull() }.filter { it in pieces.indices }.forEach { finished.add(it) }
+        } else if (f.exists()) {    // a file from the one-connection download: its start is done
+            val prefix = f.length()
+            pieces.forEachIndexed { i, p -> if (p.second <= prefix) finished.add(i) }
+        }
+        java.io.RandomAccessFile(f, "rw").use { it.setLength(size) }
+        val lock = Any()
+        fun save() = synchronized(lock) {
+            val tmp = File(state.path + ".tmp")
+            tmp.writeText("$size $PAR_PIECE\n" + synchronized(finished) { finished.sorted() }.joinToString("\n"))
+            tmp.renameTo(state) || run { state.delete(); tmp.renameTo(state) }
+        }
+        save()
+        val todo = java.util.concurrent.ConcurrentLinkedQueue(pieces.indices.filter { it !in finished })
+        val live = java.util.concurrent.atomic.AtomicLong(0)
+        val error = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val current = java.util.concurrent.atomic.AtomicReference(url)
+
+        fun fetch(i: Int) {
+            val (from, to) = pieces[i]
+            var addr = current.get()
+            for (renewed in listOf(false, true)) {
+                var got = 0L
+                try {
+                    val (c, _) = ranged(addr, from, to)
+                    try {
+                        java.io.RandomAccessFile(f, "rw").use { raf ->
+                            raf.seek(from)
+                            c.inputStream.use { inp ->
+                                val buf = ByteArray(64 * 1024)
+                                while (got < to - from && error.get() == null) {
+                                    val n = inp.read(buf, 0, minOf(buf.size.toLong(), to - from - got).toInt())
+                                    if (n < 0) break
+                                    raf.write(buf, 0, n); got += n; live.addAndGet(n.toLong())
+                                }
+                            }
+                        }
+                    } finally { c.disconnect() }
+                    live.addAndGet(-got)
+                    if (got != to - from) throw IllegalStateException("the update download stopped early")
+                    finished.add(i); save()
+                    return
+                } catch (e: SecurityException) {
+                    live.addAndGet(-got)
+                    if (renewed) throw IllegalStateException("the update address was refused")
+                    // the file host's signed address runs out after a few minutes: ask GitHub again
+                    synchronized(lock) { if (current.get() == addr) current.set(resolve(rel.apkUrl!!)) }
+                    addr = current.get()
+                } catch (e: Throwable) {
+                    live.addAndGet(-got); throw e
+                }
+            }
+        }
+
+        val workers = (0 until minOf(PAR_CONNECTIONS, todo.size)).map {
+            Thread {
+                while (error.get() == null) {
+                    val i = todo.poll() ?: break
+                    try { fetch(i) } catch (e: Throwable) { error.compareAndSet(null, e) }
+                }
+            }.apply { isDaemon = true; start() }
+        }
+        fun done(): Long = synchronized(finished) { finished.sumOf { pieces[it].second - pieces[it].first } } + live.get()
+        while (workers.any { it.isAlive }) {
+            workers.forEach { it.join(250) }
+            progress((done().toFloat() / size).coerceIn(0f, 1f))
+        }
+        error.get()?.let { throw it }
+        if (finished.size != pieces.size) throw IllegalStateException("the update download stopped early")
+        state.delete()
+    }
+
     fun download(ctx: Context, rel: Release, progress: (Float) -> Unit): File {
         val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
         val f = File(dir, "VidGrab-${rel.version}.apk")
-        // keep a half-downloaded copy of this same version (the Range request below resumes it);
+        val state = File(f.path + ".pieces")
+        // keep a half-downloaded copy of this same version (and its list of finished pieces);
         // anything older is dropped
-        dir.listFiles()?.filter { it.name != f.name }?.forEach { it.deleteRecursively() }
-        var url = URL(rel.apkUrl)
-        var c: HttpURLConnection
-        var hops = 0
+        dir.listFiles()?.filter { it.name != f.name && it.name != state.name }?.forEach { it.deleteRecursively() }
+        var parallel = rel.size >= PAR_MIN
+        if (parallel) {
+            try { fetchParallel(rel, f, rel.size, progress) }
+            catch (e: NoRanges) { parallel = false; f.delete(); state.delete() }
+        }
+        if (!parallel) fetchOne(rel, f, progress)
+        // Nothing is offered for install until the bytes match what the release published. A
+        // release read before its SHA256SUMS.txt listed the APK is asked again.
+        val expected = rel.sha256 ?: runCatching { latest().takeIf { it.apkName == rel.apkName }?.sha256 }.getOrNull()
+            ?: throw IllegalStateException("this release doesn't publish a SHA-256 checksum, so it can't be installed")
+        val got = sha256Of(f)
+        if (!got.equals(expected, true)) {
+            f.delete(); state.delete()
+            throw IllegalStateException("the update failed its SHA-256 check")
+        }
+        return f
+    }
+
+    private fun fetchOne(rel: Release, f: File, progress: (Float) -> Unit) {
         // a whole file left from a run that failed its check: start over (a Range past the end
         // would only get a 416)
         if (rel.size > 0 && f.length() >= rel.size) f.delete()
         var have = if (f.exists()) f.length() else 0L
+        var url = URL(rel.apkUrl)
+        var c: HttpURLConnection
+        var hops = 0
         while (true) {          // GitHub redirects to its file host
             requireHttps(url)
             c = url.openConnection() as HttpURLConnection
@@ -148,15 +303,6 @@ object Updater {
             }
         }
         if (total > 0 && f.length() < total) throw IllegalStateException("the update download stopped early")
-        // Nothing is offered for install until the bytes match what the release published.
-        val expected = rel.sha256
-            ?: throw IllegalStateException("this release doesn't publish a SHA-256 checksum, so it can't be installed")
-        val got = sha256Of(f)
-        if (!got.equals(expected, true)) {
-            f.delete()
-            throw IllegalStateException("the update failed its SHA-256 check")
-        }
-        return f
     }
 
     fun canInstall(ctx: Context) = Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()

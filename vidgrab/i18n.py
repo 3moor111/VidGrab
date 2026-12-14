@@ -768,6 +768,10 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Updates that finish, and faster':
+        'تحديثات تكتمل، وأسرع',
+    'Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner.':
+        'التحديثات من داخل VidGrab تُثبَّت من جديد، وتُنزَّل عبر عدة اتصالات في وقت واحد، فتصل أسرع بكثير.',
     'Sign in to X once':
         'سجّل الدخول إلى X مرة واحدة',
     'Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open.':

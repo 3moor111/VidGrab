@@ -5,8 +5,12 @@
 # vX.Y.Z that the in-app updater picks up. Started by hand only (Actions -> release -> Run).
 #
 # Before running: raise APP_VERSION in vidgrab\__init__.py on main. TEST_BUILD must be False.
-# There is no Android package here (it is signed on a PC with android\build-apk.ps1), so a
-# release made here offers no phone update; phones keep the version they have.
+# There is no Android package here (it is signed on a PC with android\build-apk.ps1). Give the
+# APK's SHA-256 (build-apk.ps1 prints it) as apk_sha256 and SHA256SUMS.txt lists it, so the APK
+# only has to be attached to the release afterwards; phones are offered the update once it is.
+#
+# SHA256SUMS.txt lists the zip twice: under its own name, and as VidGrab-X.Y.Z.zip, the name the
+# Windows updater of 0.1.13 to 0.2.1 looks for. Without that second line those copies can't update.
 name: release
 
 on:
@@ -15,6 +19,10 @@ on:
       notes:
         description: "What changed, one '- ' line per change (shown in the update card)"
         required: true
+      apk_sha256:
+        description: "SHA-256 of VidGrab-X.Y.Z-android.apk from build-apk.ps1 (leave empty if there is no phone build)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -53,7 +61,13 @@ jobs:
           $zip = "dist\VidGrab-$env:VERSION-win64.zip"
           Compress-Archive -Path dist\VidGrab -DestinationPath $zip -CompressionLevel Optimal
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          Set-Content -Path dist\SHA256SUMS.txt -Value "$hash  $(Split-Path $zip -Leaf)" -Encoding ASCII
+          $lines = @("$hash  $(Split-Path $zip -Leaf)", "$hash  VidGrab-$env:VERSION.zip")
+          $apk = "${{ inputs.apk_sha256 }}".Trim().ToLower()
+          if ($apk) {
+            if ($apk -notmatch '^[0-9a-f]{64}$') { throw "apk_sha256 is not a SHA-256" }
+            $lines += "$apk  VidGrab-$env:VERSION-android.apk"
+          }
+          Set-Content -Path dist\SHA256SUMS.txt -Value $lines -Encoding ASCII
           Get-Content dist\SHA256SUMS.txt
       - name: Smoke run in the real window
         # Same tour as the test build: every view inside WebView2, frames measured, a generated

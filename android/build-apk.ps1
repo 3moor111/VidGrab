@@ -49,6 +49,11 @@ New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 $apk = "$root\dist\VidGrab-$version-android.apk"
 Copy-Item "$here\app\build\outputs\apk\release\app-release.apk" $apk -Force
 Write-Host "`nBuilt: $apk" -ForegroundColor Green
+# The release lists this in SHA256SUMS.txt (the phone refuses an update it can't check): it is
+# copied, so it can be pasted straight into the release's apk_sha256 box or a chat.
+$sha = (Get-FileHash $apk -Algorithm SHA256).Hash.ToLower()
+Write-Host "SHA-256: $sha"
+try { Set-Clipboard -Value $sha; Write-Host "(copied to the clipboard)" } catch { }
 
 if ($Install) {
     & $adb install -r $apk
