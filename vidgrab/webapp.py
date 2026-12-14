@@ -552,6 +552,7 @@ class Api:
     # =========================================================== start-up
     def boot(self):
         """Everything the page needs to draw itself the first time."""
+        log.info("boot: the page asked for its first state")
         s = self.settings
         lang = i18n.language()
         return {
@@ -579,6 +580,7 @@ class Api:
 
     def ready(self):
         """The page is on screen: start the work that would compete with its first frames."""
+        log.info("ready: the page is on screen")
         threading.Thread(target=self._warm_up, name="vidgrab-warm-up", daemon=True).start()
         if self.settings.get("check_updates", True) and not TEST_BUILD:
             threading.Timer(4.0, lambda: self.check_update(True)).start()
@@ -1803,6 +1805,13 @@ def _webview_ok():
 def run():
     from .ui import _setup_logging
     _setup_logging()
+    if os.environ.get("VIDGRAB_SMOKE"):
+        # CI smoke run: if the tour has not finished after 120 s, write where every thread is
+        # (logs\\smoke-stacks.txt), so a start that hangs can be told apart from a slow one.
+        import faulthandler
+        folder = os.path.join(config.app_data_dir(), "logs")
+        os.makedirs(folder, exist_ok=True)
+        faulthandler.dump_traceback_later(120, file=open(os.path.join(folder, "smoke-stacks.txt"), "w"))
     if not _webview_ok():
         from .ui import run as tk_run
         return tk_run()

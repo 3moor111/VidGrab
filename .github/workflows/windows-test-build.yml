@@ -49,6 +49,7 @@ jobs:
           & $ff.FullName -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y $clip
           $env:APPDATA = $data
           $env:VIDGRAB_SMOKE = "1"
+          $env:VIDGRAB_DEBUG = "1"
           $env:VIDGRAB_SMOKE_VIDEO = $clip
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
           if (-not $p.WaitForExit(150000)) {
@@ -66,7 +67,7 @@ jobs:
             Stop-Process -Id $p.Id -Force
           }
           $smoke = Get-ChildItem $data -Recurse -Filter smoke.json | Select-Object -First 1
-          Get-ChildItem $data -Recurse -Filter app.log | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
+          Get-ChildItem $data -Recurse -Include app.log, smoke-stacks.txt | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 120 }
           if (-not $smoke) { throw "no smoke.json: the web window did not finish its tour" }
           Get-Content $smoke.FullName
           $r = Get-Content $smoke.FullName -Raw | ConvertFrom-Json
