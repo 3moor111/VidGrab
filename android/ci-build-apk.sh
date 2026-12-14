@@ -35,7 +35,15 @@ with open(os.path.join(d, "android-signing.properties"), "w") as out:
 PY
 
 version=$(python3 -I -c 'import re,sys; print(re.search(r"APP_VERSION\s*=\s*\"([^\"]+)\"", open(sys.argv[1]).read()).group(1))' vidgrab/__init__.py)
-(cd android && chmod +x gradlew && ./gradlew :app:assembleRelease --no-daemon --console=plain)
+# Maven Central sometimes answers a busy runner with 429 Too Many Requests: wait and try again
+# (Gradle keeps what it already downloaded, so a retry only fetches what is still missing).
+chmod +x android/gradlew
+for try in 1 2 3 4; do
+    if (cd android && ./gradlew :app:assembleRelease --no-daemon --console=plain); then break; fi
+    if [ "$try" = 4 ]; then echo "::error::The phone app did not build"; exit 1; fi
+    echo "Build attempt $try failed; trying again in $((try * 45)) s"
+    sleep $((try * 45))
+done
 
 mkdir -p dist
 apk="dist/VidGrab-$version-android.apk"
