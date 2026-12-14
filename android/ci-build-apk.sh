@@ -51,8 +51,13 @@ cp android/app/build/outputs/apk/release/app-release.apk "$apk"
 
 bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 certs=$("$bt/apksigner" verify --print-certs "$apk")
-cert=$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-if [ "$cert" != "$EXPECT_CERT_SHA256" ]; then
+# apksigner names signers "Signer #1" or, when it splits them by Android version,
+# "Signer (minSdkVersion=..., maxSdkVersion=...)": every one must be the expected certificate.
+printf '%s\n' "$certs" | grep -i 'certificate SHA-256 digest' || true
+digests=$(printf '%s\n' "$certs" | sed -n 's/.*certificate SHA-256 digest: *\([0-9a-f]*\).*/\1/p' | sort -u)
+cert=$(printf '%s\n' "$digests" | head -1)
+if [ -z "$cert" ] || [ "$digests" != "$EXPECT_CERT_SHA256" ]; then
+    printf '%s\n' "$certs" | head -20
     echo "::error::The APK is signed with $cert, not the expected key $EXPECT_CERT_SHA256. Phones would refuse it as an update."
     exit 1
 fi
