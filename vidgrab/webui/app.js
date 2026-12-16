@@ -1442,6 +1442,7 @@ const VG = (() => {
       frames.length = 0; const props = new Set(); let look = true;
       (function l() { if (!look) return; for (const a of document.getAnimations()) props.add(a.transitionProperty || a.animationName); requestAnimationFrame(l); })();
       const t0 = performance.now();
+      call("smoke_note", name);
       try { await fn(); } catch (e) { report("smoke " + name + ": " + (e.stack || e)); }
       await wait(ms); look = false;
       const gaps = []; for (let i = 1; i < frames.length; i++) gaps.push(frames[i] - frames[i - 1]);
@@ -1482,6 +1483,7 @@ const VG = (() => {
     async function controlsCheck() {
       const c = {}, P = state.player;
       const press = async (sel, frac = 0.5) => {
+        call("smoke_note", "press " + sel);
         const r = $(sel).getBoundingClientRect();
         const hit = await call("smoke_click", r.left + r.width * frac, r.top + r.height / 2, devicePixelRatio || 1);
         await wait(700);

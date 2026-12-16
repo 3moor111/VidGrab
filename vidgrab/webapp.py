@@ -1167,6 +1167,7 @@ class Api:
             return False
         try:
             if bool(on) != self._fs:
+                log.info("full screen %s", "on" if on else "off")
                 w.toggle_fullscreen()
                 self._fs = bool(on)
         except Exception:
@@ -1769,6 +1770,14 @@ class Api:
         """An error the page caught: on record in app.log, not swallowed."""
         self._page_errors.append(_short(text, 2000))
         log.error("page: %s", _short(text, 2000))
+        return True
+
+    def smoke_note(self, text):
+        """VIDGRAB_SMOKE only: the tour says which step it is on, so a run that never finishes
+        shows in app.log where it stopped."""
+        if not os.environ.get("VIDGRAB_SMOKE"):
+            return None
+        log.info("smoke: %s", _short(text, 200))
         return True
 
     def smoke_click(self, x, y, dpr):
