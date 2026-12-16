@@ -1307,6 +1307,8 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.3", "preview", "Player buttons that work", "The video keeps playing while a menu is open, and full screen no longer closes a video from your library."],
+    ["0.2.3", "window", "A steadier start", "VidGrab no longer stops at its first screen when it opens."],
     ["0.2.2", "update", "Updates that finish, and faster", "Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner."],
     ["0.2.1", "account", "Sign in to X once", "Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open."],
     ["0.2.1", "globe", "More file-host links work", "Newer LuluStream addresses open and download, and Loom previews play."],

@@ -768,6 +768,14 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Player buttons that work':
+        'أزرار المشغّل تعمل',
+    'The video keeps playing while a menu is open, and full screen no longer closes a video from your library.':
+        'يستمر الفيديو في العمل والقائمة مفتوحة، ولم يعد زر ملء الشاشة يغلق فيديو من مكتبتك.',
+    'A steadier start':
+        'بداية أثبت',
+    'VidGrab no longer stops at its first screen when it opens.':
+        'لم يعد VidGrab يتوقف عند شاشته الأولى عند فتحه.',
     'Updates that finish, and faster':
         'تحديثات تكتمل، وأسرع',
     'Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner.':
