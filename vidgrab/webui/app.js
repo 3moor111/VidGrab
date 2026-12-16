@@ -629,10 +629,10 @@ const VG = (() => {
   // rectangle of #stage. Anything that would cover it (a menu, a sheet, a moving view) hides
   // the native window for that moment and the page shows the last frame (#still) instead.
   const stage = (() => {
-    let raf = 0, hold = 0, lastKey = "";
+    let raf = 0, hold = 0, lastKey = "", lastVis = false;
     function covered() {
       if (!state.player.open) return true;
-      if (sheets.length || menu.isOpen || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
+      if (sheets.length || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
       if (!state.player.theater && (state.view !== "download" || state.libOpen)) return true;
       if (performance.now() < hold) return true;
       return false;
@@ -641,15 +641,26 @@ const VG = (() => {
       const a = $("#stage").getBoundingClientRect(), b = e.getBoundingClientRect();
       return !(b.right <= a.left || b.left >= a.right || b.bottom <= a.top || b.top >= a.bottom);
     }
+    // An open menu (speed, quality, the gear's) doesn't stop the picture: the native window
+    // gets a hole where the menu is, the menu shows through it and the video plays on around it.
+    // Its final place, not getBoundingClientRect: the menu may still be growing in.
+    function holes(r) {
+      if (!menu.isOpen) return [];
+      const m = $("#menu"), pad = 4;
+      const h = { left: m.offsetLeft - pad, top: m.offsetTop - pad, right: m.offsetLeft + m.offsetWidth + pad, bottom: m.offsetTop + m.offsetHeight + pad };
+      if (h.right <= r.left || h.left >= r.right || h.bottom <= r.top || h.top >= r.bottom) return [];
+      return [[h.left, h.top, h.right - h.left, h.bottom - h.top]];
+    }
     function send() {
       raf = 0;
       const r = $("#stage").getBoundingClientRect();
       const vis = state.player.open && !covered() && r.width > 20 && r.height > 20;
-      const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",");
+      const cut = vis ? holes(r) : [];
+      const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis, cut.flat().map(Math.round)].join(",");
       if (key === lastKey) return;
-      if (!vis && lastKey.endsWith("true")) still(true);
-      lastKey = key;
-      call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis).then(() => { if (vis) setTimeout(() => still(false), 60); });
+      if (!vis && lastVis) still(true);
+      lastKey = key; lastVis = vis;
+      call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis, cut).then(() => { if (vis) setTimeout(() => still(false), 60); });
     }
     function sync(moving) {
       if (moving) hold = performance.now() + (state.still ? 0 : 420);   // while a view moves, show the still frame
@@ -666,7 +677,7 @@ const VG = (() => {
     }
     new ResizeObserver(() => sync()).observe($("#stage"));
     window.addEventListener("resize", () => sync());
-    return { sync, reset() { lastKey = ""; } };
+    return { sync, reset() { lastKey = ""; lastVis = false; } };
   })();
 
   function mountPlayer(where) {
@@ -1448,9 +1459,54 @@ const VG = (() => {
       const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
       await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
       menu.close();
+      if (tag === "player") p.controls = await controlsCheck();
       await step(tag + "-leave-theater", () => leaveTheater(), 600);
       p.states.push(state.player.state);
       return p;
+    }
+    // Every button of the control bar, pressed with a real mouse click (smoke_click), the way
+    // a person presses it: each must reach the page and do what it says.
+    async function controlsCheck() {
+      const c = {}, P = state.player;
+      const press = async (sel, frac = 0.5) => {
+        const r = $(sel).getBoundingClientRect();
+        const hit = await call("smoke_click", r.left + r.width * frac, r.top + r.height / 2, devicePixelRatio || 1);
+        await wait(700);
+        return hit;
+      };
+      const rec = (name, hit, ok, extra) => { c[name] = Object.assign({ hit, ok: !!ok }, extra || {}); };
+      let h = await press("#pplay"); rec("pause", h, P.paused === true);
+      const at = P.pos;
+      h = await press("#pback"); rec("back", h, P.pos < at - 0.5 || P.pos < 0.5, { from: at, to: P.pos });
+      const at2 = P.pos;
+      h = await press("#pfwd"); rec("forward", h, P.pos > at2 + 2, { from: at2, to: P.pos });
+      h = await press("#pplay"); rec("play", h, P.paused === false);
+      h = await press("#pmute"); rec("mute", h, P.mute === true);
+      h = await press("#pmute"); rec("unmute", h, P.mute === false);
+      h = await press("#pvol", 0.3); rec("volume", h, Math.abs(currentVol() - 30) < 12, { volume: Math.round(currentVol()) });
+      h = await press("#seek", 0.25); rec("seek", h, P.dur && Math.abs(P.pos - P.dur * 0.25) < 2.5, { to: P.pos, dur: P.dur });
+      h = await press("#pspeed"); rec("speed-menu", h, menu.isOpen); menu.close(); await wait(300);
+      h = await press("#pgear"); rec("more-menu", h, menu.isOpen);
+      c["menu-over-video"] = await menuLook(); menu.close(); await wait(300);
+      h = await press("#pfull"); rec("leave-full-screen", h, !P.theater); await wait(500);
+      h = await press("#pfull"); rec("full-screen", h, P.theater); await wait(500);
+      return c;
+    }
+    // With a menu open over the picture: the menu must show (its own colour at its edge) and
+    // the video beside it must keep moving (two looks 600 ms apart differ).
+    async function menuLook() {
+      await wait(400);
+      const m = $("#menu"), st = $("#stage").getBoundingClientRect();
+      const mx = m.offsetLeft, my = m.offsetTop, mw = m.offsetWidth, mh = m.offsetHeight;
+      const bg = getComputedStyle(m).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number);
+      const edge = await call("smoke_grab", mx + mw - 4, my + mh / 2 - 2, 2, 4, devicePixelRatio || 1);
+      const box = [st.left + 8, st.top + 8, Math.min(st.width * 0.35, Math.max(8, mx - st.left - 16)), st.height * 0.6];
+      const a = await call("smoke_grab", ...box, devicePixelRatio || 1);
+      await wait(600);
+      const b = await call("smoke_grab", ...box, devicePixelRatio || 1);
+      const near = edge && edge.mean.every((v, i) => Math.abs(v - bg[i]) <= 14);
+      const moving = !!(a && b && a.hash !== b.hash);
+      return { ok: !!(near && moving), menu_shows: !!near, edge: edge && edge.mean, menu_bg: bg, video_moves: moving };
     }
     // the player alone first, then again under load below: mpv's dropped-frame count only
     // means something next to the same clip on the same machine with nothing else going on

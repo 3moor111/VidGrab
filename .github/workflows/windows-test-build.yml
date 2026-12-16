@@ -75,6 +75,11 @@ jobs:
           if ($r.page_errors.Count -gt 0) { throw "the page reported errors" }
           if (-not $r.player -or $r.player.states[0] -ne "playing" -or $r.player.advanced -le 0.5) { throw "the player did not play the clip" }
           if ($r.player_load -and $r.player_load.states[0] -ne "playing") { throw "the player did not play the clip while downloads ran" }
+          # every control-bar button, pressed with a real mouse click, did what it says
+          Write-Host "controls: $($r.player.controls | ConvertTo-Json -Compress -Depth 4)"
+          if (-not $r.player.controls) { throw "the control bar was not tried" }
+          $bad = @($r.player.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { $_.Name })
+          if ($bad.Count -gt 0) { throw "player controls that did nothing: $($bad -join ', ')" }
           Write-Host "player alone: $($r.player.stats | ConvertTo-Json -Compress)"
           Write-Host "player under load: $($r.player_load.stats | ConvertTo-Json -Compress)"
           Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"
