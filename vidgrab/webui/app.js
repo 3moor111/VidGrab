@@ -736,12 +736,20 @@ const VG = (() => {
     $("#pclose").hidden = !file;
     mountPlayer("theater");
     $("#theater").classList.add("on");
-    $("#pfull").querySelector("use").setAttribute("href", "#i-unfull");
-    call("fullscreen", true);
+    setFull(true, false);
     stage.sync(true);
   }
+  // The window's own full screen. A file from the library only ever plays in this big view, so
+  // its full-screen button just leaves or re-enters full screen and the video goes on (it used
+  // to close the video).
+  function setFull(on, sync = true) {
+    state.player.full = on;
+    $("#pfull").querySelector("use").setAttribute("href", on ? "#i-unfull" : "#i-full");
+    call("fullscreen", on);
+    if (sync) stage.sync(true);
+  }
   function leaveTheater(closing) {
-    state.player.theater = false;
+    state.player.theater = false; state.player.full = false;
     $("#theater").classList.remove("on");
     $("#pfull").querySelector("use").setAttribute("href", "#i-full");
     call("fullscreen", false);
@@ -763,6 +771,7 @@ const VG = (() => {
       return;
     }
     if (c.state === "idle") return;
+    p.paused = !!c.paused; p.mute = !!c.mute;
     const loading = c.state === "loading" || c.buffering;
     $("#stagespin").classList.toggle("on", loading);
     stageMsg("");
@@ -847,13 +856,17 @@ const VG = (() => {
         ArrowLeft: () => call("player_cmd", "nudge", back), ArrowRight: () => call("player_cmd", "nudge", -back),
         ArrowUp: () => call("player_cmd", "volume", Math.min(100, currentVol() + 5)), ArrowDown: () => call("player_cmd", "volume", Math.max(0, currentVol() - 5)),
         f: toggleFull, F: toggleFull, m: () => call("player_cmd", "mute"), M: () => call("player_cmd", "mute"),
-        Escape: () => { if (state.player.theater) leaveTheater(); },
+        Escape: () => { if (state.player.theater && state.player.file && state.player.full) setFull(false); else if (state.player.theater) leaveTheater(); },
       };
       if (map[k]) { e.preventDefault(); map[k](); }
     });
   }
   function currentVol() { const tr = $("#pvol .track i").style.transform.match(/[\d.]+/); return tr ? parseFloat(tr[0]) * 100 : 100; }
-  function toggleFull() { if (state.player.theater) leaveTheater(); else enterTheater(false); }
+  function toggleFull() {
+    const p = state.player;
+    if (p.theater && p.file) setFull(!p.full);
+    else if (p.theater) leaveTheater(); else enterTheater(false);
+  }
   function onPointer(kind) {
     if (kind === "click") call("player_cmd", "toggle");
     else if (kind === "dblclick") toggleFull();
@@ -1488,8 +1501,11 @@ const VG = (() => {
       h = await press("#pspeed"); rec("speed-menu", h, menu.isOpen); menu.close(); await wait(300);
       h = await press("#pgear"); rec("more-menu", h, menu.isOpen);
       c["menu-over-video"] = await menuLook(); menu.close(); await wait(300);
-      h = await press("#pfull"); rec("leave-full-screen", h, !P.theater); await wait(500);
-      h = await press("#pfull"); rec("full-screen", h, P.theater); await wait(500);
+      // a library file: the button leaves full screen and the video stays open and playing
+      h = await press("#pfull"); await wait(500);
+      rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
+      h = await press("#pfull"); await wait(500);
+      rec("full-screen", h, P.open && P.full, { open: !!P.open });
       return c;
     }
     // With a menu open over the picture: the menu must show (its own colour at its edge) and

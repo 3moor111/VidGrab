@@ -83,6 +83,34 @@ jobs:
           Write-Host "player alone: $($r.player.stats | ConvertTo-Json -Compress)"
           Write-Host "player under load: $($r.player_load.stats | ConvertTo-Json -Compress)"
           Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"
+      - name: Smoke run again with the page drawn at 150%
+        # Laptops usually run Windows at 125-150% scaling. WebView2 is told to draw the page at
+        # 1.5x here, so the video's place, the menu's hole in it and the real mouse clicks on the
+        # control bar are all worked out at that scale too.
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "vg-smoke-150"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:APPDATA = $data
+          $env:VIDGRAB_SMOKE = "1"
+          $env:VIDGRAB_DEBUG = "1"
+          $env:VIDGRAB_SMOKE_VIDEO = Join-Path $env:RUNNER_TEMP "smoke.mp4"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--disable-features=ElasticOverscroll --force-device-scale-factor=1.5"
+          $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
+          if (-not $p.WaitForExit(150000)) { Stop-Process -Id $p.Id -Force; Write-Host "still running after 150 s" }
+          $smoke = Get-ChildItem $data -Recurse -Filter smoke.json | Select-Object -First 1
+          if (-not $smoke) {
+            Get-ChildItem $data -Recurse -Include app.log, smoke-stacks.txt | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 120 }
+            throw "no smoke.json at 150%"
+          }
+          $r = Get-Content $smoke.FullName -Raw | ConvertFrom-Json
+          Write-Host "page scale: $($r.dpr)"
+          Write-Host "controls: $($r.player.controls | ConvertTo-Json -Compress -Depth 4)"
+          if ([math]::Abs($r.dpr - 1.5) -gt 0.01) { throw "the page was not drawn at 150% (scale $($r.dpr))" }
+          if (-not $r.player -or $r.player.states[0] -ne "playing") { throw "the player did not play the clip at 150%" }
+          if (-not $r.player.controls) { throw "the control bar was not tried at 150%" }
+          $bad = @($r.player.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { $_.Name })
+          if ($bad.Count -gt 0) { throw "player controls that did nothing at 150%: $($bad -join ', ')" }
       - name: Picture of a stuck smoke run
         if: failure()
         uses: actions/upload-artifact@v4
