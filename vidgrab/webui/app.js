@@ -1434,8 +1434,9 @@ const VG = (() => {
   // measures frames and what animates, plays a local clip in the native player when one is
   // given, and hands the numbers to Python, which writes them to smoke.json and quits.
   async function runSmoke() {
-    const out = { ua: navigator.userAgent, dpr: devicePixelRatio, steps: {}, player: null };
     const wait = ms => new Promise(r => setTimeout(r, ms));
+    if (await call("smoke_zoom")) await wait(800);   // a run that draws the page larger (a scaled screen)
+    const out = { ua: navigator.userAgent, dpr: devicePixelRatio, steps: {}, player: null };
     const frames = []; let rec = true;
     (function tick(t) { if (rec) { frames.push(t); requestAnimationFrame(tick); } })(performance.now());
     async function step(name, fn, ms = 700) {

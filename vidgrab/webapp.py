@@ -470,6 +470,14 @@ class _FileCheck:
 class Api:
     """Everything the page can ask for. Public methods are exposed to JavaScript."""
 
+    def __dir__(self):
+        # pywebview builds window.pywebview.api by walking every public attribute of this object,
+        # and of those objects in turn, from a background thread while the page loads. That walk
+        # reached the window's WinForms form, the video panel and the download engine: reading
+        # .NET controls off their own thread can stall, and the page then waited for its API
+        # forever (a Windows test run stuck on the splash screen). Only the methods are the API.
+        return [n for n in dir(type(self)) if not n.startswith("_") and callable(getattr(type(self), n))]
+
     def __init__(self):
         self.settings = config.load()
         i18n.set_language(self.settings.get("language"))
@@ -1770,6 +1778,18 @@ class Api:
         """An error the page caught: on record in app.log, not swallowed."""
         self._page_errors.append(_short(text, 2000))
         log.error("page: %s", _short(text, 2000))
+        return True
+
+    def smoke_zoom(self):
+        """VIDGRAB_SMOKE only: VIDGRAB_SMOKE_ZOOM=1.5 draws the page 1.5x larger, the way a screen
+        scaled to 150% does, so the video's place and the clicks are worked out at that scale."""
+        z = os.environ.get("VIDGRAB_SMOKE_ZOOM")
+        v = self.playerctl.video
+        if not os.environ.get("VIDGRAB_SMOKE") or not z or v is None or sys.platform != "win32":
+            return False
+        form = v._form()
+        v._ui(lambda: setattr(form.webview, "ZoomFactor", float(z)))
+        log.info("smoke: page zoom %s", z)
         return True
 
     def smoke_note(self, text):

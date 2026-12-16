@@ -95,8 +95,8 @@ jobs:
           Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"
       - name: Smoke run again with the page drawn at 150%
         if: ${{ !cancelled() }}
-        # Laptops usually run Windows at 125-150% scaling. WebView2 is told to draw the page at
-        # 1.5x here, so the video's place, the menu's hole in it and the real mouse clicks on the
+        # Laptops usually run Windows at 125-150% scaling. The page is drawn at 1.5x here
+        # (WebView2's zoom), so the video's place, the menu's hole in it and the real mouse clicks on the
         # control bar are all worked out at that scale too.
         shell: pwsh
         run: |
@@ -106,7 +106,7 @@ jobs:
           $env:VIDGRAB_SMOKE = "1"
           $env:VIDGRAB_DEBUG = "1"
           $env:VIDGRAB_SMOKE_VIDEO = Join-Path $env:RUNNER_TEMP "smoke.mp4"
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--disable-features=ElasticOverscroll --allow-file-access-from-files --force-device-scale-factor=1.5"
+          $env:VIDGRAB_SMOKE_ZOOM = "1.5"
           $env:VIDGRAB_SMOKE_MAXIMIZED = "1"   # a 1920x1080 screen at 150% gives the page 1280x720
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
           if (-not $p.WaitForExit(150000)) {
