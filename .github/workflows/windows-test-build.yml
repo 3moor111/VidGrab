@@ -36,6 +36,13 @@ jobs:
           name: VidGrab-test-build
           path: dist/VidGrab
           retention-days: 14
+      - name: A screen the size of a laptop's
+        # The runner's screen is 1024x768, smaller than VidGrab's window; most laptops are 1920x1080.
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Host "could not change the screen: $_" }
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
       - name: Smoke run in the real window
         # Starts the built VidGrab.exe with VIDGRAB_SMOKE=1: the page tours every view inside
         # WebView2, measures its frames, plays a generated clip in the embedded player and writes
@@ -79,11 +86,15 @@ jobs:
           Write-Host "controls: $($r.player.controls | ConvertTo-Json -Compress -Depth 4)"
           if (-not $r.player.controls) { throw "the control bar was not tried" }
           $bad = @($r.player.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { $_.Name })
+          Write-Host "link preview controls: $($r.player.inline | ConvertTo-Json -Compress -Depth 5)"
+          if (-not $r.player.inline.controls) { throw "the link preview's control bar was not tried" }
+          $bad += @($r.player.inline.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { "preview " + $_.Name })
           if ($bad.Count -gt 0) { throw "player controls that did nothing: $($bad -join ', ')" }
           Write-Host "player alone: $($r.player.stats | ConvertTo-Json -Compress)"
           Write-Host "player under load: $($r.player_load.stats | ConvertTo-Json -Compress)"
           Write-Host "library under load: $($r.library | ConvertTo-Json -Compress)"
       - name: Smoke run again with the page drawn at 150%
+        if: ${{ !cancelled() }}
         # Laptops usually run Windows at 125-150% scaling. WebView2 is told to draw the page at
         # 1.5x here, so the video's place, the menu's hole in it and the real mouse clicks on the
         # control bar are all worked out at that scale too.
@@ -96,6 +107,7 @@ jobs:
           $env:VIDGRAB_DEBUG = "1"
           $env:VIDGRAB_SMOKE_VIDEO = Join-Path $env:RUNNER_TEMP "smoke.mp4"
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--disable-features=ElasticOverscroll --force-device-scale-factor=1.5"
+          $env:VIDGRAB_SMOKE_MAXIMIZED = "1"   # a 1920x1080 screen at 150% gives the page 1280x720
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
           if (-not $p.WaitForExit(150000)) { Stop-Process -Id $p.Id -Force; Write-Host "still running after 150 s" }
           $smoke = Get-ChildItem $data -Recurse -Filter smoke.json | Select-Object -First 1
@@ -106,10 +118,13 @@ jobs:
           $r = Get-Content $smoke.FullName -Raw | ConvertFrom-Json
           Write-Host "page scale: $($r.dpr)"
           Write-Host "controls: $($r.player.controls | ConvertTo-Json -Compress -Depth 4)"
+          Write-Host "link preview controls: $($r.player.inline | ConvertTo-Json -Compress -Depth 5)"
           if ([math]::Abs($r.dpr - 1.5) -gt 0.01) { throw "the page was not drawn at 150% (scale $($r.dpr))" }
           if (-not $r.player -or $r.player.states[0] -ne "playing") { throw "the player did not play the clip at 150%" }
           if (-not $r.player.controls) { throw "the control bar was not tried at 150%" }
           $bad = @($r.player.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { $_.Name })
+          $bad += @($r.player.inline.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { "preview " + $_.Name })
+          if (-not $r.player.inline.controls) { $bad += "preview (not tried)" }
           if ($bad.Count -gt 0) { throw "player controls that did nothing at 150%: $($bad -join ', ')" }
       - name: Picture of a stuck smoke run
         if: failure()

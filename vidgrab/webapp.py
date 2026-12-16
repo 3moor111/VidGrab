@@ -1824,6 +1824,8 @@ class Api:
                 buf = ctypes.create_unicode_buffer(128)
                 u.GetClassNameW(hwnd, buf, 128)
                 hit = buf.value or "nothing"
+        if hit not in ("page", "video"):
+            return hit                      # something else is there (the taskbar...): no click
         u.SetCursorPos(got["x"], got["y"])
         u.mouse_event(0x0002, 0, 0, 0, 0)       # left down
         u.mouse_event(0x0004, 0, 0, 0, 0)       # left up
@@ -1910,7 +1912,7 @@ def run():
     dark = {"Dark": True, "Light": False}.get(api.settings.get("appearance"), _system_dark())
     window = webview.create_window(
         APP_TITLE, url=os.path.join(WEB_DIR, "index.html"), js_api=api, width=1080, height=700,
-        min_size=(900, 600), background_color="#1B1D20" if dark else "#EDEDEB", text_select=False)
+        min_size=(900, 600), maximized=bool(os.environ.get("VIDGRAB_SMOKE_MAXIMIZED")), background_color="#1B1D20" if dark else "#EDEDEB", text_select=False)
     api.window = window
     api.playerctl.attach(window)
     window.events.closing += api._on_closing

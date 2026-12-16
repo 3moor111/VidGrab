@@ -1473,14 +1473,31 @@ const VG = (() => {
       const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
       await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
       menu.close();
-      if (tag === "player") p.controls = await controlsCheck();
+      if (tag === "player") p.controls = await controlsCheck(true);
       await step(tag + "-leave-theater", () => leaveTheater(), 600);
       p.states.push(state.player.state);
+      if (tag === "player") p.inline = await inlineCheck();
       return p;
+    }
+    // The same buttons on the small player in the link's card (the preview of a pasted link),
+    // here with the test clip in it.
+    async function inlineCheck() {
+      const r = { opened: false };
+      $("#stubwrap").classList.add("on");
+      const d = await call("player_file", B.smoke_video);
+      if (!d) return r;
+      state.player.file = false;
+      openPlayerUi(d, "inline");
+      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) await wait(250);
+      r.opened = state.player.state === "playing";
+      await wait(900);                       // the card has grown to its full size
+      if (r.opened) r.controls = await controlsCheck(false);
+      playerClose(); $("#stubwrap").classList.remove("on"); await wait(400);
+      return r;
     }
     // Every button of the control bar, pressed with a real mouse click (smoke_click), the way
     // a person presses it: each must reach the page and do what it says.
-    async function controlsCheck() {
+    async function controlsCheck(file) {
       const c = {}, P = state.player;
       const press = async (sel, frac = 0.5) => {
         call("smoke_note", "press " + sel);
@@ -1503,11 +1520,19 @@ const VG = (() => {
       h = await press("#pspeed"); rec("speed-menu", h, menu.isOpen); menu.close(); await wait(300);
       h = await press("#pgear"); rec("more-menu", h, menu.isOpen);
       c["menu-over-video"] = await menuLook(); menu.close(); await wait(300);
-      // a library file: the button leaves full screen and the video stays open and playing
-      h = await press("#pfull"); await wait(500);
-      rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
-      h = await press("#pfull"); await wait(500);
-      rec("full-screen", h, P.open && P.full, { open: !!P.open });
+      if (file) {
+        // a library file: the button leaves full screen and the video stays open and playing
+        h = await press("#pfull"); await wait(500);
+        rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
+        h = await press("#pfull"); await wait(500);
+        rec("full-screen", h, P.open && P.full, { open: !!P.open });
+      } else {
+        // a link's preview: the button fills the screen, and again brings it back into the card
+        h = await press("#pfull"); await wait(600);
+        rec("full-screen", h, P.open && P.theater && P.full);
+        h = await press("#pfull"); await wait(600);
+        rec("back-to-card", h, P.open && !P.theater && P.where === "inline" && P.paused === false);
+      }
       return c;
     }
     // With a menu open over the picture: the menu must show (its own colour at its edge) and
