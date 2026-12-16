@@ -629,10 +629,10 @@ const VG = (() => {
   // rectangle of #stage. Anything that would cover it (a menu, a sheet, a moving view) hides
   // the native window for that moment and the page shows the last frame (#still) instead.
   const stage = (() => {
-    let raf = 0, hold = 0, lastKey = "";
+    let raf = 0, hold = 0, lastKey = "", lastVis = false;
     function covered() {
       if (!state.player.open) return true;
-      if (sheets.length || menu.isOpen || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
+      if (sheets.length || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
       if (!state.player.theater && (state.view !== "download" || state.libOpen)) return true;
       if (performance.now() < hold) return true;
       return false;
@@ -641,15 +641,26 @@ const VG = (() => {
       const a = $("#stage").getBoundingClientRect(), b = e.getBoundingClientRect();
       return !(b.right <= a.left || b.left >= a.right || b.bottom <= a.top || b.top >= a.bottom);
     }
+    // An open menu (speed, quality, the gear's) doesn't stop the picture: the native window
+    // gets a hole where the menu is, the menu shows through it and the video plays on around it.
+    // Its final place, not getBoundingClientRect: the menu may still be growing in.
+    function holes(r) {
+      if (!menu.isOpen) return [];
+      const m = $("#menu"), pad = 4;
+      const h = { left: m.offsetLeft - pad, top: m.offsetTop - pad, right: m.offsetLeft + m.offsetWidth + pad, bottom: m.offsetTop + m.offsetHeight + pad };
+      if (h.right <= r.left || h.left >= r.right || h.bottom <= r.top || h.top >= r.bottom) return [];
+      return [[h.left, h.top, h.right - h.left, h.bottom - h.top]];
+    }
     function send() {
       raf = 0;
       const r = $("#stage").getBoundingClientRect();
       const vis = state.player.open && !covered() && r.width > 20 && r.height > 20;
-      const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",");
+      const cut = vis ? holes(r) : [];
+      const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis, cut.flat().map(Math.round)].join(",");
       if (key === lastKey) return;
-      if (!vis && lastKey.endsWith("true")) still(true);
-      lastKey = key;
-      call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis).then(() => { if (vis) setTimeout(() => still(false), 60); });
+      if (!vis && lastVis) still(true);
+      lastKey = key; lastVis = vis;
+      call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis, cut).then(() => { if (vis) setTimeout(() => still(false), 60); });
     }
     function sync(moving) {
       if (moving) hold = performance.now() + (state.still ? 0 : 420);   // while a view moves, show the still frame
@@ -666,7 +677,7 @@ const VG = (() => {
     }
     new ResizeObserver(() => sync()).observe($("#stage"));
     window.addEventListener("resize", () => sync());
-    return { sync, reset() { lastKey = ""; } };
+    return { sync, reset() { lastKey = ""; lastVis = false; } };
   })();
 
   function mountPlayer(where) {
@@ -725,12 +736,20 @@ const VG = (() => {
     $("#pclose").hidden = !file;
     mountPlayer("theater");
     $("#theater").classList.add("on");
-    $("#pfull").querySelector("use").setAttribute("href", "#i-unfull");
-    call("fullscreen", true);
+    setFull(true, false);
     stage.sync(true);
   }
+  // The window's own full screen. A file from the library only ever plays in this big view, so
+  // its full-screen button just leaves or re-enters full screen and the video goes on (it used
+  // to close the video).
+  function setFull(on, sync = true) {
+    state.player.full = on;
+    $("#pfull").querySelector("use").setAttribute("href", on ? "#i-unfull" : "#i-full");
+    call("fullscreen", on);
+    if (sync) stage.sync(true);
+  }
   function leaveTheater(closing) {
-    state.player.theater = false;
+    state.player.theater = false; state.player.full = false;
     $("#theater").classList.remove("on");
     $("#pfull").querySelector("use").setAttribute("href", "#i-full");
     call("fullscreen", false);
@@ -752,6 +771,7 @@ const VG = (() => {
       return;
     }
     if (c.state === "idle") return;
+    p.paused = !!c.paused; p.mute = !!c.mute;
     const loading = c.state === "loading" || c.buffering;
     $("#stagespin").classList.toggle("on", loading);
     stageMsg("");
@@ -836,13 +856,17 @@ const VG = (() => {
         ArrowLeft: () => call("player_cmd", "nudge", back), ArrowRight: () => call("player_cmd", "nudge", -back),
         ArrowUp: () => call("player_cmd", "volume", Math.min(100, currentVol() + 5)), ArrowDown: () => call("player_cmd", "volume", Math.max(0, currentVol() - 5)),
         f: toggleFull, F: toggleFull, m: () => call("player_cmd", "mute"), M: () => call("player_cmd", "mute"),
-        Escape: () => { if (state.player.theater) leaveTheater(); },
+        Escape: () => { if (state.player.theater && state.player.file && state.player.full) setFull(false); else if (state.player.theater) leaveTheater(); },
       };
       if (map[k]) { e.preventDefault(); map[k](); }
     });
   }
   function currentVol() { const tr = $("#pvol .track i").style.transform.match(/[\d.]+/); return tr ? parseFloat(tr[0]) * 100 : 100; }
-  function toggleFull() { if (state.player.theater) leaveTheater(); else enterTheater(false); }
+  function toggleFull() {
+    const p = state.player;
+    if (p.theater && p.file) setFull(!p.full);
+    else if (p.theater) leaveTheater(); else enterTheater(false);
+  }
   function onPointer(kind) {
     if (kind === "click") call("player_cmd", "toggle");
     else if (kind === "dblclick") toggleFull();
@@ -1283,6 +1307,8 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.3", "preview", "Player buttons that work", "The video keeps playing while a menu is open, and full screen no longer closes a video from your library."],
+    ["0.2.3", "window", "A steadier start", "VidGrab no longer stops at its first screen when it opens."],
     ["0.2.2", "update", "Updates that finish, and faster", "Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner."],
     ["0.2.1", "account", "Sign in to X once", "Some X posts show only to people who are signed in. Settings > X account signs you in with your own account, and those posts open."],
     ["0.2.1", "globe", "More file-host links work", "Newer LuluStream addresses open and download, and Loom previews play."],
@@ -1410,14 +1436,16 @@ const VG = (() => {
   // measures frames and what animates, plays a local clip in the native player when one is
   // given, and hands the numbers to Python, which writes them to smoke.json and quits.
   async function runSmoke() {
-    const out = { ua: navigator.userAgent, dpr: devicePixelRatio, steps: {}, player: null };
     const wait = ms => new Promise(r => setTimeout(r, ms));
+    if (await call("smoke_zoom")) await wait(800);   // a run that draws the page larger (a scaled screen)
+    const out = { ua: navigator.userAgent, dpr: devicePixelRatio, steps: {}, player: null };
     const frames = []; let rec = true;
     (function tick(t) { if (rec) { frames.push(t); requestAnimationFrame(tick); } })(performance.now());
     async function step(name, fn, ms = 700) {
       frames.length = 0; const props = new Set(); let look = true;
       (function l() { if (!look) return; for (const a of document.getAnimations()) props.add(a.transitionProperty || a.animationName); requestAnimationFrame(l); })();
       const t0 = performance.now();
+      call("smoke_note", name);
       try { await fn(); } catch (e) { report("smoke " + name + ": " + (e.stack || e)); }
       await wait(ms); look = false;
       const gaps = []; for (let i = 1; i < frames.length; i++) gaps.push(frames[i] - frames[i - 1]);
@@ -1448,9 +1476,83 @@ const VG = (() => {
       const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
       await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
       menu.close();
+      if (tag === "player") p.controls = await controlsCheck(true);
       await step(tag + "-leave-theater", () => leaveTheater(), 600);
       p.states.push(state.player.state);
+      if (tag === "player") p.inline = await inlineCheck();
       return p;
+    }
+    // The same buttons on the small player in the link's card (the preview of a pasted link),
+    // here with the test clip in it.
+    async function inlineCheck() {
+      const r = { opened: false };
+      $("#stubwrap").classList.add("on");
+      const d = await call("player_file", B.smoke_video);
+      if (!d) return r;
+      state.player.file = false;
+      openPlayerUi(d, "inline");
+      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) await wait(250);
+      r.opened = state.player.state === "playing";
+      await wait(900);                       // the card has grown to its full size
+      if (r.opened) r.controls = await controlsCheck(false);
+      playerClose(); $("#stubwrap").classList.remove("on"); await wait(400);
+      return r;
+    }
+    // Every button of the control bar, pressed with a real mouse click (smoke_click), the way
+    // a person presses it: each must reach the page and do what it says.
+    async function controlsCheck(file) {
+      const c = {}, P = state.player;
+      const press = async (sel, frac = 0.5) => {
+        call("smoke_note", "press " + sel);
+        const r = $(sel).getBoundingClientRect();
+        const hit = await call("smoke_click", r.left + r.width * frac, r.top + r.height / 2, devicePixelRatio || 1);
+        await wait(700);
+        return hit;
+      };
+      const rec = (name, hit, ok, extra) => { c[name] = Object.assign({ hit, ok: !!ok }, extra || {}); };
+      let h = await press("#pplay"); rec("pause", h, P.paused === true);
+      const at = P.pos;
+      h = await press("#pback"); rec("back", h, P.pos < at - 0.5 || P.pos < 0.5, { from: at, to: P.pos });
+      const at2 = P.pos;
+      h = await press("#pfwd"); rec("forward", h, P.pos > at2 + 2, { from: at2, to: P.pos });
+      h = await press("#pplay"); rec("play", h, P.paused === false);
+      h = await press("#pmute"); rec("mute", h, P.mute === true);
+      h = await press("#pmute"); rec("unmute", h, P.mute === false);
+      h = await press("#pvol", 0.3); rec("volume", h, Math.abs(currentVol() - 30) < 12, { volume: Math.round(currentVol()) });
+      h = await press("#seek", 0.25); rec("seek", h, P.dur && Math.abs(P.pos - P.dur * 0.25) < 2.5, { to: P.pos, dur: P.dur });
+      h = await press("#pspeed"); rec("speed-menu", h, menu.isOpen); menu.close(); await wait(300);
+      h = await press("#pgear"); rec("more-menu", h, menu.isOpen);
+      c["menu-over-video"] = await menuLook(); menu.close(); await wait(300);
+      if (file) {
+        // a library file: the button leaves full screen and the video stays open and playing
+        h = await press("#pfull"); await wait(500);
+        rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
+        h = await press("#pfull"); await wait(500);
+        rec("full-screen", h, P.open && P.full, { open: !!P.open });
+      } else {
+        // a link's preview: the button fills the screen, and again brings it back into the card
+        h = await press("#pfull"); await wait(600);
+        rec("full-screen", h, P.open && P.theater && P.full);
+        h = await press("#pfull"); await wait(600);
+        rec("back-to-card", h, P.open && !P.theater && P.where === "inline" && P.paused === false);
+      }
+      return c;
+    }
+    // With a menu open over the picture: the menu must show (its own colour at its edge) and
+    // the video beside it must keep moving (two looks 600 ms apart differ).
+    async function menuLook() {
+      await wait(400);
+      const m = $("#menu"), st = $("#stage").getBoundingClientRect();
+      const mx = m.offsetLeft, my = m.offsetTop, mw = m.offsetWidth, mh = m.offsetHeight;
+      const bg = getComputedStyle(m).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number);
+      const edge = await call("smoke_grab", mx + mw - 4, my + mh / 2 - 2, 2, 4, devicePixelRatio || 1);
+      const box = [st.left + 8, st.top + 8, Math.min(st.width * 0.35, Math.max(8, mx - st.left - 16)), st.height * 0.6];
+      const a = await call("smoke_grab", ...box, devicePixelRatio || 1);
+      await wait(600);
+      const b = await call("smoke_grab", ...box, devicePixelRatio || 1);
+      const near = edge && edge.mean.every((v, i) => Math.abs(v - bg[i]) <= 14);
+      const moving = !!(a && b && a.hash !== b.hash);
+      return { ok: !!(near && moving), menu_shows: !!near, edge: edge && edge.mean, menu_bg: bg, video_moves: moving };
     }
     // the player alone first, then again under load below: mpv's dropped-frame count only
     // means something next to the same clip on the same machine with nothing else going on

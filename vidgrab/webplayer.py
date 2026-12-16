@@ -45,6 +45,7 @@ class NativeVideo:
         self._lock = threading.Lock()
         self._rect = (0, 0, 1, 1)
         self._shown = False
+        self._holes = ()
         self._failed = False
 
     # ------------------------------------------------------------------ the panel
@@ -114,19 +115,33 @@ class NativeVideo:
             except Exception:
                 pass
 
-    def place(self, x, y, w, h, visible):
-        """The video area's rectangle in the form's client area, in physical pixels."""
+    def place(self, x, y, w, h, visible, holes=()):
+        """The video area's rectangle in the form's client area, in physical pixels. holes:
+        (x, y, w, h) boxes in the panel's own pixels where the page shows through (an open
+        menu over the picture): the panel's region leaves them out, so the video plays on
+        around the menu instead of stopping on a still frame."""
         if not self._ensure_panel():
             return
         rect = (int(x), int(y), max(1, int(w)), max(1, int(h)))
         visible = bool(visible) and rect[2] > 2 and rect[3] > 2
-        if rect == self._rect and visible == self._shown:
+        holes = tuple(tuple(int(v) for v in b) for b in holes or () if b[2] > 0 and b[3] > 0)
+        if rect == self._rect and visible == self._shown and holes == self._holes:
             return
-        self._rect, self._shown = rect, visible
+        self._rect, self._shown, self._holes = rect, visible, holes
 
         def apply():
+            from System.Drawing import Rectangle, Region
             p = self.panel
             p.SetBounds(*rect)
+            if holes:
+                region = Region(Rectangle(0, 0, rect[2], rect[3]))
+                for b in holes:
+                    region.Exclude(Rectangle(*b))
+                old, p.Region = p.Region, region
+            else:
+                old, p.Region = p.Region, None
+            if old is not None:
+                old.Dispose()
             if visible:
                 p.BringToFront()
             p.Visible = visible

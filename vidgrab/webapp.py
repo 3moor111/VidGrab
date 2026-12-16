@@ -470,6 +470,14 @@ class _FileCheck:
 class Api:
     """Everything the page can ask for. Public methods are exposed to JavaScript."""
 
+    def __dir__(self):
+        # pywebview builds window.pywebview.api by walking every public attribute of this object,
+        # and of those objects in turn, from a background thread while the page loads. That walk
+        # reached the window's WinForms form, the video panel and the download engine: reading
+        # .NET controls off their own thread can stall, and the page then waited for its API
+        # forever (a Windows test run stuck on the splash screen). Only the methods are the API.
+        return [n for n in dir(type(self)) if not n.startswith("_") and callable(getattr(type(self), n))]
+
     def __init__(self):
         self.settings = config.load()
         i18n.set_language(self.settings.get("language"))
@@ -988,11 +996,18 @@ class Api:
         d["title"] = os.path.basename(path)
         return d
 
-    def player_rect(self, x, y, w, h, dpr, visible):
+    def player_rect(self, x, y, w, h, dpr, visible, holes=None):
+        """Where the video goes, in the page's CSS pixels. holes: [x, y, w, h] boxes of the page
+        (an open menu) that stay visible over the video while it keeps playing."""
         if self.playerctl.video is None:
             return False
         dpr = float(dpr or 1.0)
-        self.playerctl.video.place(round(x * dpr), round(y * dpr), round(w * dpr), round(h * dpr), visible)
+        X, Y = round(x * dpr), round(y * dpr)
+        cut = []
+        for hx, hy, hw, hh in holes or ():
+            left, top = round(hx * dpr) - X, round(hy * dpr) - Y      # in the panel's own pixels
+            cut.append((left, top, round((hx + hw) * dpr) - X - left, round((hy + hh) * dpr) - Y - top))
+        self.playerctl.video.place(X, Y, round(w * dpr), round(h * dpr), visible, cut)
         return True
 
     def player_cmd(self, name, value=None):
@@ -1160,6 +1175,7 @@ class Api:
             return False
         try:
             if bool(on) != self._fs:
+                log.info("full screen %s", "on" if on else "off")
                 w.toggle_fullscreen()
                 self._fs = bool(on)
         except Exception:
@@ -1764,6 +1780,102 @@ class Api:
         log.error("page: %s", _short(text, 2000))
         return True
 
+    def smoke_zoom(self):
+        """VIDGRAB_SMOKE only: VIDGRAB_SMOKE_ZOOM=1.5 draws the page 1.5x larger, the way a screen
+        scaled to 150% does, so the video's place and the clicks are worked out at that scale."""
+        z = os.environ.get("VIDGRAB_SMOKE_ZOOM")
+        v = self.playerctl.video
+        if not os.environ.get("VIDGRAB_SMOKE") or not z or v is None or sys.platform != "win32":
+            return False
+        form = v._form()
+        v._ui(lambda: setattr(form.webview, "ZoomFactor", float(z)))
+        log.info("smoke: page zoom %s", z)
+        return True
+
+    def smoke_note(self, text):
+        """VIDGRAB_SMOKE only: the tour says which step it is on, so a run that never finishes
+        shows in app.log where it stopped."""
+        if not os.environ.get("VIDGRAB_SMOKE"):
+            return None
+        log.info("smoke: %s", _short(text, 200))
+        return True
+
+    def smoke_click(self, x, y, dpr):
+        """VIDGRAB_SMOKE only: a real mouse click at a point of the page (CSS pixels), arriving
+        the way a person's click does, so the smoke run finds out whether the player's buttons
+        get it. Answers which window was under the point: "page", "video" (the mpv panel) or
+        the class name of whatever else it was."""
+        if not os.environ.get("VIDGRAB_SMOKE") or sys.platform != "win32":
+            return None
+        import ctypes
+        from ctypes import wintypes
+        v = self.playerctl.video
+        form = v._form() if v is not None else None
+        if form is None:
+            return None
+        got = {}
+
+        def where():
+            from System.Drawing import Point
+            web = getattr(form, "webview", None) or form
+            o = web.PointToScreen(Point(0, 0))
+            got["x"], got["y"] = o.X + round(x * dpr), o.Y + round(y * dpr)
+            got["web"] = int(web.Handle.ToInt64())
+        v._ui(where)
+        u = ctypes.windll.user32
+        u.WindowFromPoint.argtypes = [wintypes.POINT]
+        u.WindowFromPoint.restype = wintypes.HWND
+        u.GetAncestor.restype = wintypes.HWND
+        hwnd = u.WindowFromPoint(wintypes.POINT(got["x"], got["y"])) or 0
+        if v.hwnd and hwnd == v.hwnd:
+            hit = "video"
+        else:
+            # WebView2 draws in child windows of its control: walk up to see whose it is
+            h, hit = hwnd, None
+            while h:
+                if h == got["web"]:
+                    hit = "page"
+                    break
+                if v.hwnd and h == v.hwnd:
+                    hit = "video"
+                    break
+                h = u.GetParent(h)
+            if hit is None:
+                buf = ctypes.create_unicode_buffer(128)
+                u.GetClassNameW(hwnd, buf, 128)
+                hit = buf.value or "nothing"
+        if hit not in ("page", "video"):
+            return hit                      # something else is there (the taskbar...): no click
+        u.SetCursorPos(got["x"], got["y"])
+        u.mouse_event(0x0002, 0, 0, 0, 0)       # left down
+        u.mouse_event(0x0004, 0, 0, 0, 0)       # left up
+        return hit
+
+    def smoke_grab(self, x, y, w, h, dpr):
+        """VIDGRAB_SMOKE only: what the screen shows at a box of the page (CSS pixels): a hash of
+        its pixels and their mean colour, so the smoke run can tell a menu that shows from one
+        hidden under the video, and a moving picture from a still one."""
+        if not os.environ.get("VIDGRAB_SMOKE") or sys.platform != "win32":
+            return None
+        import hashlib
+        from PIL import ImageGrab, ImageStat
+        v = self.playerctl.video
+        form = v._form() if v is not None else None
+        if form is None:
+            return None
+        got = {}
+
+        def where():
+            from System.Drawing import Point
+            web = getattr(form, "webview", None) or form
+            o = web.PointToScreen(Point(0, 0))
+            got["x"], got["y"] = o.X, o.Y
+        v._ui(where)
+        left, top = got["x"] + round(x * dpr), got["y"] + round(y * dpr)
+        img = ImageGrab.grab((left, top, left + max(1, round(w * dpr)), top + max(1, round(h * dpr))))
+        return {"hash": hashlib.md5(img.tobytes()).hexdigest(),
+                "mean": [round(c) for c in ImageStat.Stat(img.convert("RGB")).mean]}
+
     def smoke_report(self, data):
         """The end of a VIDGRAB_SMOKE run: what the page measured, written next to the log, then quit."""
         if not os.environ.get("VIDGRAB_SMOKE"):
@@ -1820,7 +1932,7 @@ def run():
     dark = {"Dark": True, "Light": False}.get(api.settings.get("appearance"), _system_dark())
     window = webview.create_window(
         APP_TITLE, url=os.path.join(WEB_DIR, "index.html"), js_api=api, width=1080, height=700,
-        min_size=(900, 600), background_color="#1B1D20" if dark else "#EDEDEB", text_select=False)
+        min_size=(900, 600), maximized=bool(os.environ.get("VIDGRAB_SMOKE_MAXIMIZED")), background_color="#1B1D20" if dark else "#EDEDEB", text_select=False)
     api.window = window
     api.playerctl.attach(window)
     window.events.closing += api._on_closing
