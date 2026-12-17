@@ -36,6 +36,19 @@ jobs:
           name: VidGrab-test-build
           path: dist/VidGrab
           retention-days: 14
+      - name: Mark the copy as downloaded from the internet
+        # A zip downloaded with a browser and unzipped by Windows gives every file a
+        # Zone.Identifier mark. On Omar's PC that mark stopped .NET from loading pythonnet, and
+        # every copy up to 0.2.4 opened the classic window. The smoke runs below start this
+        # marked copy, so the web window has to come up the way it does on a real PC.
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist\VidGrab -Recurse -File
+          foreach ($f in $files) { Set-Content -LiteralPath $f.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/" }
+          $dll = Get-ChildItem dist\VidGrab -Recurse -Filter Python.Runtime.dll | Select-Object -First 1
+          if (-not $dll) { throw "Python.Runtime.dll not found in the build" }
+          $mark = Get-Content -LiteralPath $dll.FullName -Stream Zone.Identifier -ErrorAction Stop
+          Write-Host "marked $($files.Count) files; $($dll.Name): $($mark -join ' ')"
       - name: A screen the size of a laptop's
         # The runner's screen is 1024x768, smaller than VidGrab's window; most laptops are 1920x1080.
         shell: pwsh
@@ -92,6 +105,12 @@ jobs:
           Get-Content $smoke.FullName
           $r = Get-Content $smoke.FullName -Raw | ConvertFrom-Json
           if ($r.renderer -ne "edgechromium") { throw "renderer is $($r.renderer)" }
+          $log = Get-ChildItem $data -Recurse -Filter app.log | Select-Object -First 1
+          if (-not (Select-String -LiteralPath $log.FullName -Pattern "took the downloaded-from-the-internet mark off" -Quiet)) { throw "the internet mark was not taken off the app's files" }
+          if (-not (Select-String -LiteralPath $log.FullName -Pattern "using the WebView2 window" -Quiet)) { throw "the app did not open its WebView2 window" }
+          Write-Host "fonts: $($r.fonts | ConvertTo-Json -Compress)"
+          $badfonts = @($r.fonts | Where-Object { $_.status -eq "error" } | ForEach-Object { "$($_.family) $($_.weight)" })
+          if (@($r.fonts | Where-Object { $_.status -eq "loaded" }).Count -lt 1 -or $badfonts.Count -gt 0) { throw "the page's fonts did not load: $($badfonts -join ', ')" }
           if ($r.page_errors.Count -gt 0) { throw "the page reported errors" }
           if (-not $r.player -or $r.player.states[0] -ne "playing" -or $r.player.advanced -le 0.5) { throw "the player did not play the clip" }
           if ($r.player.engine -ne "web") { throw "the clip did not play in the window's own video player (engine: $($r.player.engine))" }

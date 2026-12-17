@@ -108,7 +108,7 @@ function checkMotion(label, m) {
 }
 
 try {
-  await page.goto(`${BASE}/vidgrab/webui/index.html`);
+  await page.goto(`${BASE}/index.html`);
   ok("the window boots", await until(() => cls("body", "ready"), 10000));
   const dir = await page.evaluate(() => document.documentElement.dir);
   ok(`the page reads ${LANG === "ar" ? "right to left" : "left to right"}`, dir === (LANG === "ar" ? "rtl" : "ltr"), dir);

@@ -92,7 +92,7 @@ def _load_fonts():
     """Register the bundled Barlow files for this process only."""
     if sys.platform != "win32":
         return
-    for path in glob.glob(os.path.join(_resource_dir(), "assets", "fonts", "*.ttf")):
+    for path in glob.glob(os.path.join(_resource_dir(), "webui", "fonts", "*.ttf")):
         try:
             ctypes.windll.gdi32.AddFontResourceExW(os.path.abspath(path), 0x10, 0)
         except Exception:
