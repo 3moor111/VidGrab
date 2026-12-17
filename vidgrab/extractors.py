@@ -61,7 +61,9 @@ class _ScannerMixin:
         )
         return re.sub(r"\s*[-|]\s*(?:DoodStream|LuluStream|Watch.*)$", "", title, flags=re.I).strip() or video_id
 
-    def _info_from_page(self, webpage, page_url, video_id):
+    def _info_from_page(self, webpage, page_url, video_id, impersonate=False):
+        """impersonate: the page was fetched as a browser. These hosts sign the stream link for
+        the client that opened the page, so the playlist is fetched the same way."""
         media = self._find_media_urls(webpage, page_url)
         if not media:
             return None
@@ -72,8 +74,15 @@ class _ScannerMixin:
         formats, unparsed = [], []
         for url in media[:8]:
             if ".m3u8" in url:
-                found = self._extract_m3u8_formats(
-                    url, video_id, "mp4", m3u8_id="hls", headers=headers, fatal=False)
+                if impersonate:
+                    doc = self._download_webpage(url, video_id, "Downloading m3u8 information",
+                                                 headers=headers, fatal=False, impersonate=True)
+                    found = self._parse_m3u8_formats_and_subtitles(
+                        doc, url, "mp4", m3u8_id="hls", headers=headers, video_id=video_id)[0] \
+                        if doc and doc.startswith("#EXTM3U") else []
+                else:
+                    found = self._extract_m3u8_formats(
+                        url, video_id, "mp4", m3u8_id="hls", headers=headers, fatal=False)
                 if found:
                     formats = found
                     break
@@ -171,24 +180,40 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
     def _real_extract(self, url):
         host, video_id = self._match_valid_url(url).group("host", "id")
         # LuluStream serves the same file codes from mirror domains; some networks block one of them.
-        for i, h in enumerate(dict.fromkeys([host, *self._MIRRORS])):
-            try:
-                webpage, urlh = self._download_webpage_handle(
-                    f"https://{h}/e/{video_id}", video_id, f"Opening player on {h}",
-                    headers={**_UA_PAGE_HEADERS, "Referer": f"https://{h}/"}, impersonate=True)
+        # It signs the stream link for the client that opened the player page: the playlist,
+        # the preview and the download must then ask the same way, or they get 403. A plain
+        # request comes first (yt-dlp's own downloads, the preview player and the phone all ask
+        # plainly); a page that turns it away is opened as a browser, and the rest follows.
+        # (For a LuluStream link itself the whole download already runs as a browser, so both
+        # tries ask as one.)
+        info, error = None, None
+        for h in dict.fromkeys([host, *self._MIRRORS]):
+            for as_browser in (False, True):
+                try:
+                    webpage, urlh = self._download_webpage_handle(
+                        f"https://{h}/e/{video_id}", video_id, f"Opening player on {h}",
+                        headers={**_UA_PAGE_HEADERS, "Referer": f"https://{h}/"},
+                        impersonate=True if as_browser else None)
+                except ExtractorError as e:
+                    error = error or e
+                    continue
+                error = False          # a page opened: "no video" is the answer now
+                # the page after mirror redirects
+                info = self._info_from_page(webpage, urlh.url, video_id, impersonate=as_browser)
+                if info:
+                    break
+            if info:
                 host = h
                 break
-            except ExtractorError:
-                if i == len(self._MIRRORS):
-                    raise
-        info = self._info_from_page(webpage, urlh.url, video_id)   # the page after mirror redirects
         if not info:
+            if error:
+                raise error
             raise ExtractorError(
                 tr("No video source found; the file may be removed or the site changed"),
                 expected=True)
         # The download page has the real title and the file's size ("464x848, 34.7 MB").
         page = self._download_webpage(f"https://{host}/d/{video_id}", video_id, "Fetching details",
-                                      fatal=False, impersonate=True) or ""
+                                      fatal=False, impersonate=True if as_browser else None) or ""
         if info["title"] in (video_id, "Loading..."):
             info["title"] = (self._og_search_title(page, default=None)
                              or self._html_search_regex(r"<h1[^>]*>([^<]+)", page, "title", default=None)
@@ -199,10 +224,10 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
             info["formats"][0].setdefault("width", int(w))
             info["formats"][0].setdefault("height", int(h))
             info["formats"][0]["filesize_approx"] = int(float(num) * 1024 ** "KMG".index(unit) * 1024)
-        # Its video servers answer only browser-like connections. A LuluStream player inside
-        # another site's page is downloaded under that page's link, which VidGrab doesn't know
-        # as a file host: the result itself says to download as a browser.
-        info["impersonate"] = True
+        if as_browser:
+            # A LuluStream player inside another site's page is downloaded under that page's
+            # link, which VidGrab doesn't know as a file host: the result says how to ask.
+            info["impersonate"] = True
         return info
 
 
