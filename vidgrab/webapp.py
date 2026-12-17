@@ -585,6 +585,7 @@ class Api:
             "lab": self._lab_boot(),
             # VIDGRAB_SMOKE=1: the page tours itself, reports, and the app quits (Windows CI)
             "smoke": bool(os.environ.get("VIDGRAB_SMOKE")),
+            "audit": bool(os.environ.get("VIDGRAB_AUDIT")),
             "smoke_video": os.environ.get("VIDGRAB_SMOKE_VIDEO") or "",
         }
 
@@ -1935,6 +1936,9 @@ def _run_window():
         folder = os.path.join(config.app_data_dir(), "logs")
         os.makedirs(folder, exist_ok=True)
         faulthandler.dump_traceback_later(120, file=open(os.path.join(folder, "smoke-stacks.txt"), "w"))
+    from . import audit
+    if audit.enabled():
+        audit.install_crash_capture()     # CI audit run: crashes and uncaught errors land on disk
     if not _webview_ok():
         from .ui import run as tk_run
         return tk_run()
@@ -1947,6 +1951,8 @@ def _run_window():
     api.window = window
     api.playerctl.attach(window)
     window.events.closing += api._on_closing
+    if audit.enabled():
+        window.events.shown += lambda: audit.start(api)
     if sys.platform == "win32":
         from .theme import fine_timer
         fine_timer(True)

@@ -1,0 +1,156 @@
+# A full test of VidGrab on Windows, done the way a person uses it.
+#
+# Builds the TEST copy (like windows-test-build.yml), serves test videos and songs from this
+# machine (no outside site), and starts VidGrab.exe with VIDGRAB_AUDIT=1. Inside the app,
+# vidgrab/audit.py presses every button with the real mouse, types with the real keyboard,
+# answers Windows' own file dialogs, downloads, plays, splits and converts, switches to Arabic and
+# back, then uses it at random for some minutes and quits with downloads running. It writes
+# what it found to %APPDATA%\VidGrabTest\audit. Nothing is published or released.
+#
+# The job does not fail because a check failed: the findings are the result. It fails only if
+# the run itself could not happen.
+name: windows audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: "Minutes of random use at the end"
+        default: "6"
+  push:
+    branches: [app-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build it as the test copy
+        shell: pwsh
+        run: |
+          $init = "vidgrab\__init__.py"
+          (Get-Content $init -Raw) -replace '(?m)^TEST_BUILD = False', 'TEST_BUILD = True' | Set-Content $init -NoNewline
+          if (-not (Select-String -Path $init -Pattern '^TEST_BUILD = True' -Quiet)) { throw "TEST_BUILD switch not found" }
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: A screen the size of a laptop's
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Host "could not change the screen: $_" }
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+      - name: Test files
+        shell: pwsh
+        run: |
+          $m = Join-Path $env:RUNNER_TEMP "media"
+          New-Item -ItemType Directory -Force $m | Out-Null
+          $ff = (Get-ChildItem dist\VidGrab -Recurse -Filter "ffmpeg*.exe" | Select-Object -First 1).FullName
+          & $ff -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 20 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y "$m\clip.mp4"
+          & $ff -loglevel error -f lavfi -i "testsrc2=size=1920x1080:rate=30" -f lavfi -i "sine=frequency=330" -t 30 -c:v libx264 -preset ultrafast -b:v 5M -pix_fmt yuv420p -c:a aac -shortest -y "$m\big.mp4"
+          & $ff -loglevel error -f lavfi -i "sine=frequency=523:sample_rate=44100" -t 60 -c:a libmp3lame -b:a 256k -y "$m\song.mp3"
+          & $ff -loglevel error -f lavfi -i "anoisesrc=color=pink:sample_rate=44100" -t 600 -c:a libmp3lame -b:a 192k -y "$m\long.mp3"
+          & $ff -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=25" -t 8 -c:v libx264 -pix_fmt yuv420p -an -y "$m\silent.mp4"
+          $bytes = New-Object byte[] 400000; (New-Object Random 7).NextBytes($bytes); [IO.File]::WriteAllBytes("$m\broken.mp4", $bytes)
+          "1`r`n00:00:01,000 --> 00:00:06,000`r`nAudit subtitle line`r`n`r`n2`r`n00:00:07,000 --> 00:00:12,000`r`nSecond line`r`n" | Set-Content "$m\clip.srt" -Encoding utf8
+          Get-ChildItem $m | Format-Table Name, Length
+      - name: Run the audit
+        shell: pwsh
+        run: |
+          $m = Join-Path $env:RUNNER_TEMP "media"
+          $port = 8765
+          $srv = Start-Process -FilePath python -ArgumentList "tools\audit_server.py", $m, $port -PassThru -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP "server.log") -NoNewWindow
+          Start-Sleep 2
+          $data = Join-Path $env:RUNNER_TEMP "vg-audit"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $media = @{ base = "http://127.0.0.1:$port"; clip_seconds = 20; big_seconds = 30; song_seconds = 60
+                      song = "$m\song.mp3"; long = "$m\long.mp3"; silent = "$m\silent.mp4"; broken = "$m\broken.mp4"; srt = "$m\clip.srt" } | ConvertTo-Json -Compress
+          $env:APPDATA = $data
+          $env:VIDGRAB_AUDIT = "1"
+          $env:VIDGRAB_DEBUG = "1"
+          $env:VIDGRAB_AUDIT_MEDIA = $media
+          $soak = "${{ github.event.inputs.soak_minutes }}"; if (-not $soak) { $soak = "6" }
+          $env:VIDGRAB_AUDIT_SOAK_MIN = $soak
+          $start = Get-Date
+          $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
+          $audit = Join-Path $data "VidGrabTest\audit"
+          $seen = @{}
+          $note = ""
+          # The app restarts itself twice (language), so follow every VidGrab process until done.json
+          # is written and none is left, or the time runs out.
+          while ($true) {
+            Start-Sleep 5
+            $procs = @(Get-Process VidGrab -ErrorAction SilentlyContinue)
+            foreach ($q in $procs) { if (-not $seen.ContainsKey($q.Id)) { $seen[$q.Id] = Get-Date; Write-Host "VidGrab running: pid $($q.Id)" } }
+            $done = Test-Path (Join-Path $audit "done.json")
+            if ($done -and $procs.Count -eq 0) { $note = "finished"; break }
+            if ($procs.Count -eq 0) {
+              Start-Sleep 8
+              if (@(Get-Process VidGrab -ErrorAction SilentlyContinue).Count -eq 0 -and -not (Test-Path (Join-Path $audit "done.json"))) { $note = "VidGrab CLOSED BY ITSELF before the end"; break }
+            }
+            if ($done -and ((Get-Date) - (Get-Item (Join-Path $audit "done.json")).LastWriteTime).TotalSeconds -gt 60) { $note = "VidGrab DID NOT CLOSE within 60 s of Quit"; break }
+            if (((Get-Date) - $start).TotalMinutes -gt 70) { $note = "TIME RAN OUT"; break }
+          }
+          Write-Host "== end: $note after $([int]((Get-Date) - $start).TotalSeconds) s; processes seen: $($seen.Keys -join ', ')"
+          if ($note -ne "finished") {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            New-Item -ItemType Directory -Force (Join-Path $audit "shots") | Out-Null
+            $bmp.Save((Join-Path $audit "shots\999-end-screen.png"))
+            Get-Process VidGrab -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          $note | Set-Content (Join-Path $env:RUNNER_TEMP "end.txt")
+          Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+      - name: What Windows saw
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "vg-audit\VidGrabTest\audit"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $ev = Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddHours(-2) } -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProviderName -in @("Application Error", "Windows Error Reporting", ".NET Runtime", "Application Hang") -and $_.Message -match "VidGrab|python|mpv|WebView|msedgewebview" }
+          $ev | Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400 | Set-Content (Join-Path $out "windows-events.txt")
+          Write-Host "Windows error events about VidGrab: $(@($ev).Count)"
+          Get-Content (Join-Path $out "windows-events.txt") -ErrorAction SilentlyContinue | Select-Object -First 80
+          foreach ($d in @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\CrashDumps")) {
+            Get-ChildItem $d -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "VidGrab|Report.wer" -or $_.FullName -match "VidGrab" } | ForEach-Object { Write-Host "WER: $($_.FullName)"; if ($_.Name -eq "Report.wer") { Copy-Item $_.FullName (Join-Path $out ("wer-" + $_.Directory.Name + ".txt")) } }
+          }
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "vg-audit\VidGrabTest"
+          Write-Host "== $(Get-Content (Join-Path $env:RUNNER_TEMP 'end.txt') -ErrorAction SilentlyContinue)"
+          $c = Join-Path $root "audit\checks.json"
+          if (Test-Path $c) {
+            $all = Get-Content $c -Raw | ConvertFrom-Json
+            $bad = @($all | Where-Object { -not $_.ok })
+            Write-Host "== checks: $($all.Count), not ok: $($bad.Count)"
+            foreach ($x in $bad) {
+              $d = [string]($x.detail | ConvertTo-Json -Compress -Depth 6)
+              if ($d.Length -gt 600) { $d = $d.Substring(0, 600) }
+              Write-Host ("{0} [{1}/{2}] {3} :: {4}" -f $(if ($x.warn) { "WARN" } else { "FAIL" }), $x.phase, $x.area, $x.name, $d)
+            }
+          } else { Write-Host "no checks.json" }
+          Get-ChildItem (Join-Path $root "audit") -Filter "crash-*.txt" | Where-Object Length -gt 0 | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 80 }
+          $log = Join-Path $root "logs\app.log"
+          if (Test-Path $log) { Write-Host "--- app.log errors"; Select-String -Path $log -Pattern "ERROR|Traceback|CRITICAL|exception" -Context 0,6 | Select-Object -First 60 | ForEach-Object { $_.ToString() } }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: vidgrab-audit
+          path: |
+            ${{ runner.temp }}/vg-audit/VidGrabTest/audit
+            ${{ runner.temp }}/vg-audit/VidGrabTest/logs
+            ${{ runner.temp }}/vg-audit/VidGrabTest/*.json
+            ${{ runner.temp }}/server.log
+          retention-days: 7
