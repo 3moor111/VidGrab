@@ -420,10 +420,22 @@ class Driver:
     def recover(self):
         try:
             self.activate()
+            before = self.js("AU.sheet()")
             for _ in range(2):
                 if self.js("!!(AU.sheet() || document.querySelector('#menu.on'))"):
                     key("esc")
             self.js("VGT.menu.close(); true")
+            after = self.js("AU.sheet()")
+            if after:
+                txt = self.js("AU.text(%s)" % json.dumps("#" + after[-1]))
+                self.check("Esc closes the open window (%s)" % after[-1], False, (txt or "")[:300], warn=True)
+                self.shot("esc-left-" + after[-1])
+                self.sheet_away(prefer=("Cancel", "Not now", "Later", "Close", "Got it", "Done", "OK"))
+            elif before:
+                log.info("audit: Esc closed %s", before)
+            if self.js("document.querySelector('#scrim').classList.contains('on') && !AU.sheet()"):
+                self.check("no dim layer left with no window on it", False, self.js("document.querySelector('#scrim').className"))
+                self.shot("stuck-scrim")
             for d in _windows_of_class("#32770", self.pid):
                 U.PostMessageW(d, 0x0010, 0, 0)
         except Exception:
@@ -585,6 +597,7 @@ class Driver:
         self.step("library", self.t_library)
         self.area = "player"
         self.step("player", self.t_player)
+        self.step("player stress", self.t_player_stress)
         self.step("player bad file", self.t_player_bad)
         self.area = "library"
         self.step("library delete and again", self.t_library_delete)
@@ -1576,6 +1589,7 @@ class Driver:
         self.set_link(" ".join("%s/slow/big.mp4?soak=%d" % (base, i) for i in range(2)))
         self.click("#download", settle=1)
         log_every = time.time()
+        stuck_since, stuck_noted, last_play = None, False, None
         while time.time() < end:
             actions += 1
             r = rnd.random()
@@ -1607,6 +1621,7 @@ class Driver:
                     self.open_lib()
                     it = next((i for i in rnd.sample(self.js("AU.libItems()") or [], k=min(3, len(self.js("AU.libItems()") or []))) if "Play" in i["acts"]), None)
                     if it:
+                        last_play = [it["title"], it["state"], time.strftime("%H:%M:%S")]
                         self.click(self.js("AU.libBtn(%s,'Play')" % json.dumps(it["id"])), settle=rnd.choice([0.3, 1.0, 2.5]))
                 elif r < 0.93:
                     self.set_window(state=rnd.choice(["Maximized", "Normal"]))
@@ -1621,6 +1636,18 @@ class Driver:
             except Exception as e:
                 self.check("random use: an action failed", False, "%s: %s" % (type(e).__name__, e), warn=True)
                 self.recover()
+            try:
+                pl = self.js("VGT.state.player.open ? [VGT.state.player.state, VGT.state.player.dur || 0, document.querySelector('#ptitle') ? document.querySelector('#ptitle').textContent : ''] : null")
+            except Exception:
+                pl = None
+            if pl and pl[0] == "loading" and not pl[1]:
+                stuck_since = stuck_since or time.time()
+                if time.time() - stuck_since > 12 and not stuck_noted:
+                    stuck_noted = True
+                    self.check("random use: the player sat loading over 12 s with nothing on screen", False, {"player": pl, "last library Play": last_play}, warn=True)
+                    self.shot("soak-stuck-loading")
+            else:
+                stuck_since, stuck_noted = None, False
             if time.time() - log_every > 30:
                 log_every = time.time()
                 self.shot("soak-%d" % actions)
@@ -1637,11 +1664,6 @@ class Driver:
             self.check("memory after the soak", mem0 is None or mem1 - mem0 < 300, {"start_mb": mem0, "end_mb": mem1, "peak_mb": max(h["priv_mb"] for h in self.health)}, warn=True)
             gdi = [h["gdi"] for h in self.health]
             self.check("drawing handles stay level", max(gdi) < 2000, {"first": gdi[0], "last": gdi[-1], "max": max(gdi)}, warn=True)
-        # quick open/close of a video crashed the app in earlier runs: it goes last, so every
-        # other feature gets its turn first
-        self.area = "player"
-        self.recover()
-        self.step("player stress", self.t_player_stress)
         # last: quit with downloads running, the way a person does
         self.area = "closing"
         self.recover()
