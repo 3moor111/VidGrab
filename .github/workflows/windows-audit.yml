@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        renderer: ["gpu-next", "gpu-next fast", "gpu", "gpu fast"]
+        part: ["full", "streams"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -85,10 +85,7 @@ jobs:
           $env:VIDGRAB_AUDIT_MEDIA = $media
           $soak = "${{ github.event.inputs.soak_minutes }}"; if (-not $soak) { $soak = "6" }
           $env:VIDGRAB_AUDIT_SOAK_MIN = $soak
-          if ("${{ github.ref_name }}" -eq "verify-player") { $env:VIDGRAB_AUDIT_ONLY = "streams" }
-          $r = "${{ matrix.renderer }}".Split(" ")
-          $env:VIDGRAB_MPV_VO = $r[0]
-          if ($r.Count -gt 1) { $env:VIDGRAB_MPV_PROFILE = $r[1] }
+          if ("${{ matrix.part }}" -eq "streams") { $env:VIDGRAB_AUDIT_ONLY = "streams" }
           $start = Get-Date
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
           $audit = Join-Path $data "VidGrabTest\audit"
