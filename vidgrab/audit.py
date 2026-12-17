@@ -960,13 +960,22 @@ class Driver:
         if r:
             close_explorer_windows()
             time.sleep(0.5)
-            self.click(self.js("AU.rowBtn(%s,'Show in folder')" % json.dumps(r["id"])), name="row Show in folder", settle=2.5)
-            w = _windows_of_class("CabinetWClass")
+            self.click(self.js("AU.rowBtn(%s,'Show in folder')" % json.dumps(r["id"])), name="row Show in folder", settle=1)
+            w = []
+            for _ in range(20):          # Explorer can take several seconds, then covers the app
+                w = _windows_of_class("CabinetWClass")
+                if w:
+                    break
+                time.sleep(0.5)
             self.check("Show in folder opens the folder", bool(w), len(w))
             close_explorer_windows()
             time.sleep(1)
             self.activate()
-        self.click("#opendir", settle=2.5)
+        self.click("#opendir", settle=1)
+        for _ in range(20):
+            if _windows_of_class("CabinetWClass"):
+                break
+            time.sleep(0.5)
         self.check("Open folder opens it", bool(_windows_of_class("CabinetWClass")))
         close_explorer_windows()
         time.sleep(1)
