@@ -387,6 +387,12 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .vol .track i { display: block; height: 100%; width: 100%; background: var(--board-text); transform-origin: 0 0; transform: scaleX(1); }
 [dir=rtl] .vol .track i { transform-origin: 100% 0; }
 .vol .knob { position: absolute; top: 50%; left: 0; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--board-text); }
+/* a smaller preview player: the same controls, packed closer */
+.stub.compact .ctl { gap: 1px; }
+.stub.compact .pbtn { width: 32px; }
+.stub.compact .vol { width: 52px; margin: 0 4px; }
+.stub.compact .ptime { margin-inline-start: 4px; font-size: 12px; }
+.stub.compact .chip { padding: 0 6px; }
 .chip { height: 30px; padding: 0 10px; border-radius: var(--r-small); font: 600 14px/1 "Barlow Condensed", "Segoe UI"; color: var(--board-text); background: var(--chrome-hover); transition: background var(--t-fast); white-space: nowrap; }
 .chip:hover { background: var(--chrome-track); }
 .chip:empty { display: none; }

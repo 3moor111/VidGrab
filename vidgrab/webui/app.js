@@ -699,6 +699,7 @@ const VG = (() => {
   // The preview grows to a 16:9 player beside the details, but never so tall that it pushes the
   // downloads off the window: the page doesn't scroll (the video is drawn by a separate window
   // that can't scroll with it), so a big player used to leave the downloads out of reach.
+  const PW_MIN = 540;                     // the compact control bar fits from here
   const BOARD_KEEP = 200;                 // the downloads' header row and at least two rows stay visible
   function sizeInline() {
     const wrap = $("#stub"), w = wrap.clientWidth - 24;
@@ -707,11 +708,14 @@ const VG = (() => {
     if (pane && board) {
       const media = $("#stubmedia").offsetHeight;        // what the player takes now
       const spare = board.offsetHeight - BOARD_KEEP;       // room the downloads can still give up
-      const maxPh = Math.max(186, media + spare);
-      pw = Math.max(256, Math.min(pw, Math.floor((maxPh - 66) * 16 / 9)));
+      const maxPh = media + spare;
+      // never narrower than the control bar needs (in its compact form): below that, the
+      // volume, settings and full-screen buttons fell off its end in the app's default window
+      pw = Math.max(Math.min(PW_MIN, w), Math.min(pw, Math.floor((maxPh - 66) * 16 / 9)));
     }
     const ph = Math.round(pw * 9 / 16) + 66;
     wrap.style.setProperty("--pw", pw + "px"); wrap.style.setProperty("--ph", ph + "px");
+    wrap.classList.toggle("compact", pw < 660);
   }
   let watchOpening = false;
   async function watchPreview() {
