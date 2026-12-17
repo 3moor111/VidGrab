@@ -168,7 +168,7 @@ def default_source(srcs: list[dict]) -> int:
 
 # --------------------------------------------------------------------------- player
 _WATCHED = ("pause", "eof_reached", "duration", "time_pos", "demuxer_cache_time", "paused_for_cache",
-            "mute", "volume", "speed")
+            "seeking", "mute", "volume", "speed")
 
 
 class Player:
@@ -180,6 +180,11 @@ class Player:
         self._mpv = mpv
         self.m = mpv.MPV(
             wid=str(wid), vo="gpu-next", hwdec="auto-safe",
+            # mpv's default scalers cost the GPU a lot each frame: on weak or busy graphics (and
+            # on Windows' software renderer) it dropped 20+ frames a second, which looked like
+            # stutter, and a seek took seconds to settle. "fast" draws with plain scaling: no
+            # drops in the same tests, and the difference in the picture is hard to see.
+            profile="fast",
             input_default_bindings=False, input_vo_keyboard=False, osc=False,
             input_cursor_passthrough=True,          # clicks reach the Tk frame
             cursor_autohide="no",                   # the player panel hides it (fullscreen only)
@@ -233,7 +238,8 @@ class Player:
     def open(self, src: dict, start: float = 0.0, paused: bool = False):
         m = self.m
         self._props.update(time_pos=start or 0.0, duration=None, eof_reached=False,
-                           demuxer_cache_time=0.0, paused_for_cache=False, pause=paused)
+                           demuxer_cache_time=0.0, paused_for_cache=False, seeking=False,
+                           pause=paused)
         video, audio = src["video"]["url"], src["audio"]["url"] if src["audio"] else None
         props = {}
         # pieces that need the playlist's signature added (Loom): mpv can't do that, the relay can
