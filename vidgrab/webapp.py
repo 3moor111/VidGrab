@@ -372,7 +372,10 @@ class PlayerControl:
         return {"state": self.state, "pos": pos, "dur": p.get("duration"),
                 "cache": p.get("demuxer_cache_time", 0.0) or 0.0, "paused": paused,
                 "eof": bool(p.get("eof_reached", False)),
-                "buffering": bool(p.get("paused_for_cache", False)) and self.state == "playing",
+                # after a seek mpv waits for the new part without "paused for cache": show the
+                # spinner then too, not a still picture that looks stuck
+                "buffering": bool(p.get("paused_for_cache", False) or (p.get("seeking", False) and not paused))
+                             and self.state == "playing",
                 "stalled": stalled, "volume": p.get("volume", 100), "mute": bool(p.get("mute", False)),
                 "speed": p.get("speed", 1.0), "index": self.idx, "at": time.time()}
 
