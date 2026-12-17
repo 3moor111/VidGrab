@@ -673,12 +673,15 @@ const VG = (() => {
       if (!raf) raf = requestAnimationFrame(send);
       if (moving && !state.still) setTimeout(() => { if (!raf) raf = requestAnimationFrame(send); }, 440);
     }
+    // A snapshot takes a moment to arrive. If the video is back on screen by then (full screen
+    // and other quick moves hide it for ~0.4 s), the late picture must not be laid over it: that
+    // left one frame frozen over the playing video until the player was closed.
     let stillAsked = 0;
     function still(on) {
       const img = $("#still");
-      if (!on) { img.classList.remove("on"); return; }
       const my = ++stillAsked;
-      if (state.player.state === "playing") call("player_snapshot").then(src => { if (my === stillAsked && src) { img.src = src; img.classList.add("on"); } });
+      if (!on) { img.classList.remove("on"); return; }
+      if (state.player.state === "playing") call("player_snapshot").then(src => { if (my === stillAsked && !lastVis && src) { img.src = src; img.classList.add("on"); } });
       else if (state.poster && !state.player.file) { img.src = state.poster; img.classList.add("on"); }
     }
     new ResizeObserver(() => sync()).observe($("#stage"));
