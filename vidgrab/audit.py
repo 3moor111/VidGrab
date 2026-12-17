@@ -1216,7 +1216,8 @@ class Driver:
         if not bad:
             return
         self.js("VGT.playFile(%s); true" % json.dumps(bad))
-        st = self.wait("VGT.state.player.state === 'error' || !VGT.state.player.open", 20)
+        time.sleep(0.5)        # the last video's close must not count as this one's answer
+        st = self.wait("VGT.state.player.state === 'error'", 20)
         self.check("a broken video says it can't play (no crash)", self.P("state") == "error" and "can't be played" in (self.js("AU.text('#stagemsg')") or ""),
                    {"state": self.P("state"), "msg": self.js("AU.text('#stagemsg')")})
         self.shot("broken-video")
