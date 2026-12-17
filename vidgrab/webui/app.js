@@ -1979,24 +1979,15 @@ const VG = (() => {
       if (st0 && st1) r.dropped = st1.frame_drop_count - st0.frame_drop_count, r.frames = st1.total_frames - st0.total_frames;
       r.seeks = [];
       for (const f of [0.7, 0.2, 0.5]) {
-        const sq = $("#seek").getBoundingClientRect(), under = document.elementFromPoint(sq.left + sq.width * f, sq.top + sq.height / 2);
-        const look = { before: [P.state, +P.pos.toFixed(1), P.paused, $("#player").className], under: under ? (under.id || under.className || under.tagName) : null, at: [] };
-        const evs = []; const note = e => evs.push(e.type + ":" + ((e.target && (e.target.id || e.target.className && String(e.target.className))) || "?") + "@" + Math.round(performance.now() - s00));
-        const kinds = ["pointerover", "pointerenter", "pointerdown", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture", "mousedown", "mouseup", "click"];
-        const s00 = performance.now(); let moves = 0; const mv = () => moves++;
-        for (const k of kinds) document.addEventListener(k, note, true);
-        document.addEventListener("pointermove", mv, true);
         await press("#seek", f); const s0 = performance.now(), want = f * P.dur;
-        setTimeout(() => { for (const k of kinds) document.removeEventListener(k, note, true); document.removeEventListener("pointermove", mv, true); look.events = evs.slice(0, 20); look.moves = moves; look.seekcls = $("#seek").className; }, 1500);
         let ok = false;
         for (let i = 0; i < 60; i++) {
           await wait(200);
-          if (i % 5 === 0) look.at.push([P.state, +P.pos.toFixed(1), P.paused, !!P.buffering, $("#vid").readyState, +$("#vid").currentTime.toFixed(1)]);
           if (P.state === "playing" && Math.abs(P.pos - want) < 2.5 && !P.paused) { ok = true; break; }
         }
-        if (!r.look) r.look = look;
         const a = P.pos; await wait(1500);
-        r.seeks.push({ to: Math.round(want), ok: ok && P.pos > a + 0.8, ms: Math.round(performance.now() - s0) - 1500 });
+        const ms = Math.round(performance.now() - s0) - 1500;
+        r.seeks.push({ to: Math.round(want), ok: ok && P.pos > a + 0.8 && ms < 4000, ms });
       }
       await press("#pfull"); await wait(900);
       const f0 = P.pos; await wait(1500); r.full_plays = P.theater && P.pos > f0 + 0.8;
