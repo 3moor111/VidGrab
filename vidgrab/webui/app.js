@@ -1981,7 +1981,13 @@ const VG = (() => {
       for (const f of [0.7, 0.2, 0.5]) {
         const sq = $("#seek").getBoundingClientRect(), under = document.elementFromPoint(sq.left + sq.width * f, sq.top + sq.height / 2);
         const look = { before: [P.state, +P.pos.toFixed(1), P.paused, $("#player").className], under: under ? (under.id || under.className || under.tagName) : null, at: [] };
+        const evs = []; const note = e => evs.push(e.type + ":" + ((e.target && (e.target.id || e.target.className && String(e.target.className))) || "?") + "@" + Math.round(performance.now() - s00));
+        const kinds = ["pointerover", "pointerenter", "pointerdown", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture", "mousedown", "mouseup", "click"];
+        const s00 = performance.now(); let moves = 0; const mv = () => moves++;
+        for (const k of kinds) document.addEventListener(k, note, true);
+        document.addEventListener("pointermove", mv, true);
         await press("#seek", f); const s0 = performance.now(), want = f * P.dur;
+        setTimeout(() => { for (const k of kinds) document.removeEventListener(k, note, true); document.removeEventListener("pointermove", mv, true); look.events = evs.slice(0, 20); look.moves = moves; look.seekcls = $("#seek").className; }, 1500);
         let ok = false;
         for (let i = 0; i < 60; i++) {
           await wait(200);
