@@ -2,6 +2,8 @@
 import json
 import logging
 import os
+import threading
+import time
 
 from . import DATA_DIR_NAME, TEST_BUILD
 
@@ -58,14 +60,29 @@ def load() -> dict:
     return settings
 
 
+_SAVE_LOCK = threading.Lock()
+
+
 def save(settings: dict) -> None:
     """Write settings.json whole and atomically: a crash or a full disk mid-write used to leave
     a truncated file, and the next start silently fell back to every default. A failure is
     logged and the settings stay in memory; the next save tries again."""
-    tmp = _PATH + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(settings, f, indent=2)
-        os.replace(tmp, _PATH)
-    except (OSError, TypeError, ValueError) as e:
-        log.warning("could not save settings to %s: %s", _PATH, e)
+    # One save at a time: the page sets two settings at once (speed and volume, a switch and
+    # its neighbour) on two threads, both wrote the same .tmp file, and Windows refused one of
+    # them ("Permission denied"), so that change was lost.
+    with _SAVE_LOCK:
+        tmp = _PATH + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(dict(settings), f, indent=2)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, _PATH)
+                    break
+                except PermissionError:
+                    # a virus scanner or a backup tool can hold settings.json for a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        except (OSError, TypeError, ValueError) as e:
+            log.warning("could not save settings to %s: %s", _PATH, e)

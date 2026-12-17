@@ -286,6 +286,20 @@ class PlayerControl:
         self.api.pump.latest("player", self._clock())
         self.video.player.open(src, start, paused)
         self._start_ticking()
+        if src.get("local"):
+            # A damaged file can leave mpv reading it without ever saying it failed (random bytes
+            # can look like a sound stream). A file on this computer starts within a second or
+            # two, so one still loading after LOCAL_LOAD_LIMIT seconds is shown as one that can't play.
+            threading.Timer(self.LOCAL_LOAD_LIMIT, self._local_too_slow, args=(src,)).start()
+
+    LOCAL_LOAD_LIMIT = 10.0
+
+    def _local_too_slow(self, src):
+        if self.current is src and self.state == "loading":
+            log.warning("player: %s did not start in %.0f s; showing it as unplayable",
+                        src.get("label"), self.LOCAL_LOAD_LIMIT)
+            self.state = "error"
+            self.api.pump.latest("player", self._clock())
 
     def _refresh_subs(self, path):
         files = subtitles.sidecars(path) if path else []
@@ -298,7 +312,9 @@ class PlayerControl:
 
     def _retry_through_relay(self):
         src = self.current
-        if src is None or id(src) in self.retried or self.state != "loading":
+        # a file on this computer has nothing to gain from the relay (it fetches web addresses):
+        # trying it left a broken file on a black "loading" screen with no message
+        if src is None or src.get("local") or id(src) in self.retried or self.state != "loading":
             return False
         self.retried.add(id(src))
         src["relay"] = True
@@ -1299,8 +1315,13 @@ class Api:
             return self.retry(item_id)
         if not it.url:
             return False
+        # under the name the file had, so it comes back where it was and the library finds it again
+        name = os.path.splitext(os.path.basename(it.path))[0] if it.path else ""
+        folder = os.path.dirname(it.path) if it.path else ""
         self._add_row(engine.Job(url=it.url, mode=it.mode, quality="best", playlist=False,
-                                 out_dir=self.settings["download_dir"]))
+                                 out_dir=folder if os.path.isdir(folder) else self.settings["download_dir"],
+                                 filename=engine.clean_filename(name),
+                                 title=it.title if it.title and it.title != it.url else ""))
         return True
 
     def library_delete_text(self, item_id):
@@ -1916,7 +1937,16 @@ def _webview_ok():
 
 def run():
     from .ui import _setup_logging
+    from . import crashlog
     _setup_logging()
+    crashlog.start(APP_VERSION)      # a run that closes by itself leaves a reason in app.log
+    try:
+        _run_window()
+    finally:
+        crashlog.stop()
+
+
+def _run_window():
     if os.environ.get("VIDGRAB_SMOKE"):
         # CI smoke run: if the tour has not finished after 120 s, write where every thread is
         # (logs\\smoke-stacks.txt), so a start that hangs can be told apart from a slow one.

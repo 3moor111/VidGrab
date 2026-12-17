@@ -411,7 +411,8 @@ const VG = (() => {
     $("#opendir").addEventListener("click", () => call("open_dir"));
     $("#clearfin").addEventListener("click", () => call("clear_finished"));
     $("#openlib").addEventListener("click", openLibrary);
-    $("#watch").addEventListener("click", watchPreview);
+    // #watch's click is set once in initPlayer (it hides the preview too): a second handler here
+    // made one click open the player twice at the same moment, and Hide preview reopen it
     $("#watch2").addEventListener("click", watchPreview);
     setDir(S.download_dir);
   }
@@ -459,6 +460,9 @@ const VG = (() => {
       if (r.path && r.exists) out.push(["Play", () => call("play_path", r.path)], ["Show in folder", () => call("reveal_row", r.id)]);
       else if (r.path) out.push(["Download again", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
       else out.push(["Show in folder", () => call("reveal_row", r.id)]);
+    } else if (r.status === "cancelled" && r.percent > 0) {
+      // a stopped download keeps what it had: it carries on from there, so say Resume
+      out.push(["Resume", () => call("resume", r.id)], ["Remove", () => removeRow(r.id)]);
     } else out.push(["Retry", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
     return out;
   }
@@ -528,7 +532,9 @@ const VG = (() => {
     state.libOpen = true; state.libLimit = 40; libAsked = new Set();
     $("#v-download").classList.add("libopen"); $("#library").setAttribute("aria-hidden", "false");
     stage.sync(true);
-    libRefresh(); call("library_scan");
+    // library_scan forgets which files were seen on disk: draw again once it has, so a file
+    // deleted or moved outside VidGrab shows as gone instead of "On disk"
+    libRefresh(); call("library_scan").then(() => { if (state.libOpen) libRefresh(); });
     setTimeout(() => $("#libsearch").focus({ preventScroll: true }), 300);
   }
   function closeLibrary() {
@@ -693,9 +699,12 @@ const VG = (() => {
     const ph = Math.round(pw * 9 / 16) + 66;
     wrap.style.setProperty("--pw", pw + "px"); wrap.style.setProperty("--ph", ph + "px");
   }
+  let watchOpening = false;
   async function watchPreview() {
-    if (!state.playable) return;
-    const d = await call("player_open");
+    if (!state.playable || watchOpening) return;
+    watchOpening = true;
+    let d;
+    try { d = await call("player_open"); } finally { watchOpening = false; }
     if (!d) { toast(t("This video won't stream here. You can still download it."), 3600); return; }
     state.player.file = false;
     openPlayerUi(d, "inline");
@@ -767,7 +776,7 @@ const VG = (() => {
     p.state = c.state;
     if (c.state === "error") {
       $("#stagespin").classList.remove("on");
-      stageMsg(t("This video won't stream here. You can still download it."));
+      stageMsg(p.file ? t("This file can't be played. It may be damaged or not a video.") : t("This video won't stream here. You can still download it."));
       return;
     }
     if (c.state === "idle") return;
@@ -1249,7 +1258,10 @@ const VG = (() => {
     const w = $("#welcome"); w.textContent = "";
     const body = el("div", "sh-body stepslide"), foot = el("div", "sh-foot");
     const finish = () => { closeSheet(w); call("set_setting", "welcomed", true); S.welcomed = true;
-      S.whats_new_seen = baseVersion(); call("set_setting", "whats_new_seen", S.whats_new_seen); maybeGuide(); linkEl.focus(); };
+      S.whats_new_seen = baseVersion(); call("set_setting", "whats_new_seen", S.whats_new_seen);
+      // no second window straight after the welcome: the extension guide waits for the next
+      // start, and the link box is ready for Ctrl+V at once
+      linkEl.focus(); setTimeout(() => linkEl.focus(), 60); };
     if (step === 0) {
       body.appendChild(el("div", "label kicker", t("WELCOME TO VIDGRAB")));
       body.appendChild(el("h2", null, t("Where should your downloads go?")));
@@ -1307,6 +1319,8 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.4", "library", "Nothing skipped, nothing stale", "A video with the same name as one you have is saved as a new copy, and the library notices files you moved or deleted."],
+    ["0.2.4", "preview", "Fewer surprises", "Hide preview stays hidden, a file that can't play says so, and a stopped download can pick up where it left off."],
     ["0.2.3", "preview", "Player buttons that work", "The video keeps playing while a menu is open, and full screen no longer closes a video from your library."],
     ["0.2.3", "window", "A steadier start", "VidGrab no longer stops at its first screen when it opens."],
     ["0.2.2", "update", "Updates that finish, and faster", "Updates inside VidGrab install again, and they download over several connections at once, so they arrive much sooner."],

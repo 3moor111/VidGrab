@@ -469,6 +469,7 @@ AR = {
     "Subtitles": "الترجمة",
     "Audio track": "مسار الصوت",
     "This video won't stream here. You can still download it.": "لا يمكن تشغيل هذا الفيديو هنا، لكن يمكنك تنزيله.",
+    "This file can't be played. It may be damaged or not a video.": "لا يمكن تشغيل هذا الملف. قد يكون تالفًا أو ليس فيديو.",
 
     # ---- the download engine (its messages show under each title on the board)
     "Waiting…": "في الانتظار…",
@@ -768,6 +769,14 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Nothing skipped, nothing stale':
+        'لا شيء يُتخطّى، ولا شيء قديم',
+    'A video with the same name as one you have is saved as a new copy, and the library notices files you moved or deleted.':
+        'الفيديو الذي يحمل اسم ملف عندك يُحفظ كنسخة جديدة، والمكتبة تلاحظ الملفات التي نقلتها أو حذفتها.',
+    'Fewer surprises':
+        'مفاجآت أقل',
+    "Hide preview stays hidden, a file that can't play says so, and a stopped download can pick up where it left off.":
+        'إخفاء المعاينة يبقيها مخفية، والملف الذي لا يعمل يخبرك بذلك، والتنزيل الموقوف يكمل من حيث توقف.',
     'Player buttons that work':
         'أزرار المشغّل تعمل',
     'The video keeps playing while a menu is open, and full screen no longer closes a video from your library.':

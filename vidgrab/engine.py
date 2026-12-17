@@ -311,10 +311,49 @@ def clean_filename(name: str) -> str:
 
 
 def _name_template(filename: str) -> str:
+    # %(vg_suffix|)s is empty unless a file of that name is already there (_new_name_pp).
     name = clean_filename(filename)
     if not name:
-        return "%(title).90B.%(ext)s"
-    return name.replace("%", "%%") + ".%(ext)s"   # a typed % is text, not a template field
+        return "%(title).90B%(vg_suffix|)s.%(ext)s"
+    return name.replace("%", "%%") + "%(vg_suffix|)s.%(ext)s"   # a typed % is text, not a template field
+
+
+def _taken_stems(folder: str, mine: set) -> set:
+    """Names (no extension, lower case) of the files already in `folder`, leaving out this job's own."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return set()
+    return {os.path.splitext(n)[0].lower() for n in names
+            if os.path.normcase(os.path.join(folder, n)) not in mine}
+
+
+def _new_name_pp(job):
+    """A second download with the same name used to be skipped: yt-dlp saw the old file, said
+    "already downloaded", and the row pointed at the old file. An audio download replaced the old
+    MP3 instead. When the name is taken by a file this job didn't make, this one is saved as
+    "name (2).mp4". Playlist items keep their names, so a playlist that resumes after a restart
+    doesn't download its finished items a second time."""
+    from yt_dlp.postprocessor.common import PostProcessor
+
+    class NewNamePP(PostProcessor):
+        def run(self, info):
+            if info.get("playlist_index") is not None or info.get("vg_suffix") is not None:
+                return [], info
+            path = self._downloader.prepare_filename(info)
+            folder, stem = os.path.split(path)
+            stem = os.path.splitext(stem)[0]
+            mine = {os.path.normcase(p) for p in (*job.downloaded, job.filepath) if p}
+            taken = _taken_stems(folder or job.out_dir, mine)
+            if stem.lower() in taken:
+                n = 2
+                while f"{stem} ({n})".lower() in taken:
+                    n += 1
+                info["vg_suffix"] = f" ({n})"
+                self.to_screen(f"{stem!r} is already in the folder: saving as {stem} ({n})")
+            return [], info
+
+    return NewNamePP()
 
 
 # --------------------------------------------------------------------------- jobs
@@ -669,6 +708,7 @@ class DownloadManager:
             os.makedirs(job.out_dir, exist_ok=True)
             with yt_dlp.YoutubeDL(self.build_options(job, logger)) as ydl:
                 extractors.register(ydl)
+                ydl.add_post_processor(_new_name_pp(job), when="video")
                 if job.mode == "video" and self.settings.get("prefer_h264", True):
                     ydl.add_post_processor(_playable_pp(yt_dlp, job), when="post_process")
                 ie_key = extractors.ie_for(job.url)
