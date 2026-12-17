@@ -9,6 +9,7 @@ import json
 import os
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 root = sys.argv[1]
 a = os.path.join(root, "audit")
 checks = json.load(open(os.path.join(a, "checks.json"), encoding="utf-8")) if os.path.isfile(os.path.join(a, "checks.json")) else []
@@ -20,7 +21,7 @@ for f in sorted(glob.glob(os.path.join(a, "crash-*.txt"))):
     t = open(f, encoding="utf-8", errors="replace").read()
     if t.strip():
         print("--- %s (%d bytes), first lines:" % (os.path.basename(f), len(t)))
-        print("\n".join(t.splitlines()[:40]))
+        print("\n".join(t.splitlines()[:120]))
 for f in sorted(glob.glob(os.path.join(a, "health-*.json"))):
     try:
         h = json.load(open(f))

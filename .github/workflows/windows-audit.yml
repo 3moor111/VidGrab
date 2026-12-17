@@ -125,11 +125,21 @@ jobs:
           foreach ($d in @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\CrashDumps")) {
             Get-ChildItem $d -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "VidGrab|Report.wer" -or $_.FullName -match "VidGrab" } | ForEach-Object { Write-Host "WER: $($_.FullName)"; if ($_.Name -eq "Report.wer") { Copy-Item $_.FullName (Join-Path $out ("wer-" + $_.Directory.Name + ".txt")) } }
           }
+          # a crash dump: where each thread was when it crashed
+          $cdb = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "cdb: $($cdb.FullName)"
+          foreach ($dmp in @(Get-ChildItem "$env:LOCALAPPDATA\CrashDumps" -Filter "VidGrab*.dmp" -ErrorAction SilentlyContinue)) {
+            if ($cdb) {
+              Write-Host "=== dump $($dmp.Name)"
+              & $cdb.FullName -z $dmp.FullName -c ".exr -1; .ecxr; kn 40; ~*kn 25; lm; q" 2>&1 | Select-Object -Last 700
+            }
+          }
       - name: Summary
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           Write-Host "== $(Get-Content (Join-Path $env:RUNNER_TEMP 'end.txt') -ErrorAction SilentlyContinue)"
+          $env:PYTHONIOENCODING = "utf-8"
           python -m pip install -q pillow
           python tools\audit_report.py (Join-Path $env:RUNNER_TEMP "vg-audit\VidGrabTest")
       - uses: actions/upload-artifact@v4
