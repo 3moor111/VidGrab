@@ -414,7 +414,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
    mpv draws in a window of its own over #stage, which would hide them, so it keeps the bar below. */
 .player.overlay .stage { position: absolute; inset: 0; }
 .player.overlay .chrome { position: absolute; inset: auto 0 0 0; z-index: 3; padding: 34px 14px 8px; background: linear-gradient(to top, rgba(0,0,0,.86) 0%, rgba(0,0,0,.55) 55%, rgba(0,0,0,0) 100%); transition: opacity 240ms ease, transform 240ms var(--ease-out); }
-.player.overlay.idle .chrome { opacity: 0; transform: translateY(10px); pointer-events: none; }
+.player.overlay.idle .chrome { opacity: 0; transform: translateY(10px); }  /* still clickable: a click on the hidden bar seeks, as people expect */
 .player.overlay.idle, .player.overlay.idle video { cursor: none; }
 .player.overlay .seek .track { background: rgba(255,255,255,.28); }
 .player.overlay .seek .buf { background: rgba(255,255,255,.5); }
