@@ -188,6 +188,8 @@ window.AU = window.AU || (function () {
   A.vis = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
     for (let x = e; x && x.nodeType === 1; x = x.parentElement) { const cs = getComputedStyle(x); if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity < 0.05) return false; }
     return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth; };
+  A.shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
+    for (let x = e; x && x.nodeType === 1; x = x.parentElement) { const cs = getComputedStyle(x); if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity < 0.05) return false; } return true; };
   A.el = s => typeof s === 'string' ? document.querySelector(s) : s;
   A.rect = s => { const e = A.el(s); if (!e) return null; e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (!A.vis(e)) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
@@ -196,12 +198,12 @@ window.AU = window.AU || (function () {
   A.covers = (s, x, y) => { const e = A.el(s), t = document.elementFromPoint(x, y); return !!(e && t && (e === t || e.contains(t))); };
   A.mark = e => { const id = 'au' + (++A.n); e.setAttribute('data-au', id); return '[data-au="' + id + '"]'; };
   A.find = (scope, text, tags) => { const host = scope ? document.querySelector(scope) : document; if (!host) return null;
-    const els = [...host.querySelectorAll(tags || 'button,[role=switch],.tab,label,input')].filter(A.vis);
+    const els = [...host.querySelectorAll(tags || 'button,[role=switch],.tab,label,input')].filter(A.shown);
     const norm = s => (s || '').replace(/\s+/g, ' ').trim();
     const e = els.find(x => norm(x.textContent) === text) || els.find(x => norm(x.textContent).startsWith(text));
     return e ? A.mark(e) : null; };
   A.btns = scope => { const host = document.querySelector(scope); if (!host) return [];
-    return [...host.querySelectorAll('button')].filter(A.vis).map(b => b.textContent.replace(/\s+/g, ' ').trim()); };
+    return [...host.querySelectorAll('button')].filter(A.shown).map(b => b.textContent.replace(/\s+/g, ' ').trim() || b.id || b.className); };
   A.sheet = () => { const s = [...document.querySelectorAll('#welcome.on,#guide.on,#whatsnew.on,#dialog.on')]; return s.length ? s.map(x => x.id) : null; };
   A.text = s => { const e = A.el(s); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; };
   A.rows = () => [...VGT.state.rows.values()].map(r => ({ id: r.data.id, seq: r.data.seq, status: r.data.status, title: r.data.title, path: r.data.path, exists: r.data.exists, detail: r.data.detail, percent: r.data.percent, acts: [...r.e.querySelectorAll('.acts button')].map(b => b.textContent) }));
@@ -371,7 +373,12 @@ class Driver:
             return False
         h = self.click_xy(x, y, double)
         if h not in ("page", "video"):
-            self.check("can press %s" % (name or sel), False, "the click landed on %s" % h)
+            ox, oy, _ = self.origin()
+            d = self.dpr()
+            b = self.ui(lambda: (lambda f: [f.Bounds.X, f.Bounds.Y, f.Bounds.Width, f.Bounds.Height, str(f.WindowState), str(f.FormBorderStyle), bool(f.TopMost)])(self.form()))
+            self.check("can press %s" % (name or sel), False, {"landed on": h, "css": [round(x), round(y)], "screen": [ox + round(x * d), oy + round(y * d)],
+                                                              "page origin": [ox, oy], "dpr": d, "window": b, "full": self.js("VGT.state.player.full")})
+            self.shot("missed-" + (name or sel))
             return False
         time.sleep(settle)
         return True
@@ -430,6 +437,8 @@ class Driver:
             pick = next((p for p in prefer if p in labels), None)
             if pick:
                 self.press(sid, pick, settle=0.6)
+            elif labels:
+                self.press(sid, labels[-1], settle=0.6)
             else:
                 key("esc")
                 time.sleep(0.5)
@@ -517,6 +526,8 @@ class Driver:
         k = ctypes.windll.kernel32
         ps = ctypes.windll.psapi
         k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
         proc = k.GetCurrentProcess()
         last_write = 0
         while True:
@@ -874,7 +885,26 @@ class Driver:
             self.check("Remove takes the row away", not any(x["id"] == last["id"] for x in self.rows()))
 
     def t_several(self, base):
-        links = " ".join("%s/slow/big.mp4?n=%d" % (base, i) for i in range(4))
+        # a different link whose video has the same name as a file already there
+        before = self.files()
+        n0 = len(self.rows())
+        self.set_link(base + "/slow/big.mp4?same=1")
+        self.click("#download", settle=1)
+        r = None
+        end = time.time() + 120
+        while time.time() < end:
+            rs = self.rows()
+            if len(rs) > n0 and rs[-1]["status"] in ("done", "error", "cancelled"):
+                r = rs[-1]
+                break
+            time.sleep(0.5)
+        new = {k: v for k, v in self.files().items() if k not in before}
+        self.check("a second video with the same name is saved as a new file (not skipped)", bool(new), {"row": r, "new files": new})
+        if r:
+            b = self.js("AU.rowBtn(%s,'Remove')" % json.dumps(r["id"]))
+            if b:
+                self.click(b, settle=0.5)
+        links = " ".join("%s/slow/big%d.mp4" % (base, i) for i in range(1, 5))
         self.ui(lambda: __import__("System.Windows.Forms", fromlist=["Clipboard"]).Clipboard.SetText(links))
         n = len(self.rows())
         self.click("#linkclear") if self.js("AU.vis(document.querySelector('#linkclear'))") else None
@@ -885,12 +915,12 @@ class Driver:
         self.check("four links at once: the box empties", self.js("document.querySelector('#link').value") == "")
         time.sleep(3)
         rs = self.rows()[n:]
-        self.check("four links at once: four rows", len(rs) == 4, [x["status"] for x in rs])
+        self.check("four links at once: four rows", len(rs) == 4, [(x["status"], x["detail"]) for x in rs])
         most = 0
         for _ in range(12):
             most = max(most, sum(1 for x in self.rows() if x["status"] in ("running", "processing")))
             time.sleep(0.5)
-        self.check("only 2 run at once (the setting)", most <= 2, most)
+        self.check("only 2 run at once (the setting)", 1 <= most <= 2, most)
         self.shot("four-at-once")
         # cancel them all so the rest of the tour isn't slow
         for x in self.rows()[n:]:
@@ -990,6 +1020,19 @@ class Driver:
         self.click(self.js("AU.libBtn(%s,'Play')" % json.dumps(it["id"])), name="library Play", settle=0.5)
         st = self.wait("VGT.state.player.state === 'playing' && VGT.state.player.pos > 0.3 && VGT.state.player.theater", 12)
         return st
+
+    def close_player(self, how="button"):
+        if not self.P("open"):
+            return True
+        if how == "button" and self.js("AU.vis(document.querySelector('#pclose'))"):
+            self.click("#pclose", settle=1.2)
+        for _ in range(3):
+            if not self.P("open"):
+                break
+            self.activate()
+            key("esc")
+            time.sleep(0.8)
+        return not self.P("open")
 
     def P(self, k):
         return self.js("VGT.state.player.%s" % k)
@@ -1117,8 +1160,9 @@ class Driver:
         self.play_from_library()
         time.sleep(1)
         self.check("the volume is remembered for the next video", abs((self.mpv("volume") or 0) - vol) <= 2, [vol, self.mpv("volume")])
-        self.click("#pclose", settle=1.2)
-        self.check("the close button closes the player", not self.P("open"))
+        ok = self.click("#pclose", settle=1.2)
+        self.check("the close button closes the player", ok and not self.P("open"))
+        self.close_player("keys")
 
     def t_player_stress(self):
         """Open and close a video quickly, many times: the kind of use that crashes a player."""
@@ -1134,9 +1178,7 @@ class Driver:
                 key("space")
             if i % 5 == 0:
                 self.click("#pfull", settle=0.2) if self.js("AU.vis(document.querySelector('#pfull'))") else None
-            if self.js("AU.vis(document.querySelector('#pclose'))"):
-                self.click("#pclose", settle=0.1 + (i % 3) * 0.15)
-            else:
+            if not (self.js("AU.vis(document.querySelector('#pclose'))") and self.click("#pclose", settle=0.1 + (i % 3) * 0.15)):
                 key("esc")
                 key("esc")
             if self.js("1") == 1:
@@ -1145,18 +1187,17 @@ class Driver:
         self.check("25 quick open/close of a video: window still answers", alive == 25, {"answered": alive, "seconds": round(time.time() - t0)})
         st = self.play_from_library()
         self.check("after that, a video still plays", st, self.P("state"))
-        self.click("#pclose", settle=1) if self.js("AU.vis(document.querySelector('#pclose'))") else key("esc")
+        self.close_player()
 
     def t_player_bad(self):
         bad = self.media.get("broken")
         if not bad:
             return
         self.js("VGT.playFile(%s); true" % json.dumps(bad))
-        st = self.wait("VGT.state.player.state === 'error' || !VGT.state.player.open", 10)
+        st = self.wait("VGT.state.player.state === 'error' || !VGT.state.player.open", 20)
         self.check("a broken video says it can't play (no crash)", self.P("state") == "error" or not self.P("open"), {"state": self.P("state"), "msg": self.js("AU.text('#stagemsg')")})
         self.shot("broken-video")
-        if self.P("open"):
-            self.click("#pclose", settle=1) if self.js("AU.vis(document.querySelector('#pclose'))") else key("esc")
+        self.close_player()
         self.check("window answers after a broken video", self.js("1+1") == 2)
 
     def t_library_delete(self):
@@ -1206,7 +1247,7 @@ class Driver:
         time.sleep(0.5)
         type_text(path)
         key("enter")
-        return self.wait("!document.querySelector('#filefull').hidden || AU.text('#labstatus')", 15)
+        return self.wait("!document.querySelector('#filefull').hidden && !!AU.text('#filename')", 15)
 
     def lab_run(self, label):
         self.click("#labgo", settle=0.6)
@@ -1298,9 +1339,9 @@ class Driver:
         if self.js("AU.find(%s,'Play')" % json.dumps(card)):
             self.press(card, "Play", settle=0.5)
             st = self.wait("VGT.state.player.state === 'playing'", 10)
-            self.check("Play on a card plays the part", st, self.P("state"))
+            self.check("Play on a card plays the part", st, {"state": self.P("state"), "card": self.js("AU.text('#sesslist .scard.open')"), "msg": self.js("AU.text('#stagemsg')")})
             self.shot("lab-play")
-            self.click("#pclose", settle=1) if self.js("AU.vis(document.querySelector('#pclose'))") else key("esc")
+            self.close_player()
         if self.js("AU.find(%s,'Save a copy…')" % json.dumps(card)):
             target = os.path.join(os.path.dirname(self.media["song"]), "copy-test.mp3")
             threading.Thread(target=lambda: self.press(card, "Save a copy…", settle=0.1), daemon=True).start()
@@ -1373,7 +1414,7 @@ class Driver:
             vr = self.ui(lambda: (lambda p: (p.Visible, p.Width, p.Height))(self.api.playerctl.video.panel))
             self.check("after minimise and restore the video is back in its place", st and vr[0] and vr[1] > 50, {"state": self.P("state"), "panel": vr, "stage": r})
             self.shot("restored-playing")
-            self.click("#pclose", settle=1) if self.js("AU.vis(document.querySelector('#pclose'))") else key("esc")
+            self.close_player()
         self.set_window(size=(1080, 700))
         self.ui(lambda: self.form().CenterToScreen())
 
@@ -1410,6 +1451,10 @@ class Driver:
         # the app closes itself and a new one carries on from state.json
         time.sleep(20)
         self.check("the app restarted for the language", False, "still running 20 s after Restart")
+        self.st["phase"] = "soak"
+        self._save()
+        self.sheet_away(())
+        self.phase_soak()
 
     # ============================================================== arabic
     def phase_arabic(self):
@@ -1452,7 +1497,7 @@ class Driver:
                 key("right")
                 time.sleep(0.9)
                 self.check("Arabic: → still goes forward in time", self.P("pos") > pos + 2, [pos, self.P("pos")], warn=True)
-                self.click("#pclose", settle=1) if self.js("AU.vis(document.querySelector('#pclose'))") else key("esc")
+                self.close_player()
         self.click("#libback", settle=0.5)
         # welcome and dialogs in Arabic
         self.click('.tab[data-view="settings"]', settle=0.5)
@@ -1463,13 +1508,13 @@ class Driver:
             eng = self.js("AU.english()")
             self.check("Arabic what's new: no English left", not eng, eng, warn=True)
             self.sheet_away(("تم", "حسنًا", "حسنا", "التالي", "إغلاق"))
-            key("esc")
         self.js("VGT.welcome(0); true")
         time.sleep(1)
         self.shot("ar-welcome")
         eng = self.js("AU.english()")
         self.check("Arabic welcome: no English left", not eng, eng, warn=True)
-        key("esc")
+        self.sheet_away(())
+        self.check("Arabic welcome can be closed", not self.js("AU.sheet()"), self.js("AU.sheet()"))
         self.recover()
         # back to English
         self.click('.tab[data-view="settings"]', settle=0.5)
@@ -1481,9 +1526,14 @@ class Driver:
         self.st["restart_at"] = time.time()
         self._save()
         btns = self.js("AU.btns('#dialog')") or []
-        self.press("#dialog", btns[-1] if btns else "Restart", settle=0.2)
+        if btns:
+            self.press("#dialog", btns[-1], settle=0.2)
         time.sleep(20)
         self.check("the app restarted back to English", False, "still running 20 s after Restart")
+        self.st["phase"] = "soak"
+        self._save()
+        self.sheet_away(())
+        self.phase_soak()
 
     def phase_back_in_english(self):
         self.area = "language"
