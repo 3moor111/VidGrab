@@ -1883,7 +1883,7 @@ const VG = (() => {
     // Links pasted and watched as previews, as a person would: each must play in the page's own
     // player at real speed, keep playing after seeks, and say so plainly if it can't.
     async function streamCheck(url) {
-      const r = { url: url.replace(/^.*\//, "") }, P = state.player;
+      const r = { url: url.replace(/^https?:\/\//, "").replace(/\/.*\//, "/"), local: /^http:\/\/127\.0\.0\.1[:/]/.test(url) }, P = state.player;
       const press = async (sel, frac = 0.5) => { const q = $(sel).getBoundingClientRect(); return call("smoke_click", q.left + q.width * frac, q.top + q.height / 2, devicePixelRatio || 1); };
       linkEl.value = url; linkEl.dispatchEvent(new Event("input")); maybePreview();
       for (let i = 0; i < 160 && !(state.playable && !$("#stub").classList.contains("loading")); i++) await wait(250);

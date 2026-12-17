@@ -70,7 +70,7 @@ jobs:
           $env:VIDGRAB_SMOKE = "1"
           $env:VIDGRAB_DEBUG = "1"
           $env:VIDGRAB_SMOKE_VIDEO = $clip
-          $env:VIDGRAB_SMOKE_STREAMS = "http://127.0.0.1:8799/hd60.mp4 http://127.0.0.1:8799/hls/index.m3u8"
+          $env:VIDGRAB_SMOKE_STREAMS = "http://127.0.0.1:8799/hd60.mp4 http://127.0.0.1:8799/hls/index.m3u8 https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4"
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
           if (-not $p.WaitForExit(260000)) {
             Write-Host "still running after 260 s"
@@ -105,8 +105,9 @@ jobs:
           if (-not $r.player.inline.controls) { throw "the link preview's control bar was not tried" }
           $bad += @($r.player.inline.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { "preview " + $_.Name })
           Write-Host "links watched as previews: $($r.streams | ConvertTo-Json -Compress -Depth 5)"
-          if (-not $r.streams -or $r.streams.Count -lt 2) { $bad += "links (not tried)" }
-          $bad += @($r.streams | Where-Object { -not $_.ok } | ForEach-Object { "link " + $_.url })
+          if (@($r.streams | Where-Object { $_.local }).Count -lt 2) { $bad += "links (not tried)" }
+          # the two links served from this machine must pass; the public test streams are reported
+          $bad += @($r.streams | Where-Object { $_.local -and -not $_.ok } | ForEach-Object { "link " + $_.url })
           Write-Host "file only mpv can play: $($r.fallback | ConvertTo-Json -Compress)"
           if ($env:VIDGRAB_SMOKE_FALLBACK -and -not ($r.fallback -and $r.fallback.ok)) { $bad += "mpv fallback" }
           if ($bad.Count -gt 0) { throw "player controls that did nothing: $($bad -join ', ')" }
@@ -159,8 +160,8 @@ jobs:
           $bad += @($r.player.inline.controls.PSObject.Properties | Where-Object { -not $_.Value.ok } | ForEach-Object { "preview " + $_.Name })
           if (-not $r.player.inline.controls) { $bad += "preview (not tried)" }
           Write-Host "links watched as previews: $($r.streams | ConvertTo-Json -Compress -Depth 5)"
-          if (-not $r.streams -or $r.streams.Count -lt 2) { $bad += "links (not tried)" }
-          $bad += @($r.streams | Where-Object { -not $_.ok } | ForEach-Object { "link " + $_.url })
+          if (@($r.streams | Where-Object { $_.local }).Count -lt 2) { $bad += "links (not tried)" }
+          $bad += @($r.streams | Where-Object { $_.local -and -not $_.ok } | ForEach-Object { "link " + $_.url })
           if ($bad.Count -gt 0) { throw "player controls that did nothing at 150%: $($bad -join ', ')" }
       - name: Picture of a stuck smoke run
         if: failure()
