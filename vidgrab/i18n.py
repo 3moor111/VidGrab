@@ -495,6 +495,8 @@ AR = {
     "{n} items saved to {dir}": "عناصر محفوظة في {dir}: {n}",
     "Saved": "تم الحفظ",
     "{n} files": "ملفات: {n}",
+    "The site refused the download. Trying again as a browser…":
+        "الموقع رفض التنزيل. جارٍ المحاولة من جديد كمتصفح…",
     "The site sent damaged data. Downloading again, more slowly…":
         "أرسل الموقع بيانات تالفة. جارٍ التنزيل من جديد بوتيرة أهدأ…",
     "Converting to MP4 (this one needs re-encoding)…": "جارٍ التحويل إلى MP4 (يحتاج هذا المقطع إلى إعادة ترميز)…",
