@@ -66,6 +66,8 @@ jobs:
           New-Item -ItemType Directory -Force $data | Out-Null
           $ff = Get-ChildItem dist\VidGrab -Recurse -Filter "ffmpeg*.exe" | Select-Object -First 1
           $clip = Join-Path $env:RUNNER_TEMP "smoke.mp4"
+          $env:SEE_MASK_NOZONECHECKS = "1"
+          Write-Host "making the test clips"
           & $ff.FullName -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 30 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y $clip
           # Two links served from this machine, pasted and watched as previews: a 1080p 60 fps
           # file (smoothness) and an HLS stream (the kind most video sites send)
@@ -84,7 +86,12 @@ jobs:
           $env:VIDGRAB_DEBUG = "1"
           $env:VIDGRAB_SMOKE_VIDEO = $clip
           $env:VIDGRAB_SMOKE_STREAMS = "http://127.0.0.1:8799/hd60.mp4 http://127.0.0.1:8799/hls/index.m3u8 https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4"
+          # Opening a marked .exe asks "Open File - Security Warning" first; on a PC the person
+          # presses Run. Skip that question here: the marks stay on the files, so .NET still sees them.
+          $env:SEE_MASK_NOZONECHECKS = "1"
+          Write-Host "starting VidGrab.exe"
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
+          Write-Host "VidGrab.exe started (pid $($p.Id))"
           if (-not $p.WaitForExit(260000)) {
             Write-Host "still running after 260 s"
             # what the window shows when it gets stuck, attached to the run below
@@ -149,7 +156,12 @@ jobs:
           $env:VIDGRAB_SMOKE_STREAMS = "http://127.0.0.1:8799/hd60.mp4 http://127.0.0.1:8799/hls/index.m3u8"
           $env:VIDGRAB_SMOKE_ZOOM = "1.5"
           $env:VIDGRAB_SMOKE_MAXIMIZED = "1"   # a 1920x1080 screen at 150% gives the page 1280x720
+          # Opening a marked .exe asks "Open File - Security Warning" first; on a PC the person
+          # presses Run. Skip that question here: the marks stay on the files, so .NET still sees them.
+          $env:SEE_MASK_NOZONECHECKS = "1"
+          Write-Host "starting VidGrab.exe"
           $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
+          Write-Host "VidGrab.exe started (pid $($p.Id))"
           if (-not $p.WaitForExit(260000)) {
             Write-Host "still running after 260 s"
             Add-Type -AssemblyName System.Windows.Forms, System.Drawing
