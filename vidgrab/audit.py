@@ -518,7 +518,9 @@ class Driver:
         phase = self.st["phase"]
         log.info("audit: phase %s (start %d)", phase, self.st["starts"])
         try:
-            if phase == "main":
+            if phase == "main" and os.environ.get("VIDGRAB_AUDIT_ONLY") == "streams":
+                self.phase_streams()
+            elif phase == "main":
                 self.phase_main()
             elif phase == "arabic":
                 self.phase_arabic()
@@ -807,6 +809,137 @@ class Driver:
             self.check("the downloaded video plays (ffmpeg reads it)", facts.get("video") and facts.get("audio") and abs((facts.get("duration") or 0) - self.media["clip_seconds"]) < 1.5, facts)
         if r:
             self.check("a finished row offers Play and Show in folder", "Play" in r["acts"] and "Show in folder" in r["acts"], r["acts"])
+
+    # ------------------------------------------------------------- streams in the preview
+    def hover(self, sel):
+        r = self.js("AU.rect(%s)" % json.dumps(sel)) if sel != "#stage" else self.js("(() => { const r = document.querySelector('#stage').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")
+        if not r:
+            return False
+        ox, oy, _ = self.origin()
+        d = self.dpr()
+        for dx in (0.45, 0.5):
+            U.SetCursorPos(ox + round((r[0] + r[2] * dx) * d), oy + round((r[1] + r[3] * 0.5) * d))
+            time.sleep(0.15)
+        return True
+
+    def play_facts(self):
+        return {"state": self.P("state"), "pos": round(self.P("pos") or 0, 2), "dur": self.P("dur"), "paused": self.P("paused"),
+                "buffering": self.js("AU.text('#pstate')"), "still": self.js("document.querySelector('#still').classList.contains('on')"),
+                "drops": self.mpv("frame_drop_count"), "dec_drops": self.mpv("decoder_frame_drop_count"),
+                "delayed": self.mpv("vo_delayed_frame_count"), "cache": self.mpv("demuxer_cache_time"),
+                "hwdec": self.mpv("hwdec_current"), "full": self.P("full")}
+
+    def moving(self, secs=3.0):
+        """Is the video really playing: does its position move on, and by about the time passed?"""
+        a = self.mpv("time_pos") or 0
+        t0 = time.time()
+        time.sleep(secs)
+        b = self.mpv("time_pos") or 0
+        return (b - a) / max(0.1, time.time() - t0)
+
+    def seek_bar(self, f, label):
+        self.hover("#stage")
+        if not self.click("#seek", fx=f, settle=0.2, name="seek bar"):
+            return
+        dur = self.P("dur") or 0
+        target = f * dur
+        t0 = time.time()
+        reached = self.wait("Math.abs(VGT.state.player.pos - %f) < 3 && VGT.state.player.state === 'playing'" % target, 20)
+        took = round(time.time() - t0, 1)
+        rate = self.moving(3.0)
+        facts = self.play_facts()
+        facts.update(target=round(target, 1), took_s=took, speed=round(rate, 2))
+        self.check("%s: the video jumps there and plays on" % label, reached and rate > 0.6 and not facts["paused"], facts)
+        self.check("%s: no frozen picture over the video" % label, not facts["still"], facts)
+        if took > 6:
+            self.check("%s: playing again within 6 s" % label, False, facts, warn=True)
+
+    def t_stream(self, url, label, relay=False):
+        self.click('#format button[data-v="video"]', settle=0.3)
+        self.set_link(url)
+        key("tab")
+        pv = self.wait_preview()
+        self.check("%s: preview card" % label, pv["title"] and not pv["error"] and pv["playable"], pv)
+        if not pv["playable"]:
+            return
+        # the preview card's spinner and play button sit in its middle
+        mid = self.js("""(() => { const c = document.querySelector('#stubmedia .poster') || document.querySelector('.poster'); if (!c) return null;
+            const r = c.getBoundingClientRect(), out = {};
+            for (const s of ['.spinner', '.playbadge']) { const e = c.querySelector(s); if (!e) continue; const q = e.getBoundingClientRect(); if (q.width < 2) continue;
+              out[s] = [Math.round(q.left + q.width / 2 - (r.left + r.width / 2)), Math.round(q.top + q.height / 2 - (r.top + r.height / 2))]; }
+            return out; })()""")
+        self.check("%s: card spinner and play button in the middle" % label, bool(mid) and all(abs(v[0]) <= 3 and abs(v[1]) <= 3 for v in mid.values()), mid)
+        if relay:
+            for s in self.api._play_srcs:
+                s["relay"] = True
+        self.click("#watch", settle=0.5)
+        st = self.wait("VGT.state.player.state === 'playing' && VGT.state.player.pos > 0.5", 25)
+        self.check("%s: plays in the card" % label, st, self.play_facts())
+        if not st:
+            self.shot("stream-%s-failed" % label)
+            self.click("#watch", settle=0.8)
+            return
+        if relay:
+            url_now = self.mpv("path") or ""
+            self.check("%s: plays through the relay" % label, "127.0.0.1" in url_now and "/r/" in url_now, url_now[:60])
+        self.shot("stream-%s" % label)
+        spin = self.js("""(() => { const s = document.querySelector('#stage').getBoundingClientRect();
+            return ['#stagespin', '#stagemsg'].map(id => { const q = document.querySelector(id).getBoundingClientRect();
+              return [Math.round(q.left + q.width / 2 - (s.left + s.width / 2)), Math.round(q.top + q.height / 2 - (s.top + s.height / 2))]; }); })()""")
+        self.check("%s: player spinner in the middle of the picture" % label, bool(spin) and abs(spin[0][0]) <= 3 and abs(spin[0][1]) <= 3, spin)
+        # the downloads stay in reach while the preview plays
+        board = self.js("""(() => { const b = document.querySelector('#board'); if (!b) return null; const r = b.getBoundingClientRect();
+            return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, rows: document.querySelectorAll('#rows .row').length }; })()""")
+        self.check("%s: the downloads list is on screen while it plays" % label, bool(board) and board["top"] < board["h"] - 150, board)
+        rate = self.moving(8.0)
+        f = self.play_facts()
+        f["speed"] = round(rate, 2)
+        self.check("%s: plays smoothly (8 s)" % label, rate > 0.85 and (f["drops"] or 0) < 15, f)
+        self.seek_bar(0.62, "%s seek ahead" % label)
+        self.seek_bar(0.2, "%s seek back" % label)
+        self.seek_bar(0.85, "%s seek near the end" % label)
+        self.seek_bar(0.35, "%s seek again" % label)
+        # full screen: enter, play, seek, leave
+        self.hover("#stage")
+        self.click("#pfull", settle=1.5)
+        self.check("%s: full screen" % label, self.P("full"), self.P("full"))
+        rate = self.moving(4.0)
+        f = self.play_facts()
+        f["speed"] = round(rate, 2)
+        self.check("%s: full screen plays on (no frozen frame)" % label, rate > 0.6 and not f["still"], f)
+        self.shot("stream-%s-full" % label)
+        self.seek_bar(0.5, "%s seek in full screen" % label)
+        for i in range(3):
+            key("f")
+            time.sleep(0.9)
+        rate = self.moving(3.0)
+        f = self.play_facts()
+        f["speed"] = round(rate, 2)
+        self.check("%s: full screen on and off 3 times, still playing, no frozen frame" % label, rate > 0.6 and not f["still"], f)
+        if self.P("full"):
+            key("f")
+            time.sleep(1)
+        rate = self.moving(3.0)
+        f = self.play_facts()
+        f["speed"] = round(rate, 2)
+        self.check("%s: after full screen it plays in the card" % label, rate > 0.6 and not f["still"] and not f["full"], f)
+        self.hover("#stage")
+        self.click("#watch", settle=0.8)
+        self.check("%s: Hide preview stops it" % label, not self.js("VGT.state.player.open"))
+
+    def phase_streams(self):
+        base = self.media["base"]
+        self.area = "start"
+        self.step("welcome", self.t_welcome)
+        self.area = "streams"
+        self.step("mp4 link", self.t_stream, base + "/big.mp4", "mp4")
+        self.step("hls link", self.t_stream, base + "/hls/index.m3u8", "hls")
+        self.step("hls via relay", self.t_stream, base + "/lag/hls/index.m3u8", "relay", True)
+        self.step("slow mp4", self.t_stream, base + "/slow/clip.mp4", "slow-mp4")
+        self.step("slow hls via relay", self.t_stream, base + "/slow/hls/index.m3u8", "slow-relay", True)
+        self.st["phase"] = "done"
+        self.finish()
+        self.ui(lambda: self.form().Close())
 
     def t_audio_download(self, url):
         self.click('#format button[data-v="audio"]', settle=0.4)

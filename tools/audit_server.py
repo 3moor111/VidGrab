@@ -3,6 +3,7 @@
 Serves one folder on 127.0.0.1 so VidGrab's downloads can be tested without any outside site:
   /<file>          the file, with Range requests (206) like a real file host
   /slow/<file>     the same file at about 300 KB/s per connection, to test cancel and resume
+  /lag/<file>      the same file, each answer 0.7 s late (a far-away host)
   /gone/...        404
 A query string is ignored, so /slow/big.mp4?n=2 is a separate link to the same file.
 
@@ -33,6 +34,9 @@ class H(BaseHTTPRequestHandler):
         slow = path.startswith("/slow/")
         if slow:
             path = path[len("/slow"):]
+        if path.startswith("/lag/"):        # a far-away host: every answer starts 0.7 s late
+            time.sleep(0.7)
+            path = path[len("/lag"):]
         if path.startswith("/gone/") or path == "/404":
             return None, slow
         full = os.path.abspath(os.path.join(ROOT, path.lstrip("/")))
