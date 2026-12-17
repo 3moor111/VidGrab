@@ -53,7 +53,7 @@ jobs:
           New-Item -ItemType Directory -Force $data | Out-Null
           $ff = Get-ChildItem dist\VidGrab -Recurse -Filter "ffmpeg*.exe" | Select-Object -First 1
           $clip = Join-Path $env:RUNNER_TEMP "smoke.mp4"
-          & $ff.FullName -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y $clip
+          & $ff.FullName -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 30 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y $clip
           # Two links served from this machine, pasted and watched as previews: a 1080p 60 fps
           # file (smoothness) and an HLS stream (the kind most video sites send)
           $web = Join-Path $env:RUNNER_TEMP "smoke-web"

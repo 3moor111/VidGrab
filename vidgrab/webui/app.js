@@ -849,8 +849,12 @@ const VG = (() => {
         else { wantPaused = true; v.pause(); }
       } else if (name === "pause") { wantPaused = true; v.pause(); }
       else if (name === "play") playBoth();
-      else if (name === "seek") { const d = duration(); v.currentTime = Math.max(0, d ? Math.min(Number(value), d - 0.25) : Number(value)); }
-      else if (name === "nudge") { const d = duration(); v.currentTime = Math.max(0, Math.min(v.currentTime + Number(value), d ? d - 0.25 : 1e9)); }
+      else if (name === "seek" || name === "nudge") {
+        // a video that played to its end starts again from the new place, the way a person expects
+        const d = duration(), ended = v.ended, to = name === "seek" ? Number(value) : v.currentTime + Number(value);
+        v.currentTime = Math.max(0, Math.min(to, d ? d - 0.25 : 1e9));
+        if (ended && !wantPaused) playBoth();
+      }
       else if (name === "volume") {
         vol = Math.max(0, Math.min(100, Math.round(Number(value))));
         s.volume = vol / 100; if (vol > 0 && s.muted) s.muted = false;
@@ -927,8 +931,9 @@ const VG = (() => {
     let pw = Math.max(320, Math.min(Math.round(w * 0.62), 880));
     const pane = wrap.closest(".downpane");
     if (pane) {
-      // the pass bar, the card's own padding and a strip of the downloads' heading stay in sight
-      const maxPh = pane.clientHeight - $("#pass").offsetHeight - 110;
+      // the whole player, control bar included, fits under the pass bar without scrolling
+      const top = wrap.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+      const maxPh = pane.clientHeight - top - 24;
       pw = Math.max(Math.min(PW_MIN, w), Math.min(pw, Math.floor((maxPh - 66) * 16 / 9)));
     }
     const ph = Math.round(pw * 9 / 16) + 66;
@@ -952,13 +957,24 @@ const VG = (() => {
       btn.hidden = st.bottom > box.top + 90;             // most of the video is still in view
     }
     function later() { if (!raf) raf = requestAnimationFrame(place); }
-    const go = down => pane().scrollTo({ top: down ? $(".boardhead").offsetTop - 16 : 0, behavior: state.still ? "auto" : "smooth" });
+    const go = down => {
+      const p = pane(), box = p.getBoundingClientRect();
+      // back up: the whole card in view, or as much as needed to show its control bar
+      const back = Math.max(0, $("#stub").getBoundingClientRect().bottom - box.top + p.scrollTop + 12 - p.clientHeight);
+      p.scrollTo({ top: down ? $(".boardhead").offsetTop - 16 : back, behavior: state.still ? "auto" : "smooth" });
+    };
     btn.addEventListener("click", () => go(false));
     $("#todl").addEventListener("click", () => go(true));
     // mpv's own window (a video only it can play) follows the page as it scrolls
     const onScroll = () => { later(); if (state.player.open && state.player.engine === "mpv") stage.sync(); };
     requestAnimationFrame(() => { const p = pane(); if (p) { p.addEventListener("scroll", onScroll, { passive: true }); new ResizeObserver(later).observe(p); } });
-    return { later, top() { const p = pane(); if (p) p.scrollTo({ top: 0 }); } };
+    // a window too short for the whole card: scroll just enough to show the control bar
+    function reveal() {
+      const p = pane(); if (!p || !state.player.open || state.player.theater) return;
+      const over = $("#stub").getBoundingClientRect().bottom + 12 - p.getBoundingClientRect().bottom;
+      if (over > 0) p.scrollTo({ top: p.scrollTop + over, behavior: state.still ? "auto" : "smooth" });
+    }
+    return { later, reveal, top() { const p = pane(); if (p) p.scrollTo({ top: 0 }); } };
   })();
   let watchOpening = false;
   async function watchPreview() {
@@ -991,7 +1007,7 @@ const VG = (() => {
       sizeInline(); mountPlayer("inline");
       $("#stub").classList.add("watching");
       $("#v-download .downpane").classList.add("watching");
-      jump.top(); setTimeout(jump.later, 450);
+      jump.top(); setTimeout(() => { jump.reveal(); jump.later(); }, 450);
       $("#watch").textContent = t("Hide preview");
       stage.sync(true);
     }
@@ -1836,7 +1852,8 @@ const VG = (() => {
           await wait(1200);
           rec("plays-while-scrolled", true, P.pos > pos0 + 1, { from: pos0, to: P.pos });
           h = await press("#jump"); await wait(800);
-          rec("back-to-video", h, pane.scrollTop < 4, { top: pane.scrollTop });
+          const pb = $("#pplay").getBoundingClientRect(), pr = pane.getBoundingClientRect();
+          rec("back-to-video", h, pb.top > pr.top && pb.bottom <= pr.bottom && $("#jump").hidden, { top: pane.scrollTop });
         }
       }
       return c;
@@ -1968,6 +1985,6 @@ const VG = (() => {
   if (window.pywebview && window.pywebview.api && window.pywebview.api.boot) start();
   else window.addEventListener("pywebviewready", start, { once: true });
 
-  return { recv, t, _state: state };
+  return { recv, t, _state: state, _playFile: playFile };   // the last two for tests
 })();
 window.VG = VG;
