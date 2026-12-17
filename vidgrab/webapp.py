@@ -694,6 +694,8 @@ class Api:
             # VIDGRAB_SMOKE=1: the page tours itself, reports, and the app quits (Windows CI)
             "smoke": bool(os.environ.get("VIDGRAB_SMOKE")),
             "smoke_video": os.environ.get("VIDGRAB_SMOKE_VIDEO") or "",
+            # links (local test servers in CI) the smoke run pastes and watches as previews
+            "smoke_streams": (os.environ.get("VIDGRAB_SMOKE_STREAMS") or "").split(),
         }
 
     def ready(self):

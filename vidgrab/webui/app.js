@@ -1758,7 +1758,9 @@ const VG = (() => {
       if (st0 && st1) p.stats = { dropped: (st1.frame_drop_count || 0) - (st0.frame_drop_count || 0),
         decoder_dropped: (st1.decoder_frame_drop_count || 0) - (st0.decoder_frame_drop_count || 0),
         late: (st1.vo_delayed_frame_count || 0) - (st0.vo_delayed_frame_count || 0),
-        display_fps: st1.estimated_display_fps, video_fps: st1.container_fps };
+        display_fps: st1.estimated_display_fps, video_fps: st1.container_fps,
+        frames: st1.total_frames != null ? st1.total_frames - (st0.total_frames || 0) : undefined };
+      p.muted_start = !!state.player.mute;
       p.dur = state.player.dur;
       const snap = await playerSnapshot(); p.snapshot_bytes = snap ? snap.length : 0;
       p.engine = state.player.engine;
@@ -1823,6 +1825,19 @@ const VG = (() => {
         rec("full-screen", h, P.open && P.theater && P.full);
         h = await press("#pfull"); await wait(600);
         rec("back-to-card", h, P.open && !P.theater && P.where === "inline" && P.paused === false);
+        // the downloads below the preview, reached while it plays, and back
+        const pane = $("#v-download .downpane"), board = () => $(".boardhead").getBoundingClientRect().top - pane.getBoundingClientRect().top;
+        await wait(400);
+        rec("downloads-button-shows", true, !$("#todl").hidden && $("#jump").hidden, { scrolls: pane.scrollHeight > pane.clientHeight });
+        if (!$("#todl").hidden) {
+          const pos0 = P.pos;
+          h = await press("#todl"); await wait(600);
+          rec("to-downloads", h, board() < 140 && P.paused === false, { board: Math.round(board()) });
+          await wait(1200);
+          rec("plays-while-scrolled", true, P.pos > pos0 + 1, { from: pos0, to: P.pos });
+          h = await press("#jump"); await wait(800);
+          rec("back-to-video", h, pane.scrollTop < 4, { top: pane.scrollTop });
+        }
       }
       return c;
     }
@@ -1844,7 +1859,50 @@ const VG = (() => {
     }
     // the player alone first, then again under load below: mpv's dropped-frame count only
     // means something next to the same clip on the same machine with nothing else going on
+    // one real click on an empty spot first, as a person's first click would: the page may then
+    // start videos with sound (a page nobody has clicked yet starts them muted)
+    if (B.smoke_video) { await call("smoke_click", innerWidth * 0.45, 24, devicePixelRatio || 1); await wait(300); }
     if (B.smoke_video) out.player = await playCheck("player");
+    // Links pasted and watched as previews, as a person would: each must play in the page's own
+    // player at real speed, keep playing after seeks, and say so plainly if it can't.
+    async function streamCheck(url) {
+      const r = { url: url.replace(/^.*\//, "") }, P = state.player;
+      const press = async (sel, frac = 0.5) => { const q = $(sel).getBoundingClientRect(); return call("smoke_click", q.left + q.width * frac, q.top + q.height / 2, devicePixelRatio || 1); };
+      linkEl.value = url; linkEl.dispatchEvent(new Event("input")); maybePreview();
+      for (let i = 0; i < 160 && !(state.playable && !$("#stub").classList.contains("loading")); i++) await wait(250);
+      r.playable = !!state.playable;
+      if (!r.playable) return r;
+      await wait(800);
+      const t0 = performance.now();
+      r.hit = await press("#watch");
+      for (let i = 0; i < 120 && P.state !== "playing" && P.state !== "error"; i++) await wait(250);
+      r.start_ms = Math.round(performance.now() - t0); r.state = P.state; r.engine = P.engine;
+      if (P.state !== "playing") { r.msg = $("#stagemsg").textContent; playerClose(); return r; }
+      const st0 = await playerStats(), p0 = P.pos; await wait(3000);
+      const st1 = await playerStats();
+      r.rate = +((P.pos - p0) / 3).toFixed(2);
+      if (st0 && st1) r.dropped = st1.frame_drop_count - st0.frame_drop_count, r.frames = st1.total_frames - st0.total_frames;
+      r.seeks = [];
+      for (const f of [0.7, 0.2, 0.5]) {
+        await press("#seek", f); const s0 = performance.now(), want = f * P.dur;
+        let ok = false;
+        for (let i = 0; i < 60; i++) { await wait(200); if (P.state === "playing" && Math.abs(P.pos - want) < 2.5 && !P.paused) { ok = true; break; } }
+        const a = P.pos; await wait(1500);
+        r.seeks.push({ to: Math.round(want), ok: ok && P.pos > a + 0.8, ms: Math.round(performance.now() - s0) - 1500 });
+      }
+      await press("#pfull"); await wait(900);
+      const f0 = P.pos; await wait(1500); r.full_plays = P.theater && P.pos > f0 + 0.8;
+      await press("#pfull"); await wait(900);
+      r.back_in_card = P.where === "inline" && !P.theater && P.paused === false;
+      playerClose(); await wait(500);
+      r.ok = r.engine === "web" && r.rate > 0.85 && r.seeks.every(s => s.ok) && r.full_plays && r.back_in_card;
+      return r;
+    }
+    if (B.smoke_streams && B.smoke_streams.length) {
+      out.streams = [];
+      for (const u of B.smoke_streams) { await step("stream-" + out.streams.length, async () => { out.streams.push(await streamCheck(u)); }, 300); }
+      linkEl.value = ""; linkEl.dispatchEvent(new Event("input"));
+    }
     // The same again with a window the way a long-used copy looks: 300 finished videos with
     // pictures, a long board and 6 downloads moving at the engine's own pace.
     if (await call("smoke_load", 300, 40, 6, 30)) {
