@@ -228,6 +228,8 @@ AR = {
     "Best": "الأفضل",
     "Watch preview": "شاهد المعاينة",
     "Hide preview": "إخفاء المعاينة",
+    "Downloads": "التحميلات",
+    "Back to the video": "ارجع للفيديو",
     "Saving to": "الحفظ في",
     "Change": "تغيير",
     "Open folder": "فتح المجلد",

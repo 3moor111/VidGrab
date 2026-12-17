@@ -195,7 +195,22 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* --------------------------------------------------------------------------- download page */
-.downpane { position: absolute; inset: 0; padding: 24px var(--gutter); display: flex; flex-direction: column; min-height: 0; transition: transform var(--t-slow) var(--ease-out), opacity 260ms ease; }
+.downpane { position: absolute; inset: 0; padding: 24px var(--gutter); display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; transition: transform var(--t-slow) var(--ease-out), opacity 260ms ease; }
+/* while a preview plays the page scrolls: the downloads keep a full-size list under the video */
+.downpane.watching > .board { flex: none; height: max(320px, calc(100% - 64px)); }
+.downpane::-webkit-scrollbar { width: 10px; }
+.downpane::-webkit-scrollbar-thumb { background-color: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+.jump { position: absolute; bottom: 18px; left: 50%; z-index: 5; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 18px;
+  background: var(--yellow); color: var(--on-yellow); font: 600 15px/1 "Barlow", "Segoe UI"; box-shadow: 0 6px 18px rgba(0,0,0,.28);
+  transform: translateX(-50%); transition: opacity 200ms, transform 240ms var(--ease-out); }
+.jump:hover { background: var(--yellow-hi); }
+.jump[hidden] { display: flex; opacity: 0; pointer-events: none; transform: translate(-50%, 12px); }
+.jump .jumpicon { width: 14px; height: 14px; transition: transform 200ms; }
+.jump.up .jumpicon { transform: rotate(180deg); }
+.libopen .jump { opacity: 0; pointer-events: none; }
+.btn.todl { display: inline-flex; align-items: center; gap: 6px; }
+.btn.todl[hidden] { display: none; }
+.btn.todl .jumpicon { width: 14px; height: 14px; }
 .pass {
   flex: none; display: flex; align-items: stretch; background: var(--pass); border-radius: var(--r-card);
   box-shadow: inset 0 0 0 1px var(--line); padding: 6px; gap: 0;
@@ -355,12 +370,18 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .player { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--stage); color: var(--board-text); }
 .player.parked { display: none; }
 .stage { position: relative; flex: 1; min-height: 0; background: var(--stage); display: grid; place-items: center; overflow: hidden; }
-.stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
+.stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; pointer-events: none; }
+/* the window's own player: the picture is part of the page */
+.stage video { position: absolute; inset: 0; margin: auto; width: 100%; height: 100%; object-fit: contain; background: transparent; display: none; outline: 0; }
+.stage video.on { display: block; }
+.stage audio { display: none; }
+.stage video::cue { font: 500 22px/1.3 "Segoe UI", Tahoma, sans-serif; color: #fff; background: rgba(0,0,0,.62); }
+.theater .stage video::cue { font-size: 30px; }
 .stage img.on { opacity: 1; }
-.stagemsg { position: relative; max-width: 80%; text-align: center; font-size: 15px; color: var(--board-text); background: rgba(11,12,14,.7); padding: 8px 14px; border-radius: var(--r-ctl); opacity: 0; transition: opacity 200ms; }
+.stagemsg { position: relative; max-width: 80%; text-align: center; font-size: 15px; color: var(--board-text); background: rgba(11,12,14,.7); padding: 8px 14px; border-radius: var(--r-ctl); opacity: 0; transition: opacity 200ms; pointer-events: none; }
 .stagemsg.on { opacity: 1; }
 .stage > .stagemsg, .stage > #stagespin { grid-area: 1 / 1; }   /* both in the middle, not one above the other */
-#stagespin { position: relative; opacity: 0; transition: opacity 200ms; }
+#stagespin { position: relative; opacity: 0; transition: opacity 200ms; pointer-events: none; }   /* clicks go to the video under it */
 #stagespin.on { opacity: 1; }
 .chrome { flex: none; background: var(--chrome); padding: 4px 10px 8px; }
 .seek { position: relative; height: 18px; cursor: pointer; display: flex; align-items: center; touch-action: none; }

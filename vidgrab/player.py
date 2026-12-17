@@ -160,6 +160,109 @@ def drm_locked(src: dict) -> bool:
     return bool(_DRM.search(text))
 
 
+# --------------------------------------------------------------------------- the window's own player
+# The preview plays in the page's own <video> (WebView2's Chromium player: smooth, drawn with the
+# rest of the window, scrolls and sits under menus like any picture). mpv stays for what Chromium
+# can't decode; the page falls back to it by itself when a video won't start.
+_WEB_VCODECS = ("avc", "h264", "vp8", "vp9", "vp09", "av01")
+_WEB_ACODECS = ("mp4a", "aac", "opus", "vorbis", "mp3", "flac")
+WEB_EXTS = (".mp4", ".m4v", ".mov", ".webm", ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus",
+            ".wav", ".flac", ".weba")
+
+
+def _codec_ok(codec, known) -> bool:
+    c = (codec or "").lower()
+    return not c or c == "none" or c.startswith(known)
+
+
+def web_ok(src: dict) -> bool:
+    """Can the window's own player take this source (else it goes straight to mpv)."""
+    if src.get("local"):
+        return True                       # the file's own codecs are checked by web_file_ok
+    for f in (src.get("video"), src.get("audio")):
+        if not f:
+            continue
+        if not _codec_ok(f.get("vcodec"), _WEB_VCODECS) or not _codec_ok(f.get("acodec"), _WEB_ACODECS):
+            return False
+        if (f.get("ext") or "") in ("flv", "3gp", "wmv", "avi"):
+            return False
+    return True
+
+
+def web_file_ok(path: str) -> bool:
+    """A file on this computer the window's own player can play: its kind of file, its video
+    (8-bit H.264, VP8/9, AV1) and its sound (one track of AAC, MP3, Opus, Vorbis, FLAC, PCM).
+    Anything else (HEVC, AC-3, several audio tracks to choose from...) plays in mpv."""
+    import os
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in WEB_EXTS and ext != ".mkv":
+        return False
+    ff = engine.find_ffmpeg()
+    if not ff:
+        return ext in WEB_EXTS
+    import subprocess
+    from . import playable
+    try:
+        err = subprocess.run([ff, "-hide_banner", "-i", path], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=20,
+                             creationflags=playable._NO_WINDOW).stderr
+    except Exception:
+        return ext in WEB_EXTS
+    return streams_web_ok(err)
+
+
+def streams_web_ok(ffmpeg_info: str) -> bool:
+    """`ffmpeg -i`'s stream lines -> True when Chromium can play every stream that matters."""
+    from . import playable
+    videos = [ln for ln in ffmpeg_info.splitlines() if re.search(r"Stream #.*: Video:", ln)
+              and "attached pic" not in ln]
+    audios = [ln for ln in ffmpeg_info.splitlines() if re.search(r"Stream #.*: Audio:", ln)]
+    if not videos and not audios:
+        return False
+    for ln in videos:
+        codec = re.search(r"Video: (\w+)", ln).group(1).lower()
+        if codec not in ("h264", "vp8", "vp9", "av1"):
+            return False
+        if playable._UNPLAYABLE.search(ln):
+            return False
+    if len(audios) > 1:
+        return False                       # the gear menu's audio tracks need mpv
+    for ln in audios:
+        codec = re.search(r"Audio: (\w+)", ln).group(1).lower()
+        if codec not in ("aac", "mp3", "opus", "vorbis", "flac") and not codec.startswith("pcm_"):
+            return False
+    return True
+
+
+def _is_hls(f: dict) -> bool:
+    return "m3u8" in (f.get("protocol") or "") or ".m3u8" in (f.get("url") or "").split("?")[0]
+
+
+def web_plan(src: dict) -> dict:
+    """Where the page's <video> reads this source: always through the relay (the page can't
+    send a site's headers, and hls.js needs answers it is allowed to read)."""
+    from . import streamrelay
+    v = src["video"]
+    if src.get("local"):
+        import os
+        sound_only = os.path.splitext(src["url"])[1].lower() in (".mp3", ".m4a", ".aac", ".ogg", ".oga",
+                                                                  ".opus", ".wav", ".flac", ".weba")
+        return {"video": streamrelay.wrap_file(src["url"]), "audio": None, "hls": False, "local": True,
+                "picture": not sound_only}
+    extra = v.get("extra_param_to_segment_url") or ""
+    plain = not (src.get("relay") or extra)
+    if v.get("mega_key"):
+        video, hls = streamrelay.wrap_mega(v), False
+    elif v.get("abyss_base"):
+        video, hls = streamrelay.wrap_abyss(v), False
+    else:
+        video, hls = streamrelay.wrap(v["url"], src["headers"], extra, plain=plain), _is_hls(v)
+    a = src.get("audio")
+    audio = a and streamrelay.wrap(a["url"], src["headers"], a.get("extra_param_to_segment_url") or "", plain=plain)
+    return {"video": video, "audio": audio or None, "hls": hls, "audio_hls": bool(a and _is_hls(a)),
+            "local": False, "relay": not plain, "picture": bool(engine._is_video(v))}
+
+
 def default_source(srcs: list[dict]) -> int:
     """Start at 720p or the best below it: starts fast and plays smoothly on most connections;
     higher qualities are one click away in the player."""

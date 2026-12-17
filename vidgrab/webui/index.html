@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self' file:; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:; script-src 'self' file:; connect-src 'none'">
+      content="default-src 'self' file:; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:; script-src 'self' file:; media-src 'self' file: blob: http://127.0.0.1:*; connect-src http://127.0.0.1:*; worker-src blob:">
 <title>VidGrab</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -71,7 +71,7 @@
             <div class="stub-title" id="stubtitle"></div>
             <div class="stub-meta" id="stubmeta"></div>
             <div class="stub-details" id="stubdetails"></div>
-            <div class="stub-actions"><button class="btn" id="watch" data-t="Watch preview">Watch preview</button></div>
+            <div class="stub-actions"><button class="btn" id="watch" data-t="Watch preview">Watch preview</button><button class="btn todl" id="todl" hidden><span data-t="Downloads">Downloads</span><svg class="jumpicon"><use href="#i-chev"/></svg></button></div>
           </div>
         </div>
       </div>
@@ -98,6 +98,9 @@
         </div>
       </div>
     </div>
+
+    <!-- while a preview plays, the page scrolls: this jumps to the downloads and back -->
+    <button class="jump up" id="jump" hidden><span id="jumplbl" data-t="Back to the video">Back to the video</span><svg class="jumpicon"><use href="#i-chev"/></svg></button>
 
     <!-- the library slides over the download page -->
     <div class="library" id="library" aria-hidden="true">
@@ -187,7 +190,7 @@
 
 <!-- the player: one element, moved between the preview card and the full window -->
 <div class="player" id="player">
-  <div class="stage" id="stage"><img id="still" alt=""><div class="stagemsg" id="stagemsg"></div><div class="spinner" id="stagespin"></div></div>
+  <div class="stage" id="stage"><video id="vid" playsinline preload="auto" disablepictureinpicture></video><audio id="vaud" preload="auto"></audio><img id="still" alt=""><div class="stagemsg" id="stagemsg"></div><div class="spinner" id="stagespin"></div></div>
   <div class="chrome" id="chrome">
     <div class="seek" id="seek"><div class="track"><i class="buf"></i><i class="played"></i></div><span class="knob"></span><span class="tip" id="seektip"></span></div>
     <div class="ctl">
@@ -244,6 +247,7 @@
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M5 15V6a1 1 0 0 1 1-1h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
   <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h-1.5a2 2 0 1 0 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1h4z" stroke="currentColor" stroke-width="1.8" fill="none"/></symbol>
 </svg>
+<script src="vendor/hls.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

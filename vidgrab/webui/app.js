@@ -21,7 +21,7 @@ const VG = (() => {
     view: "download", mode: "video", qual: null, quals: { video: [], audio: [], real: false },
     token: 0, previewUrl: null, autoName: "", nameTouched: false, playable: false, poster: "",
     rows: new Map(), libOpen: false, libFilter: { text: "", kind: "all", state: "all", sort: "newest" }, libLimit: 40,
-    player: { open: false, where: null, state: "idle", dur: 0, pos: 0, labels: [], index: 0, subs: [], audio: [], fit: "-1", speed: 1, theater: false, file: false },
+    player: { open: false, where: null, state: "idle", dur: 0, pos: 0, labels: [], index: 0, subs: [], audio: [], fit: "-1", speed: 1, theater: false, file: false, engine: "mpv" },
     update: null, lab: null, still: false,
   };
 
@@ -639,6 +639,12 @@ const VG = (() => {
     function covered() {
       if (!state.player.open) return true;
       if (sheets.length || $("#updatecard").classList.contains("on") && overlaps($("#updatecard"))) return true;
+      // a preview scrolled partly out of the page (the downloads below it): mpv's window can't be cut
+      if (!state.player.theater && state.player.where === "inline") {
+        const a = $("#stage").getBoundingClientRect(), pane = $("#stage").closest(".downpane");
+        const b = pane && pane.getBoundingClientRect();
+        if (b && (a.top < b.top - 1 || a.bottom > b.bottom + 1)) return true;
+      }
       if (!state.player.theater && (state.view !== "download" || state.libOpen)) return true;
       if (performance.now() < hold) return true;
       return false;
@@ -660,11 +666,11 @@ const VG = (() => {
     function send() {
       raf = 0;
       const r = $("#stage").getBoundingClientRect();
-      const vis = state.player.open && !covered() && r.width > 20 && r.height > 20;
+      const vis = state.player.open && state.player.engine === "mpv" && !covered() && r.width > 20 && r.height > 20;
       const cut = vis ? holes(r) : [];
       const key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis, cut.flat().map(Math.round)].join(",");
       if (key === lastKey) return;
-      if (!vis && lastVis) still(true);
+      if (!vis && lastVis && state.player.engine === "mpv") still(true);
       lastKey = key; lastVis = vis;
       call("player_rect", r.left, r.top, r.width, r.height, window.devicePixelRatio || 1, vis, cut).then(() => { if (vis) setTimeout(() => still(false), 60); });
     }
@@ -689,6 +695,222 @@ const VG = (() => {
     return { sync, reset() { lastKey = ""; lastVis = false; } };
   })();
 
+  // ---------------------------------------------------------------- the window's own player
+  // The page plays the video in its own <video>: WebView2's Chromium player, drawn with the rest
+  // of the window, so it plays smoothly, sits under menus, scrolls with the page and goes full
+  // screen without a separate window. HLS goes through hls.js. Python hands over the addresses
+  // (always the local relay, which adds the site's headers) and takes over with mpv when a video
+  // won't start here (fail).
+  const web = (() => {
+    const v = $("#vid"), a = $("#vaud");
+    let plan = null, hv = null, ha = null, gen = 0, started = false, startAt = 0, wantPaused = false;
+    let waiting = false, lastPos = -1, lastMove = 0, loadTimer = 0, failing = false, vol = 100, shown = "";
+    const split = () => !!(plan && plan.audio);
+    const sound = () => (split() ? a : v);
+    const live = () => state.player.engine === "web" && plan;
+
+    function hlsOn(el, url) {
+      if (window.Hls && Hls.isSupported()) {
+        const my = gen; let tries = 0;
+        const h = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 30, enableWorker: true, startPosition: startAt || -1 });
+        h.on(Hls.Events.ERROR, (_, d) => {
+          if (my !== gen || !d.fatal) return;
+          if (d.type === Hls.ErrorTypes.MEDIA_ERROR && tries++ < 2) { h.recoverMediaError(); return; }
+          if (d.type === Hls.ErrorTypes.NETWORK_ERROR && started && tries++ < 3) { h.startLoad(); return; }
+          fail("hls: " + d.type + " " + d.details);
+        });
+        h.loadSource(url); h.attachMedia(el);
+        return h;
+      }
+      el.src = url;                          // a WebView that plays HLS by itself
+      return null;
+    }
+    function drop() {
+      clearTimeout(loadTimer);
+      for (const h of [hv, ha]) if (h) { try { h.destroy(); } catch (e) { /* already gone */ } }
+      hv = ha = null;
+      for (const el of [v, a]) { el.pause(); el.removeAttribute("src"); el.load(); }
+      for (const t of [...v.querySelectorAll("track")]) { URL.revokeObjectURL(t.src); t.remove(); }
+      shown = "";
+    }
+    function load(p, at = 0, paused = false) {
+      drop();
+      gen++; plan = p; started = false; failing = false; startAt = at || 0; wantPaused = paused;
+      waiting = true; lastPos = -1; lastMove = performance.now();
+      v.crossOrigin = a.crossOrigin = "anonymous";   // the relay allows it: snapshots and hls.js may read
+      v.muted = split(); a.muted = false;
+      const P = state.player;
+      for (const el of [v, a]) { el.defaultPlaybackRate = el.playbackRate = Number(P.speed) || 1; }
+      sound().volume = Math.max(0, Math.min(1, vol / 100));
+      fitBox();
+      if (p.hls) hv = hlsOn(v, p.video); else v.src = p.video;
+      if (p.audio) { if (p.audio_hls) ha = hlsOn(a, p.audio); else a.src = p.audio; }
+      v.classList.add("on");
+      const my = gen;
+      loadTimer = setTimeout(() => { if (my === gen && !started) fail("nothing to show after " + (p.local ? 10 : 25) + " s"); }, p.local ? 10000 : 25000);
+      if (!paused) playBoth();
+      emit();
+    }
+    function playBoth() {
+      const go = el => el.play().catch(e => {
+        if (e && e.name === "NotAllowedError" && !sound().muted) {
+          // the window hasn't been clicked yet (a start with no click): play silently rather than not at all
+          sound().muted = true; el.play().catch(() => {}); emit();
+        }
+      });
+      go(v); if (split()) go(a);
+    }
+    function stop() { gen++; drop(); plan = null; v.classList.remove("on"); }
+    async function fail(why) {
+      if (!live() || failing) return;
+      failing = true;
+      const my = gen, pos = started ? v.currentTime : startAt, paused = wantPaused || (started && v.paused);
+      if (!plan.local) {
+        const again = await call("player_web_retry");
+        if (my !== gen) return;
+        if (again) { load(again, pos, paused); return; }
+      }
+      stop();
+      const d = await call("player_fallback", pos, paused, why);
+      if (my + 1 !== gen || !state.player.open) return;
+      if (d) { useMpv(d); return; }
+      render({ state: "error" });
+    }
+    // the picture's shape (the gear menu): the video's own, or stretched to 16:9 / 4:3
+    function fitBox() {
+      const f = state.player.fit;
+      if (!f || f === "-1") { v.style.width = v.style.height = ""; v.style.objectFit = "contain"; return; }
+      const [w, h] = f.split(":").map(Number), st = $("#stage"), W = st.clientWidth, H = st.clientHeight;
+      const bw = Math.min(W, H * w / h);
+      v.style.width = Math.round(bw) + "px"; v.style.height = Math.round(bw * h / w) + "px"; v.style.objectFit = "fill";
+    }
+    function duration() {
+      if (isFinite(v.duration) && v.duration > 0) return v.duration;
+      return v.seekable.length ? v.seekable.end(v.seekable.length - 1) : 0;
+    }
+    function emit() {
+      if (!live()) return;
+      const pos = v.currentTime || 0, now = performance.now();
+      let cache = 0;
+      for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= pos + 0.5 && v.buffered.end(i) >= pos) cache = v.buffered.end(i) - pos;
+      if (v.paused || pos !== lastPos) { lastPos = pos; lastMove = now; }
+      const buffering = started && !v.paused && !v.ended && (waiting || v.seeking);
+      render({ state: started ? "playing" : "loading", pos, dur: duration(), cache, paused: v.paused || v.ended, eof: v.ended,
+        buffering, stalled: started && !v.paused && !v.ended && !buffering && now - lastMove > 4000,
+        volume: vol, mute: sound().muted, speed: v.playbackRate, index: state.player.index });
+    }
+    const on = (el, names, fn) => names.split(" ").forEach(n => el.addEventListener(n, e => { if (live()) fn(e); }));
+    on(v, "loadedmetadata", () => {
+      if (startAt && !hv && Math.abs(v.currentTime - startAt) > 1) v.currentTime = startAt;
+      if (split()) a.currentTime = v.currentTime;
+      for (const el of [v, a]) el.playbackRate = Number(state.player.speed) || 1;
+      fitBox(); emit();
+    });
+    on(v, "loadeddata canplay", () => {
+      // a file whose picture Chromium can't decode plays its sound over a black box: mpv instead
+      if (plan.picture && v.readyState >= 2 && !v.videoWidth) { fail("no picture (its video can't be decoded here)"); return; }
+      if (!started && v.readyState >= 2) { started = true; clearTimeout(loadTimer); }
+      if (v.readyState >= 3) waiting = false;
+      emit();
+    });
+    on(v, "playing", () => { started = true; waiting = false; clearTimeout(loadTimer); if (split() && a.paused) a.play().catch(() => {}); emit(); });
+    on(v, "waiting", () => { waiting = true; if (split()) a.pause(); emit(); });
+    on(v, "seeking", () => { waiting = true; if (split()) a.currentTime = v.currentTime; emit(); });
+    on(v, "seeked", () => { if (v.readyState >= 3) waiting = false; emit(); });
+    on(v, "play", () => { wantPaused = false; if (split()) a.play().catch(() => {}); emit(); });
+    on(v, "pause", () => { if (split()) a.pause(); emit(); });
+    on(v, "ended", () => { if (split()) a.pause(); emit(); });
+    on(v, "ratechange", () => { if (split()) a.playbackRate = v.playbackRate; emit(); });
+    on(v, "timeupdate progress durationchange volumechange", emit);
+    on(a, "volumechange", emit);
+    on(v, "error", () => { const e = v.error; fail("video: " + (e ? e.code + " " + (e.message || "") : "?")); });
+    on(a, "error", () => { const e = a.error; fail("sound: " + (e ? e.code + " " + (e.message || "") : "?")); });
+    // a double click means full screen, so a single click waits a moment before it pauses
+    let clickTimer = 0;
+    on(v, "click", () => { clearTimeout(clickTimer); clickTimer = setTimeout(() => onPointer("click"), 230); });
+    on(v, "dblclick", () => { clearTimeout(clickTimer); onPointer("dblclick"); });
+    setInterval(() => {
+      if (!live()) return;
+      // the separate sound (YouTube's best qualities come as picture + sound) follows the picture
+      if (split() && started && !v.paused && !v.seeking && !waiting) {
+        if (Math.abs(a.currentTime - v.currentTime) > 0.25) a.currentTime = v.currentTime;
+        if (a.paused) a.play().catch(() => {});
+      }
+      emit();
+    }, 250);
+    new ResizeObserver(() => { if (live()) fitBox(); }).observe($("#stage"));
+
+    async function cmd(name, value) {
+      if (!plan) return null;
+      const s = sound();
+      if (name === "toggle") {
+        if (v.ended) { v.currentTime = 0; playBoth(); }
+        else if (v.paused) { wantPaused = false; playBoth(); }
+        else { wantPaused = true; v.pause(); }
+      } else if (name === "pause") { wantPaused = true; v.pause(); }
+      else if (name === "play") playBoth();
+      else if (name === "seek") { const d = duration(); v.currentTime = Math.max(0, d ? Math.min(Number(value), d - 0.25) : Number(value)); }
+      else if (name === "nudge") { const d = duration(); v.currentTime = Math.max(0, Math.min(v.currentTime + Number(value), d ? d - 0.25 : 1e9)); }
+      else if (name === "volume") {
+        vol = Math.max(0, Math.min(100, Math.round(Number(value))));
+        s.volume = vol / 100; if (vol > 0 && s.muted) s.muted = false;
+        remember("volume", vol);
+      } else if (name === "mute") s.muted = !s.muted;
+      else if (name === "speed") { for (const el of [v, a]) el.defaultPlaybackRate = el.playbackRate = Number(value); call("player_remember", "speed", Number(value)); }
+      else if (name === "fit") { fitBox(); call("player_remember", "fit", value); }
+      else if (name === "quality") {
+        const i = Number(value), pos = v.currentTime, paused = v.paused && started, sub = state.player.subCur;
+        const my = gen, p = await call("player_web_quality", i);
+        if (my !== gen) return null;
+        state.player.index = i;
+        if (p) { load(p, pos, paused); if (sub) subtitle(sub); }
+        else { stop(); const d = await call("player_fallback", pos, paused, "this quality plays in mpv"); if (d && state.player.open) useMpv(d); }
+      } else if (name === "subtitle") await subtitle(value);
+      emit();
+      return true;
+    }
+    let remTimer = 0;
+    function remember(k, val) { clearTimeout(remTimer); remTimer = setTimeout(() => call("player_remember", k, val), 400); }
+    async function subtitle(name) {
+      const text = await call("player_web_sub", name);
+      for (const t of [...v.querySelectorAll("track")]) { URL.revokeObjectURL(t.src); t.remove(); }
+      shown = "";
+      if (!text) return;
+      const t = document.createElement("track");
+      t.kind = "subtitles"; t.default = true; t.label = name;
+      t.src = URL.createObjectURL(new Blob([text], { type: "text/vtt" }));
+      v.appendChild(t);
+      t.addEventListener("load", () => { t.track.mode = "showing"; });
+      t.track.mode = "showing"; shown = name;
+    }
+    function stats() {
+      const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+      return q ? { frame_drop_count: q.droppedVideoFrames, decoder_frame_drop_count: 0, vo_delayed_frame_count: 0,
+        total_frames: q.totalVideoFrames, engine: "web", time_pos: v.currentTime, width: v.videoWidth, height: v.videoHeight } : null;
+    }
+    function snapshot() {
+      try {
+        if (!v.videoWidth) return "";
+        const c = document.createElement("canvas"), w = Math.min(640, v.videoWidth);
+        c.width = w; c.height = Math.round(w * v.videoHeight / v.videoWidth);
+        c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", 0.7);
+      } catch (e) { return ""; }
+    }
+    return { load, stop, cmd, stats, snapshot, fitBox, setVolume(x) { vol = Math.round(Number(x) || 0); }, get el() { return v; }, get plan() { return plan; } };
+  })();
+  function cmd(name, value) { return state.player.engine === "web" ? web.cmd(name, value) : call("player_cmd", name, value); }
+  function playerStats() { return state.player.engine === "web" ? web.stats() : call("player_stats"); }
+  function playerSnapshot() { return state.player.engine === "web" ? web.snapshot() : call("player_snapshot"); }
+  // the window's player gave up on this video: mpv carries on in its own window over #stage
+  function useMpv(d) {
+    const P = state.player;
+    P.engine = "mpv"; P.state = "loading";
+    if (d.labels) { P.labels = d.labels; P.index = d.index; $("#pquality").textContent = d.labels.length > 1 ? d.labels[d.index] : ""; }
+    $("#stagespin").classList.add("on"); stageMsg("");
+    stage.reset(); stage.sync(true);
+  }
+
   function mountPlayer(where) {
     const p = $("#player");
     const host = where === "theater" ? $("#theaterhost") : $("#inlinehost");
@@ -696,27 +918,48 @@ const VG = (() => {
     p.classList.remove("parked");
     state.player.where = where;
   }
-  // The preview grows to a 16:9 player beside the details, but never so tall that it pushes the
-  // downloads off the window: the page doesn't scroll (the video is drawn by a separate window
-  // that can't scroll with it), so a big player used to leave the downloads out of reach.
+  // The preview grows to a 16:9 player beside the details. The page scrolls while it plays
+  // (the downloads sit under it at full size, the "Downloads" button jumps there), so the player
+  // only has to fit the window: never so tall that its control bar is cut off.
   const PW_MIN = 540;                     // the compact control bar fits from here
-  const BOARD_KEEP = 200;                 // the downloads' header row and at least two rows stay visible
   function sizeInline() {
     const wrap = $("#stub"), w = wrap.clientWidth - 24;
     let pw = Math.max(320, Math.min(Math.round(w * 0.62), 880));
-    const pane = wrap.closest(".downpane"), board = $("#board");
-    if (pane && board) {
-      const media = $("#stubmedia").offsetHeight;        // what the player takes now
-      const spare = board.offsetHeight - BOARD_KEEP;       // room the downloads can still give up
-      const maxPh = media + spare;
-      // never narrower than the control bar needs (in its compact form): below that, the
-      // volume, settings and full-screen buttons fell off its end in the app's default window
+    const pane = wrap.closest(".downpane");
+    if (pane) {
+      // the pass bar, the card's own padding and a strip of the downloads' heading stay in sight
+      const maxPh = pane.clientHeight - $("#pass").offsetHeight - 110;
       pw = Math.max(Math.min(PW_MIN, w), Math.min(pw, Math.floor((maxPh - 66) * 16 / 9)));
     }
     const ph = Math.round(pw * 9 / 16) + 66;
     wrap.style.setProperty("--pw", pw + "px"); wrap.style.setProperty("--ph", ph + "px");
     wrap.classList.toggle("compact", pw < 660);
   }
+  // the button that jumps between the playing preview and the downloads under it
+  const jump = (() => {
+    const pane = () => $("#v-download .downpane"), btn = $("#jump");
+    let raf = 0;
+    // While a preview plays, the card's own "Downloads" button (#todl) takes the page down to the
+    // downloads; once the video has scrolled out of sight, a floating button brings it back. The
+    // floating one never shows over the player itself, so it can't cover its controls.
+    function place() {
+      raf = 0;
+      const p = pane(), watching = state.player.open && state.player.where === "inline" && !state.player.theater;
+      const scrolls = !!p && p.scrollHeight > p.clientHeight + 8;
+      $("#todl").hidden = !watching || !scrolls;
+      if (!watching || !scrolls) { btn.hidden = true; return; }
+      const st = $("#stage").getBoundingClientRect(), box = p.getBoundingClientRect();
+      btn.hidden = st.bottom > box.top + 90;             // most of the video is still in view
+    }
+    function later() { if (!raf) raf = requestAnimationFrame(place); }
+    const go = down => pane().scrollTo({ top: down ? $(".boardhead").offsetTop - 16 : 0, behavior: state.still ? "auto" : "smooth" });
+    btn.addEventListener("click", () => go(false));
+    $("#todl").addEventListener("click", () => go(true));
+    // mpv's own window (a video only it can play) follows the page as it scrolls
+    const onScroll = () => { later(); if (state.player.open && state.player.engine === "mpv") stage.sync(); };
+    requestAnimationFrame(() => { const p = pane(); if (p) { p.addEventListener("scroll", onScroll, { passive: true }); new ResizeObserver(later).observe(p); } });
+    return { later, top() { const p = pane(); if (p) p.scrollTo({ top: 0 }); } };
+  })();
   let watchOpening = false;
   async function watchPreview() {
     if (!state.playable || watchOpening) return;
@@ -734,7 +977,10 @@ const VG = (() => {
     openPlayerUi(d, "theater");
   }
   function openPlayerUi(d, where) {
-    Object.assign(state.player, { open: true, state: "loading", labels: d.labels, index: d.index, subs: d.subs || [], audio: [], speed: d.speed, fit: d.fit, dur: 0, pos: 0 });
+    Object.assign(state.player, { open: true, state: "loading", labels: d.labels, index: d.index, subs: d.subs || [], audio: [], speed: d.speed, fit: d.fit, dur: 0, pos: 0,
+      engine: d.engine || "mpv", subCur: null, audioCur: null, paused: false });
+    web.setVolume(d.volume);
+    if (state.player.engine === "web") web.load(d.web, 0, false); else web.stop();
     $("#pquality").textContent = d.labels.length > 1 ? d.labels[d.index] : "";
     $("#pspeed").textContent = fmtSpeed(d.speed);
     setVolume(d.volume, false);
@@ -744,16 +990,21 @@ const VG = (() => {
     else {
       sizeInline(); mountPlayer("inline");
       $("#stub").classList.add("watching");
+      $("#v-download .downpane").classList.add("watching");
+      jump.top(); setTimeout(jump.later, 450);
       $("#watch").textContent = t("Hide preview");
       stage.sync(true);
     }
   }
-  function playerPause() { if (state.player.open) call("player_cmd", "pause"); }
+  function playerPause() { if (state.player.open) cmd("pause"); }
   function playerClose() {
     if (!state.player.open) return;
     if (state.player.theater) leaveTheater(true);
     state.player.open = false; state.player.state = "idle";
+    web.stop();
     $("#stub").classList.remove("watching");
+    $("#v-download .downpane").classList.remove("watching");
+    jump.later();
     $("#watch").textContent = t("Watch preview");
     stage.reset(); stage.sync();
     call("player_stop");
@@ -765,6 +1016,7 @@ const VG = (() => {
     $("#theater").classList.add("on");
     setFull(true, false);
     stage.sync(true);
+    jump.later();
   }
   // The window's own full screen. A file from the library only ever plays in this big view, so
   // its full-screen button just leaves or re-enters full screen and the video goes on (it used
@@ -785,11 +1037,14 @@ const VG = (() => {
       if (state.player.file && !closing) { playerClose(); return; }
     } else { mountPlayer("inline"); }
     stage.sync(true);
+    jump.later();
   }
   function stageMsg(text) { const m = $("#stagemsg"); m.textContent = text; m.classList.toggle("on", !!text); }
   const fmtSpeed = v => (Number(v) === 1 ? "1×" : `${Number(v)}×`);
 
-  function onPlayer(c) {
+  // mpv's news, from Python (the window's own player reports through render directly)
+  function onPlayer(c) { if (state.player.engine === "mpv") render(c); }
+  function render(c) {
     const p = state.player; if (!p.open) return;
     p.state = c.state;
     if (c.state === "error") {
@@ -843,23 +1098,23 @@ const VG = (() => {
       if (seeking) { $("#seek .played").style.transform = `scaleX(${f})`; placeKnob($("#seek .knob"), seek, f); state.player.pos = f * state.player.dur; $("#ptime").textContent = `${fmtTime(state.player.pos)} / ${fmtTime(state.player.dur)}`; }
     });
     seek.addEventListener("pointerdown", e => { seeking = true; seek.classList.add("drag"); seek.setPointerCapture(e.pointerId); seek.dispatchEvent(new PointerEvent("pointermove", e)); });
-    const endSeek = e => { if (!seeking) return; seeking = false; seek.classList.remove("drag"); if (state.player.dur) call("player_cmd", "seek", frac(e, seek) * state.player.dur); };
+    const endSeek = e => { if (!seeking) return; seeking = false; seek.classList.remove("drag"); if (state.player.dur) cmd("seek", frac(e, seek) * state.player.dur); };
     seek.addEventListener("pointerup", endSeek); seek.addEventListener("pointercancel", () => { seeking = false; seek.classList.remove("drag"); });
     const vol = $("#pvol");
-    const volAt = e => { const f = frac(e, vol); setVolume(f * 100, false); call("player_cmd", "volume", Math.round(f * 100)); };
+    const volAt = e => { const f = frac(e, vol); setVolume(f * 100, false); cmd("volume", Math.round(f * 100)); };
     vol.addEventListener("pointerdown", e => { volDrag = true; vol.setPointerCapture(e.pointerId); volAt(e); });
     vol.addEventListener("pointermove", e => { if (volDrag) volAt(e); });
     vol.addEventListener("pointerup", () => { volDrag = false; });
-    vol.addEventListener("wheel", e => { e.preventDefault(); call("player_cmd", "volume", Math.max(0, Math.min(100, Math.round(currentVol() + (e.deltaY < 0 ? 5 : -5))))); }, { passive: false });
-    $("#pplay").onclick = () => call("player_cmd", "toggle");
-    $("#pback").onclick = () => call("player_cmd", "nudge", -10);
-    $("#pfwd").onclick = () => call("player_cmd", "nudge", 10);
-    $("#pmute").onclick = () => call("player_cmd", "mute");
+    vol.addEventListener("wheel", e => { e.preventDefault(); cmd("volume", Math.max(0, Math.min(100, Math.round(currentVol() + (e.deltaY < 0 ? 5 : -5))))); }, { passive: false });
+    $("#pplay").onclick = () => cmd("toggle");
+    $("#pback").onclick = () => cmd("nudge", -10);
+    $("#pfwd").onclick = () => cmd("nudge", 10);
+    $("#pmute").onclick = () => cmd("mute");
     $("#pfull").onclick = toggleFull;
     $("#pclose").onclick = () => playerClose();
     $("#watch").onclick = () => { if (state.player.open && !state.player.theater && state.player.where === "inline") playerClose(); else watchPreview(); };
-    $("#pspeed").onclick = e => menu.open(e.currentTarget, B.speeds.map(v => ({ value: v, label: fmtSpeed(v) })), state.player.speed, v => { state.player.speed = v; call("player_cmd", "speed", v); }, { dark: true, up: true });
-    $("#pquality").onclick = e => menu.open(e.currentTarget, state.player.labels.map((l, i) => ({ value: i, label: l })), state.player.index, v => { state.player.index = v; call("player_cmd", "quality", v); }, { dark: true, up: true });
+    $("#pspeed").onclick = e => menu.open(e.currentTarget, B.speeds.map(v => ({ value: v, label: fmtSpeed(v) })), state.player.speed, v => { state.player.speed = v; cmd("speed", v); }, { dark: true, up: true });
+    $("#pquality").onclick = e => menu.open(e.currentTarget, state.player.labels.map((l, i) => ({ value: i, label: l })), state.player.index, v => { state.player.index = v; cmd("quality", v); }, { dark: true, up: true });
     $("#pgear").onclick = e => {
       const p = state.player, list = [{ head: t("Picture shape") }];
       B.fits.forEach(([label, v]) => list.push({ value: "fit:" + v, label, on: p.fit === v }));
@@ -867,9 +1122,9 @@ const VG = (() => {
       if (p.subs.length > 1) { list.push({ head: t("Subtitles") }); p.subs.forEach(s => list.push({ value: "sub:" + s, label: s, on: (p.subCur || p.subs[0]) === s })); }
       menu.open(e.currentTarget, list, null, v => {
         const [k, ...rest] = String(v).split(":"); const val = rest.join(":");
-        if (k === "fit") { p.fit = val; call("player_cmd", "fit", val); }
-        else if (k === "aud") { p.audioCur = val; call("player_cmd", "audio", val); }
-        else if (k === "sub") { p.subCur = val; call("player_cmd", "subtitle", val); }
+        if (k === "fit") { p.fit = val; cmd("fit", val); }
+        else if (k === "aud") { p.audioCur = val; cmd("audio", val); }
+        else if (k === "sub") { p.subCur = val; cmd("subtitle", val); }
       }, { dark: true, up: true });
     };
     document.addEventListener("keydown", e => {
@@ -879,10 +1134,10 @@ const VG = (() => {
       if (!state.player.theater && (state.view !== "download" || state.libOpen)) return;
       const k = e.key, back = rtl() ? 5 : -5;
       const map = {
-        " ": () => call("player_cmd", "toggle"), k: () => call("player_cmd", "toggle"), K: () => call("player_cmd", "toggle"),
-        ArrowLeft: () => call("player_cmd", "nudge", back), ArrowRight: () => call("player_cmd", "nudge", -back),
-        ArrowUp: () => call("player_cmd", "volume", Math.min(100, currentVol() + 5)), ArrowDown: () => call("player_cmd", "volume", Math.max(0, currentVol() - 5)),
-        f: toggleFull, F: toggleFull, m: () => call("player_cmd", "mute"), M: () => call("player_cmd", "mute"),
+        " ": () => cmd("toggle"), k: () => cmd("toggle"), K: () => cmd("toggle"),
+        ArrowLeft: () => cmd("nudge", back), ArrowRight: () => cmd("nudge", -back),
+        ArrowUp: () => cmd("volume", Math.min(100, currentVol() + 5)), ArrowDown: () => cmd("volume", Math.max(0, currentVol() - 5)),
+        f: toggleFull, F: toggleFull, m: () => cmd("mute"), M: () => cmd("mute"),
         Escape: () => { if (state.player.theater && state.player.file && state.player.full) setFull(false); else if (state.player.theater) leaveTheater(); },
       };
       if (map[k]) { e.preventDefault(); map[k](); }
@@ -895,7 +1150,7 @@ const VG = (() => {
     else if (p.theater) leaveTheater(); else enterTheater(false);
   }
   function onPointer(kind) {
-    if (kind === "click") call("player_cmd", "toggle");
+    if (kind === "click") cmd("toggle");
     else if (kind === "dblclick") toggleFull();
   }
 
@@ -1496,16 +1751,17 @@ const VG = (() => {
       await step(tag + "-open", async () => { await playFile(B.smoke_video); p.opened = state.player.open; }, 300);
       for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) { await wait(250); }
       p.states.push(state.player.state);
-      const pos0 = state.player.pos, st0 = await call("player_stats");
+      const pos0 = state.player.pos, st0 = await playerStats();
       await step(tag + "-playing", () => wait(2000), 0);
       p.advanced = state.player.pos - pos0;
-      const st1 = await call("player_stats");
+      const st1 = await playerStats();
       if (st0 && st1) p.stats = { dropped: (st1.frame_drop_count || 0) - (st0.frame_drop_count || 0),
         decoder_dropped: (st1.decoder_frame_drop_count || 0) - (st0.decoder_frame_drop_count || 0),
         late: (st1.vo_delayed_frame_count || 0) - (st0.vo_delayed_frame_count || 0),
         display_fps: st1.estimated_display_fps, video_fps: st1.container_fps };
       p.dur = state.player.dur;
-      const snap = await call("player_snapshot"); p.snapshot_bytes = snap ? snap.length : 0;
+      const snap = await playerSnapshot(); p.snapshot_bytes = snap ? snap.length : 0;
+      p.engine = state.player.engine;
       await step(tag + "-overlay-menu", () => $("#pspeed").click(), 500);
       menu.close();
       if (tag === "player") p.controls = await controlsCheck(true);
