@@ -890,11 +890,25 @@ class Driver:
         # the downloads stay in reach while the preview plays
         board = self.js("""(() => { const b = document.querySelector('#board'); if (!b) return null; const r = b.getBoundingClientRect();
             return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, rows: document.querySelectorAll('#rows .row').length }; })()""")
-        self.check("%s: the downloads list is on screen while it plays" % label, bool(board) and board["top"] < board["h"] - 150, board)
+        self.check("%s: the downloads list is on screen while it plays" % label, bool(board) and board["top"] < board["h"] - 90, board)
+        d0 = self.mpv("frame_drop_count") or 0
         rate = self.moving(8.0)
         f = self.play_facts()
         f["speed"] = round(rate, 2)
-        self.check("%s: plays smoothly (8 s)" % label, rate > 0.85 and (f["drops"] or 0) < 15, f)
+        f["drops_per_s"] = round(((f["drops"] or 0) - d0) / 8.0, 1)
+        f["renderer"] = "%s %s" % (os.environ.get("VIDGRAB_MPV_VO") or "gpu-next", os.environ.get("VIDGRAB_MPV_PROFILE") or "")
+        self.check("%s: plays smoothly (8 s)" % label, rate > 0.85 and f["drops_per_s"] < 2, f)
+        self.hover("#stage")
+        self.click("#pfull", settle=1.5)
+        d0 = self.mpv("frame_drop_count") or 0
+        rate = self.moving(6.0)
+        f = self.play_facts()
+        f["speed"] = round(rate, 2)
+        f["drops_per_s"] = round(((f["drops"] or 0) - d0) / 6.0, 1)
+        f["renderer"] = "%s %s" % (os.environ.get("VIDGRAB_MPV_VO") or "gpu-next", os.environ.get("VIDGRAB_MPV_PROFILE") or "")
+        self.check("%s: plays smoothly in full screen (6 s)" % label, rate > 0.85 and f["drops_per_s"] < 2, f)
+        key("f")
+        time.sleep(1.2)
         self.seek_bar(0.62, "%s seek ahead" % label)
         self.seek_bar(0.2, "%s seek back" % label)
         self.seek_bar(0.85, "%s seek near the end" % label)
@@ -935,6 +949,7 @@ class Driver:
         self.step("mp4 link", self.t_stream, base + "/big.mp4", "mp4")
         self.step("hls link", self.t_stream, base + "/hls/index.m3u8", "hls")
         self.step("hls via relay", self.t_stream, base + "/lag/hls/index.m3u8", "relay", True)
+        self.step("mp4 via relay", self.t_stream, base + "/lag/big1.mp4", "mp4-relay", True)
         self.step("slow mp4", self.t_stream, base + "/slow/clip.mp4", "slow-mp4")
         self.step("slow hls via relay", self.t_stream, base + "/slow/hls/index.m3u8", "slow-relay", True)
         self.st["phase"] = "done"

@@ -178,8 +178,13 @@ class Player:
     def __init__(self, wid: int, on_event):
         mpv = load()
         self._mpv = mpv
+        vo, extra = "gpu-next", {}
+        if os.environ.get("VIDGRAB_AUDIT") == "1":       # audit runs compare renderers
+            vo = os.environ.get("VIDGRAB_MPV_VO") or vo
+            if os.environ.get("VIDGRAB_MPV_PROFILE"):
+                extra["profile"] = os.environ["VIDGRAB_MPV_PROFILE"]
         self.m = mpv.MPV(
-            wid=str(wid), vo="gpu-next", hwdec="auto-safe",
+            wid=str(wid), vo=vo, hwdec="auto-safe", **extra,
             input_default_bindings=False, input_vo_keyboard=False, osc=False,
             input_cursor_passthrough=True,          # clicks reach the Tk frame
             cursor_autohide="no",                   # the player panel hides it (fullscreen only)
