@@ -298,7 +298,9 @@ class PlayerControl:
 
     def _retry_through_relay(self):
         src = self.current
-        if src is None or id(src) in self.retried or self.state != "loading":
+        # a file on this computer has nothing to gain from the relay (it fetches web addresses):
+        # trying it left a broken file on a black "loading" screen with no message
+        if src is None or src.get("local") or id(src) in self.retried or self.state != "loading":
             return False
         self.retried.add(id(src))
         src["relay"] = True
@@ -1916,7 +1918,16 @@ def _webview_ok():
 
 def run():
     from .ui import _setup_logging
+    from . import crashlog
     _setup_logging()
+    crashlog.start(APP_VERSION)      # a run that closes by itself leaves a reason in app.log
+    try:
+        _run_window()
+    finally:
+        crashlog.stop()
+
+
+def _run_window():
     if os.environ.get("VIDGRAB_SMOKE"):
         # CI smoke run: if the tour has not finished after 120 s, write where every thread is
         # (logs\\smoke-stacks.txt), so a start that hangs can be told apart from a slow one.

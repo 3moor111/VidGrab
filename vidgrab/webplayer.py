@@ -43,6 +43,9 @@ class NativeVideo:
         self.hwnd = None
         self.player: player.Player | None = None
         self._lock = threading.Lock()
+        # one player only: two page calls at once (a double click, Play while a preview opens)
+        # each made their own libmpv on the same panel, and the loser kept running unseen
+        self._player_lock = threading.Lock()
         self._rect = (0, 0, 1, 1)
         self._shown = False
         self._holes = ()
@@ -154,15 +157,18 @@ class NativeVideo:
     def ensure_player(self) -> player.Player | None:
         if self.player is not None:
             return self.player
-        if not self._ensure_panel():
-            return None
-        try:
-            self.player = player.Player(self.hwnd, lambda name: self.on_event(name, None))
-        except Exception:
-            log.exception("libmpv could not start; preview is off")
-            self._failed = True
-            return None
-        return self.player
+        with self._player_lock:
+            if self.player is not None:
+                return self.player
+            if not self._ensure_panel():
+                return None
+            try:
+                self.player = player.Player(self.hwnd, lambda name: self.on_event(name, None))
+            except Exception:
+                log.exception("libmpv could not start; preview is off")
+                self._failed = True
+                return None
+            return self.player
 
     def snapshot(self, width=960) -> str:
         """The current frame as a JPEG data URL (or "" when there is none), for the page to
