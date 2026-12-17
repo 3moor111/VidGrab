@@ -1915,6 +1915,16 @@ const VG = (() => {
       r.ok = r.engine === "web" && r.rate > 0.85 && r.seeks.every(s => s.ok) && r.full_plays && r.back_in_card;
       return r;
     }
+    if (B.smoke_fallback) {
+      const f = out.fallback = {};
+      await step("fallback-open", async () => { await playFile(B.smoke_fallback); }, 300);
+      for (let i = 0; i < 60 && state.player.state !== "playing" && state.player.state !== "error"; i++) await wait(250);
+      f.state = state.player.state; f.engine = state.player.engine;
+      const p0 = state.player.pos; await wait(2000); f.advanced = +(state.player.pos - p0).toFixed(2);
+      cmd("seek", 8); await wait(1500); f.after_seek = +state.player.pos.toFixed(2);
+      f.ok = f.state === "playing" && f.engine === "mpv" && f.advanced > 1.2 && f.after_seek > 8.5;
+      await step("fallback-close", () => leaveTheater(), 600);
+    }
     if (B.smoke_streams && B.smoke_streams.length) {
       out.streams = [];
       for (const u of B.smoke_streams) { await step("stream-" + out.streams.length, async () => { out.streams.push(await streamCheck(u)); }, 300); }

@@ -696,6 +696,8 @@ class Api:
             "smoke_video": os.environ.get("VIDGRAB_SMOKE_VIDEO") or "",
             # links (local test servers in CI) the smoke run pastes and watches as previews
             "smoke_streams": (os.environ.get("VIDGRAB_SMOKE_STREAMS") or "").split(),
+            # a file the page's player can't decode (HEVC): it must still play, in mpv
+            "smoke_fallback": os.environ.get("VIDGRAB_SMOKE_FALLBACK") or "",
         }
 
     def ready(self):
