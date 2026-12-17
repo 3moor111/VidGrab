@@ -1600,6 +1600,7 @@ const VG = (() => {
     show("download");
     document.fonts.ready.then(() => { moveTabLine(); $$(".toggle").forEach(x => x.querySelector("button.on") && x.querySelector("button.on").offsetWidth); });
     window.addEventListener("resize", () => { moveTabLine(); if (state.player.where === "inline" && state.player.open) sizeInline(); });
+    if (B.audit) window.VGT = { show, playFile, openLibrary, closeLibrary, state, menu, welcome, whatsNew };   // CI audit run only
     requestAnimationFrame(() => requestAnimationFrame(() => {
       document.body.classList.remove("booting"); document.body.classList.add("ready");
       call("ready");
