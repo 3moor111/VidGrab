@@ -1682,6 +1682,8 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.6", "preview", "A cleaner player", "The buttons now sit over the video and step aside while you watch. Click the video to pause or play."],
+    ["0.2.6", "library", "A tidier list", "Each download has its own x to remove it, Clear list empties the list, and your downloads show next to a playing preview."],
     ["0.2.5", "preview", "A new, smoother player", "Videos now play in the window's own player: smooth at 1080p, quick to jump around in, and steady in full screen."],
     ["0.2.5", "library", "Downloads while you watch", "The Downloads button under a playing preview takes you down to your downloads, and Back to the video brings you up again."],
     ["0.2.4", "library", "Nothing skipped, nothing stale", "A video with the same name as one you have is saved as a new copy, and the library notices files you moved or deleted."],

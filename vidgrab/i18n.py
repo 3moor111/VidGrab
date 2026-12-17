@@ -777,6 +777,14 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'A cleaner player':
+        'مشغّل أوضح',
+    'The buttons now sit over the video and step aside while you watch. Click the video to pause or play.':
+        'الأزرار الآن فوق الفيديو وتختفي وأنت تشاهد. انقر الفيديو لإيقافه أو تشغيله.',
+    'A tidier list':
+        'قائمة أكثر ترتيبًا',
+    'Each download has its own x to remove it, Clear list empties the list, and your downloads show next to a playing preview.':
+        'لكل تنزيل زر × لإزالته، وزر مسح القائمة يفرغها كلها، وتظهر تنزيلاتك بجانب المعاينة وهي تعمل.',
     'A new, smoother player':
         'مشغّل جديد أكثر سلاسة',
     "Videos now play in the window's own player: smooth at 1080p, quick to jump around in, and steady in full screen.":
