@@ -238,6 +238,7 @@ class PlayerControl:
         self.audio_ids: dict = {}
         self._pos_seen, self._pos_at = None, 0.0
         self._ticking = False
+        self.engine = "mpv"               # "web": the page's own <video> plays it (open_web)
 
     # --------------------------------------------------------------- set up
     def attach(self, window):
@@ -267,17 +268,105 @@ class PlayerControl:
         self.srcs = list(srcs)
         if not self.srcs:
             return False
+        self.engine = "mpv"
         self.idx = player.default_source(self.srcs) if not local_path else 0
         self.retried = set()
-        self.audio_ids = {}
         self._refresh_subs(local_path)
+        self._prep(p, local_path)
+        self._open(self.srcs[self.idx], 0.0)
+        return True
+
+    def _prep(self, p, local):
+        self.audio_ids = {}
         p.set("speed", float(self._setting("player_speed", 1.0)))
         p.set("video-aspect-override", self._setting("player_fit", "-1"))
         p.set("volume", float(self._setting("player_volume", 100)))
-        if local_path:
+        p.set("mute", False)
+        if local:
             p.set("sub-auto", "no")         # the picker starts at Off
-        self._open(self.srcs[self.idx], 0.0)
+
+    # --------------------------------------------------------------- the window's own player
+    # The page plays the video in its own <video> (player.web_plan); Python hands it the
+    # addresses, keeps the settings and the subtitles, and takes over with mpv when the page
+    # says the video won't start there (fallback).
+    def open_web(self, srcs, local_path=None):
+        srcs = list(srcs)
+        if not srcs:
+            return None
+        idx = 0 if local_path else player.default_source(srcs)
+        ok = player.web_file_ok(local_path) if local_path else player.web_ok(srcs[idx])
+        if not ok:
+            return None
+        if self.engine == "mpv" and self.state != "idle":
+            self.stop()
+        self.srcs, self.idx, self.retried = srcs, idx, set()
+        self.engine, self.state, self.local_path = "web", "web", local_path
+        self.current, self.current_start = srcs[idx], 0.0
+        self._refresh_subs(local_path)
+        d = self.describe()
+        d.update(engine="web", web=player.web_plan(srcs[idx]))
+        return d
+
+    def web_quality(self, i):
+        """The page's quality menu: where that quality plays, or None when only mpv can."""
+        i = int(i)
+        if self.engine != "web" or not 0 <= i < len(self.srcs):
+            return None
+        self.idx = i
+        self.current = self.srcs[i]
+        if not player.web_ok(self.current):
+            return None
+        return player.web_plan(self.current)
+
+    def web_retry(self):
+        """The page's video didn't start: once more through the relay as a browser (file hosts
+        that refuse anything else), else None and the page asks for mpv."""
+        src = self.current
+        if self.engine != "web" or src is None or src.get("local") or id(src) in self.retried:
+            return None
+        if src.get("relay") or src["video"].get("mega_key") or src["video"].get("abyss_base"):
+            return None
+        self.retried.add(id(src))
+        src["relay"] = True
+        log.info("player: %s didn't start in the window's player; trying it through the relay", src.get("label"))
+        return player.web_plan(src)
+
+    def fallback(self, pos=0.0, paused=False):
+        """The window's player couldn't play it: mpv takes over at the same place."""
+        if self.engine != "web" or self.current is None:
+            return None
+        p = self._player()
+        if p is None:
+            return None
+        log.info("player: %s plays in mpv instead of the window's player", self.current.get("label"))
+        self.engine = "mpv"
+        self._prep(p, self.current.get("local"))
+        self._open(self.current, max(0.0, float(pos or 0)), bool(paused))
+        d = self.describe()
+        d["engine"] = "mpv"
+        return d
+
+    def remember(self, name, value):
+        """The page's player changed a setting the next video starts with."""
+        if name == "volume":
+            self.api._set("player_volume", round(max(0.0, min(100.0, float(value)))))
+        elif name == "speed" and float(value) in SPEEDS:
+            self.api._set("player_speed", float(value))
+        elif name == "fit" and value in dict((v, k) for k, v in FITS):
+            self.api._set("player_fit", value)
         return True
+
+    def web_sub(self, name):
+        """A subtitle file next to the video, as WebVTT for the page's <track> ("" = Off)."""
+        path = self.sub_files.get(name)
+        if not path:
+            return ""
+        try:
+            with open(path, "rb") as f:
+                return subtitles.to_vtt(subtitles.parse(f.read()))
+        except (OSError, ValueError):
+            log.warning("player: subtitle %s couldn't be read", path, exc_info=True)
+            return ""
 
     def _open(self, src, start, paused=False):
         self.state = "loading"
@@ -372,7 +461,10 @@ class PlayerControl:
         return {"state": self.state, "pos": pos, "dur": p.get("duration"),
                 "cache": p.get("demuxer_cache_time", 0.0) or 0.0, "paused": paused,
                 "eof": bool(p.get("eof_reached", False)),
-                "buffering": bool(p.get("paused_for_cache", False)) and self.state == "playing",
+                # after a seek mpv waits for the new part without "paused for cache": show the
+                # spinner then too, not a still picture that looks stuck
+                "buffering": bool(p.get("paused_for_cache", False) or (p.get("seeking", False) and not paused))
+                             and self.state == "playing",
                 "stalled": stalled, "volume": p.get("volume", 100), "mute": bool(p.get("mute", False)),
                 "speed": p.get("speed", 1.0), "index": self.idx, "at": time.time()}
 
@@ -383,7 +475,8 @@ class PlayerControl:
 
         def tick():
             try:
-                while self.state != "idle" and self.video is not None and self.video.player is not None:
+                while self.state != "idle" and self.engine == "mpv" and self.video is not None \
+                        and self.video.player is not None:
                     self.api.pump.latest("player", self._clock())
                     time.sleep(0.25)
             finally:
@@ -448,6 +541,7 @@ class PlayerControl:
 
     def stop(self):
         self.state = "idle"
+        self.current = None
         if self.video is not None and self.video.player is not None:
             self.video.player.stop()
             self.video.place(0, 0, 1, 1, False)
@@ -600,6 +694,10 @@ class Api:
             # VIDGRAB_SMOKE=1: the page tours itself, reports, and the app quits (Windows CI)
             "smoke": bool(os.environ.get("VIDGRAB_SMOKE")),
             "smoke_video": os.environ.get("VIDGRAB_SMOKE_VIDEO") or "",
+            # links (local test servers in CI) the smoke run pastes and watches as previews
+            "smoke_streams": (os.environ.get("VIDGRAB_SMOKE_STREAMS") or "").split(),
+            # a file the page's player can't decode (HEVC): it must still play, in mpv
+            "smoke_fallback": os.environ.get("VIDGRAB_SMOKE_FALLBACK") or "",
         }
 
     def ready(self):
@@ -869,10 +967,13 @@ class Api:
             srcs = []
             note = ""
             try:
-                if not info.get("is_playlist") and player.available():
+                if not info.get("is_playlist"):
                     full = engine.cached_info(url, settings)
                     srcs = player.sources(full) if full else []
-                    if extractors.match(url) or any(s["video"].get("protocol") in ("mega", "abyss") for s in srcs):
+                    # a file host's player found inside another page: its stream is signed for a
+                    # browser when the page had to be opened as one, and only the relay asks so
+                    if (extractors.match(url) or full.get("impersonate")
+                            or any(s["video"].get("protocol") in ("mega", "abyss") for s in srcs)):
                         for s in srcs:
                             s["relay"] = True
                     if srcs and player.drm_locked(srcs[player.default_source(srcs)]):
@@ -887,7 +988,8 @@ class Api:
             self._audio_opts = info.get("audio_options") or []
             self._play_srcs = srcs
             self.pump.emit("preview", dict(self._preview_text(info, note), token=token, ok=True,
-                                           playable=bool(srcs) and self.playerctl.available(),
+                                           playable=bool(srcs) and (player.web_ok(srcs[player.default_source(srcs)])
+                                                                    or self.playerctl.available()),
                                            title=info.get("title") or url,
                                            name=engine.clean_filename(info.get("title") or ""),
                                            qualities=self.qualities()))
@@ -990,27 +1092,53 @@ class Api:
 
     # =========================================================== the player
     def player_open(self):
-        """Watch preview: start the checked link's sources."""
+        """Watch preview: start the checked link's sources, in the window's own player when it
+        can take them, else in mpv."""
         srcs = self._play_srcs
         if not srcs:
             return None
+        d = self.playerctl.open_web(srcs)
+        if d:
+            return d
         if not self.playerctl.open_sources(srcs):
             return None
-        return self.playerctl.describe()
+        d = self.playerctl.describe()
+        d["engine"] = "mpv"
+        return d
 
     def player_file(self, path):
         """A file on this computer (library, Audio Lab) in VidGrab's own player."""
         if not path or not os.path.isfile(path):
             return None
-        if not self.playerctl.available() or not self.playerctl.open_sources([player.local_src(path)], path):
-            try:
-                _open(path)
-            except OSError:
-                _reveal(path, os.path.dirname(path))
-            return None
-        d = self.playerctl.describe()
+        d = self.playerctl.open_web([player.local_src(path)], path)
+        if not d:
+            if not self.playerctl.available() or not self.playerctl.open_sources([player.local_src(path)], path):
+                try:
+                    _open(path)
+                except OSError:
+                    _reveal(path, os.path.dirname(path))
+                return None
+            d = self.playerctl.describe()
+            d["engine"] = "mpv"
         d["title"] = os.path.basename(path)
         return d
+
+    def player_web_quality(self, i):
+        return self.playerctl.web_quality(i)
+
+    def player_web_retry(self):
+        return self.playerctl.web_retry()
+
+    def player_fallback(self, pos=0.0, paused=False, why=""):
+        if why:
+            log.info("player: the window's player gave up: %s", str(why)[:300])
+        return self.playerctl.fallback(pos, paused)
+
+    def player_remember(self, name, value):
+        return self.playerctl.remember(name, value)
+
+    def player_web_sub(self, name):
+        return self.playerctl.web_sub(name)
 
     def player_rect(self, x, y, w, h, dpr, visible, holes=None):
         """Where the video goes, in the page's CSS pixels. holes: [x, y, w, h] boxes of the page

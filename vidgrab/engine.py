@@ -11,6 +11,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 
@@ -254,6 +255,20 @@ def worth_retrying(msg) -> bool:
     return dropped_connection(msg) or "impersonate targets are available" in str(msg)
 
 
+def refused_plain(msg) -> bool:
+    """The site answered "403 Forbidden" (a check on who is asking, not a missing file)."""
+    return bool(re.search(r"HTTP Error 403|403: Forbidden|\b403 Forbidden", str(msg)))
+
+
+def _host_of(url) -> str:
+    return (urllib.parse.urlsplit(url).hostname or "?") if url else "?"
+
+
+# Sites (by the link's host) that refused a plain request this session: their link check and
+# download go straight to browser impersonation instead of failing once first.
+_browser_hosts: set = set()
+
+
 _UNRESOLVED = re.compile(r"(?:Could not resolve host:?|Failed to resolve ['\"]?|Name or service not known.*?host ['\"]?)"
                          r"\s*([\w.-]+\.[a-z]{2,})", re.I)
 
@@ -377,6 +392,7 @@ class Job:
     thumb: str = ""          # the picture the site offered, so the library can cache it
     reencode: bool = False   # set after a failed remux: convert the video to H.264 instead
     gentle: bool = False     # set after the host sent bad data: one piece at a time, fresh files
+    browser: bool = False    # set after a "403 Forbidden" from a host not known to need it: ask as a browser
     net_retries: int = 0     # times tried again after the network dropped the connection
     downloaded: list = field(default_factory=list)   # files written so far, for a clean retry
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -644,6 +660,12 @@ class DownloadManager:
                 # They check the browser's TLS fingerprint on every video segment too.
                 from yt_dlp.networking.impersonate import ImpersonateTarget
                 opts["impersonate"] = ImpersonateTarget()
+        elif (job.browser or _host_of(job.url) in _browser_hosts) and _can_impersonate():
+            # A host VidGrab doesn't know by name refused the plain download (LuluStream's
+            # players on other domains): page and video are asked for again as a browser.
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+            opts["impersonate"] = ImpersonateTarget()
+            opts["concurrent_fragment_downloads"] = 2 if job.gentle else 3
         else:
             # Plain file links come down in 10 MB ranges: some CDNs (Bilibili's) refuse a request
             # for the whole file with "403 Forbidden", and others throttle it. Not yt-dlp's own
@@ -773,6 +795,21 @@ class DownloadManager:
                 job.filepath, job.percent = "", 0.0
                 job.detail = tr("The site sent damaged data. Downloading again, more slowly…")
                 self._emit(job)
+                return self._run(job)
+            if (not job.browser and not job.cancel_event.is_set() and refused_plain(msg)
+                    and not extractors.match(job.url) and _can_impersonate()):
+                # Some video servers answer only connections that look like a web browser. The
+                # preview gets through (it plays through the relay); the download asks again.
+                log.info("download: %s refused a plain request; trying again as a browser", _host_of(job.url))
+                job.browser = True
+                _browser_hosts.add(_host_of(job.url))
+                for path in {*job.downloaded}:
+                    _remove_quietly(path)
+                job.downloaded.clear()
+                job.filepath, job.percent = "", 0.0
+                job.detail = tr("The site refused the download. Trying again as a browser…")
+                self._emit(job)
+                logger.last_error = ""
                 return self._run(job)
             if (job.mode == "video" and not job.reencode and not job.cancel_event.is_set()
                     and ("Conversion failed" in msg or "Postprocessing" in msg)):
@@ -1107,10 +1144,10 @@ def probe(url: str, settings: dict) -> dict:
             opts["cookiefile"] = settings["cookie_file"]
         if find_ffmpeg():
             opts["ffmpeg_location"] = find_ffmpeg()
-        if extractors.match(url) and _can_impersonate():   # as the download does (build_options)
+        if (extractors.match(url) or _host_of(url) in _browser_hosts) and _can_impersonate():   # as the download does (build_options)
             from yt_dlp.networking.impersonate import ImpersonateTarget
             opts["impersonate"] = ImpersonateTarget()
-        for attempt in range(NET_RETRIES + 1):
+        for attempt in range(NET_RETRIES + 2):
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     extractors.register(ydl)
@@ -1134,8 +1171,16 @@ def probe(url: str, settings: dict) -> dict:
                                 pass
                 break
             except yt_dlp.utils.DownloadError as e:
+                if refused_plain(e) and "impersonate" not in opts and _can_impersonate():
+                    # the site answers only browser-like connections (Cloudflare's check, or a
+                    # file host behind another domain): ask again as a browser, and download so too
+                    from yt_dlp.networking.impersonate import ImpersonateTarget
+                    opts["impersonate"] = ImpersonateTarget()
+                    _browser_hosts.add(_host_of(url))
+                    log.info("link check: %s refused a plain request; asking as a browser", _host_of(url))
+                    continue
                 # the network dropped the connection: ask the site again
-                if attempt == NET_RETRIES or not worth_retrying(e):
+                if attempt >= NET_RETRIES or not worth_retrying(e):
                     raise
                 time.sleep(_backoff(attempt + 1))
         if info.get("_type") != "playlist" and (info.get("formats") or info.get("url")):

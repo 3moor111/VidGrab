@@ -39,8 +39,15 @@ jobs:
         include:
           - name: windows
             os: windows-latest
+            slug: Windows
           - name: android engine
             os: ubuntu-latest
+            slug: Linux
+          # The desktop engine (with curl_cffi, the pinned yt-dlp) from a Linux machine: some
+          # sites' bot checks stop GitHub's Windows machines but let this one through.
+          - name: desktop engine on linux
+            os: ubuntu-latest
+            slug: desktop-linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -102,6 +109,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && github.event.inputs.links == ''
         with:
-          name: site-results-${{ runner.os }}
+          name: site-results-${{ matrix.slug }}
           path: site-results.json
           retention-days: 14

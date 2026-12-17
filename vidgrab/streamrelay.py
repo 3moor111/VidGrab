@@ -203,6 +203,81 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):          # quiet
         pass
 
+    def end_headers(self):
+        # The window's own player reads playlists and pieces with fetch (hls.js) from a page
+        # opened from disk; without these the browser hands it nothing. The relay listens on
+        # 127.0.0.1 only and every route needs its random key, so "*" opens nothing new.
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _file(self, path):
+        """A file on this computer, with byte ranges (the window's player seeks with them)."""
+        import mimetypes
+        import os
+        try:
+            size = os.path.getsize(path)
+            f = open(path, "rb")
+        except OSError:
+            self.send_error(404)
+            return
+        try:
+            start, end = 0, size - 1
+            rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if rng and (rng.group(1) or rng.group(2)):
+                if rng.group(1):
+                    start = int(rng.group(1))
+                    end = min(int(rng.group(2)), size - 1) if rng.group(2) else size - 1
+                else:                                   # the last N bytes
+                    start = max(0, size - int(rng.group(2)))
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            else:
+                self.send_response(200)
+            ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            if path.lower().endswith((".mkv", ".mka")):
+                ctype = "video/x-matroska"
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(256 * 1024, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+        except (ConnectionError, OSError):
+            self.close_connection = True     # the player hung up (it seeks with new requests)
+        finally:
+            f.close()
+
+    def do_HEAD(self):
+        mf = re.match(r"/f/([A-Za-z0-9_-]+)$", self.path)
+        route = _routes.get("f:" + mf.group(1)) if mf else None
+        if route is None:
+            self.send_error(404)
+            return
+        self._file(route["path"])
+
     def _mega(self, src):
         """Play an encrypted MEGA file: fetch the asked byte range, decrypt it, pass it on."""
         from . import mega
@@ -373,6 +448,14 @@ class _Handler(BaseHTTPRequestHandler):
             r.close()
 
     def do_GET(self):
+        mf = re.match(r"/f/([A-Za-z0-9_-]+)$", self.path)
+        if mf:
+            route = _routes.get("f:" + mf.group(1))
+            if route is None:
+                self.send_error(404)
+            else:
+                self._file(route["path"])
+            return
         mp = re.match(r"/p/([A-Za-z0-9_-]+)$", self.path)
         if mp:
             route = _routes.get("p:" + mp.group(1))
@@ -424,7 +507,7 @@ class _Handler(BaseHTTPRequestHandler):
         playlist_path = urllib.parse.urlsplit(url).path.endswith(".m3u8")
         if self.headers.get("Range") and not playlist_path:   # playlists are always fetched whole
             req["Range"] = self.headers["Range"]
-        session = _take_session()
+        session = _PlainSession() if route.get("plain") else _take_session()
         try:
             r = session.get(url, headers=req, stream=True, timeout=25, allow_redirects=True)
         except Exception:
@@ -490,11 +573,17 @@ def _ensure():
             threading.Thread(target=_server.serve_forever, daemon=True, name="stream-relay").start()
 
 
-def wrap(url: str, headers: dict, extra: str = "") -> str:
+def wrap(url: str, headers: dict, extra: str = "", plain: bool = False) -> str:
     """A 127.0.0.1 URL that plays `url` through the relay with the given request headers.
-    extra: query parameters every piece of an HLS stream needs (see _with_query)."""
+    extra: query parameters every piece of an HLS stream needs (see _with_query).
+    plain: ask with Python's own HTTP and every header the site gave (its User-Agent too), the
+    way mpv asked for an ordinary stream; the window's own player can't send those headers."""
     _ensure()
     key = secrets.token_urlsafe(8)
+    if plain:
+        h = {k: v for k, v in (headers or {}).items() if k.lower() not in ("accept-encoding", "range", "host")}
+        _store(key, {"headers": h, "hosts": set(), "extra": extra or "", "plain": True})
+        return _relay_url(key, url)
     # Only who-is-asking headers. curl_cffi sends Chrome's own User-Agent, Accept and Sec-Fetch-*
     # to match its TLS; adding yt-dlp's page-visit ones (Accept: text/html, Sec-Fetch-Mode:
     # navigate) on top makes LuluStream's video server answer 403.
@@ -544,3 +633,11 @@ def wrap_transcode(url: str, headers: dict, audio_url: str | None = None) -> str
     key = secrets.token_urlsafe(8)
     _store("t:" + key, {"url": src, "headers": {}, "audio": audio})
     return f"http://127.0.0.1:{_server.server_address[1]}/t/{key}"
+
+
+def wrap_file(path: str) -> str:
+    """A 127.0.0.1 URL serving a file on this computer to the window's own player."""
+    _ensure()
+    key = secrets.token_urlsafe(8)
+    _store("f:" + key, {"path": path})
+    return f"http://127.0.0.1:{_server.server_address[1]}/f/{key}"
