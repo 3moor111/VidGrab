@@ -582,7 +582,6 @@ class Driver:
         self.step("library", self.t_library)
         self.area = "player"
         self.step("player", self.t_player)
-        self.step("player stress", self.t_player_stress)
         self.step("player bad file", self.t_player_bad)
         self.area = "library"
         self.step("library delete and again", self.t_library_delete)
@@ -1173,11 +1172,15 @@ class Driver:
         if not it:
             return
         for i in range(25):
+            log.info("audit stress %d: Play", i)
             self.click(self.js("AU.libBtn(%s,'Play')" % json.dumps(it["id"])), name="library Play", settle=0.15 + (i % 4) * 0.2)
             if i % 3 == 0:
+                log.info("audit stress %d: space", i)
                 key("space")
             if i % 5 == 0:
+                log.info("audit stress %d: full screen", i)
                 self.click("#pfull", settle=0.2) if self.js("AU.vis(document.querySelector('#pfull'))") else None
+            log.info("audit stress %d: close", i)
             if not (self.js("AU.vis(document.querySelector('#pclose'))") and self.click("#pclose", settle=0.1 + (i % 3) * 0.15)):
                 key("esc")
                 key("esc")
@@ -1631,6 +1634,11 @@ class Driver:
             self.check("memory after the soak", mem0 is None or mem1 - mem0 < 300, {"start_mb": mem0, "end_mb": mem1, "peak_mb": max(h["priv_mb"] for h in self.health)}, warn=True)
             gdi = [h["gdi"] for h in self.health]
             self.check("drawing handles stay level", max(gdi) < 2000, {"first": gdi[0], "last": gdi[-1], "max": max(gdi)}, warn=True)
+        # quick open/close of a video crashed the app in earlier runs: it goes last, so every
+        # other feature gets its turn first
+        self.area = "player"
+        self.recover()
+        self.step("player stress", self.t_player_stress)
         # last: quit with downloads running, the way a person does
         self.area = "closing"
         self.recover()
