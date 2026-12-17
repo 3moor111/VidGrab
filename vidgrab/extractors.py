@@ -199,6 +199,10 @@ class LuluStreamIE(_ScannerMixin, InfoExtractor):
             info["formats"][0].setdefault("width", int(w))
             info["formats"][0].setdefault("height", int(h))
             info["formats"][0]["filesize_approx"] = int(float(num) * 1024 ** "KMG".index(unit) * 1024)
+        # Its video servers answer only browser-like connections. A LuluStream player inside
+        # another site's page is downloaded under that page's link, which VidGrab doesn't know
+        # as a file host: the result itself says to download as a browser.
+        info["impersonate"] = True
         return info
 
 
