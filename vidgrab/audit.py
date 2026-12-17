@@ -16,7 +16,6 @@ The tour runs in phases (state.json), because switching the language restarts th
 from __future__ import annotations
 
 import ctypes
-import faulthandler
 import json
 import logging
 import os
@@ -49,7 +48,11 @@ def install_crash_capture():
     DIR = os.path.join(config.app_data_dir(), "audit")
     os.makedirs(os.path.join(DIR, "shots"), exist_ok=True)
     _crash_file = open(os.path.join(DIR, "crash-%d.txt" % os.getpid()), "w", buffering=1)
-    faulthandler.enable(_crash_file, all_threads=True)
+    # No faulthandler.enable() here: on Windows it also fires on the exceptions libmpv's Lua
+    # scripts raise and catch themselves, then walks every Python thread from mpv's thread
+    # without the interpreter lock, and that walk itself crashed the app (runs 2-4, all three
+    # dumps: python312!PyUnstable_InterpreterFrame_GetLine under Py_DumpTracebackThreads on
+    # the "lua/stats" thread). A real crash is caught by Windows' own dump instead.
 
     def thread_hook(a):
         text = "".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback))
