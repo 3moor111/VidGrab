@@ -249,6 +249,8 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 260ms; }
 .poster img.on { opacity: 1; }
 .stub.loading .poster img, .stub.error .poster img { opacity: 0; visibility: hidden; transition: none; }
+/* spinner and play button share the middle cell: as two grid rows they sat at the top and the bottom */
+.poster > .spinner, .poster > .playbadge { grid-area: 1 / 1; }
 .poster .spinner { position: relative; opacity: 0; transition: opacity 200ms; }
 .stub.loading .poster .spinner { opacity: 1; }
 .playbadge { position: relative; width: 42px; height: 42px; border-radius: 50%; background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity 200ms, transform 260ms var(--ease-out); }
@@ -357,6 +359,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .stage img.on { opacity: 1; }
 .stagemsg { position: relative; max-width: 80%; text-align: center; font-size: 15px; color: var(--board-text); background: rgba(11,12,14,.7); padding: 8px 14px; border-radius: var(--r-ctl); opacity: 0; transition: opacity 200ms; }
 .stagemsg.on { opacity: 1; }
+.stage > .stagemsg, .stage > #stagespin { grid-area: 1 / 1; }   /* both in the middle, not one above the other */
 #stagespin { position: relative; opacity: 0; transition: opacity 200ms; }
 #stagespin.on { opacity: 1; }
 .chrome { flex: none; background: var(--chrome); padding: 4px 10px 8px; }
