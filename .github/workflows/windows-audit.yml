@@ -18,7 +18,7 @@ on:
         description: "Minutes of random use at the end"
         default: "6"
   push:
-    branches: [app-audit]
+    branches: [app-audit, verify-dec17]
 
 permissions:
   contents: read

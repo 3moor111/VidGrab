@@ -631,11 +631,11 @@ class Driver:
         gone = self.wait("!(AU.sheet() || []).includes('welcome')", 3)
         self.check("welcome closes after its last step", gone)
         if self.js("AU.sheet()"):
-            self.check("nothing else pops up after the welcome", False, self.js("AU.sheet()"), warn=True)
+            self.check("nothing else pops up after the welcome", False, self.js("AU.sheet()"))
             self.shot("after-welcome")
             self.sheet_away()
         self.check("link box has the focus after the welcome", self.js("document.activeElement && document.activeElement.id") == "link",
-                   self.js("document.activeElement && document.activeElement.id"), warn=True)
+                   self.js("document.activeElement && document.activeElement.id"))
         self.check("settings saved: welcomed", self.api.settings.get("welcomed") is True)
         self.check("welcome took a sensible time", time.time() - t0 < 30, round(time.time() - t0, 1))
 
@@ -781,6 +781,9 @@ class Driver:
             self.shot("preview-playing")
             self.click("#watch", settle=0.8)
             self.check("Hide preview stops it", not self.js("VGT.state.player.open"))
+            time.sleep(2.5)
+            self.check("Hide preview stays hidden (it doesn't open again)", not self.js("VGT.state.player.open"),
+                       self.js("VGT.state.player.state"))
         # the quality menu
         if self.click("#quality", name="quality menu"):
             items = self.js("AU.btns('#menu')")
@@ -858,7 +861,7 @@ class Driver:
         if not r2:
             return
         word = "Resume" if "Resume" in r2["acts"] else ("Retry" if "Retry" in r2["acts"] else None)
-        self.check("a stopped download offers Resume", word == "Resume", r2["acts"], warn=True)
+        self.check("a stopped download offers Resume", word == "Resume", r2["acts"])
         if word:
             pct = r2["percent"]
             self.click(self.js("AU.rowBtn(%s,%s)" % (json.dumps(r["id"]), json.dumps(word))), name="row " + word)
@@ -1214,7 +1217,8 @@ class Driver:
             return
         self.js("VGT.playFile(%s); true" % json.dumps(bad))
         st = self.wait("VGT.state.player.state === 'error' || !VGT.state.player.open", 20)
-        self.check("a broken video says it can't play (no crash)", self.P("state") == "error" or not self.P("open"), {"state": self.P("state"), "msg": self.js("AU.text('#stagemsg')")})
+        self.check("a broken video says it can't play (no crash)", self.P("state") == "error" and "can't be played" in (self.js("AU.text('#stagemsg')") or ""),
+                   {"state": self.P("state"), "msg": self.js("AU.text('#stagemsg')")})
         self.shot("broken-video")
         self.close_player()
         self.check("window answers after a broken video", self.js("1+1") == 2)
@@ -1673,6 +1677,12 @@ class Driver:
         self.click('.tab[data-view="download"]', settle=0.4)
         self.set_link(base + "/slow/big.mp4?last=1")
         self.click("#download", settle=2)
+        try:
+            with open(os.path.join(config.app_data_dir(), "logs", "app.log"), encoding="utf-8", errors="replace") as f:
+                bad = [ln.strip() for ln in f if "could not save settings" in ln]
+        except OSError:
+            bad = []
+        self.check("settings always saved (no failed save in app.log)", not bad, bad[-3:])
         self.st["phase"] = "done"
         self.finish()
         self.ui(lambda: self.form().Close())
