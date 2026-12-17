@@ -98,6 +98,10 @@ jobs:
             done
           done
           true
+      - name: How the sent links answer (status codes only)
+        if: github.event.inputs.links != '' && runner.os == 'Linux'
+        continue-on-error: true
+        run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/lulu-diag.py
       - name: Check the links that were sent
         if: github.event.inputs.links != ''
         run: VG_PRIVATE_LINKS="$(jq -r .inputs.links "$GITHUB_EVENT_PATH")" python tools/site-check.py --private --detail
