@@ -875,7 +875,10 @@ class Api:
                 if not info.get("is_playlist") and player.available():
                     full = engine.cached_info(url, settings)
                     srcs = player.sources(full) if full else []
-                    if extractors.match(url) or any(s["video"].get("protocol") in ("mega", "abyss") for s in srcs):
+                    # a file host's player found inside another page: its stream is signed for a
+                    # browser when the page had to be opened as one, and only the relay asks so
+                    if (extractors.match(url) or full.get("impersonate")
+                            or any(s["video"].get("protocol") in ("mega", "abyss") for s in srcs)):
                         for s in srcs:
                             s["relay"] = True
                     if srcs and player.drm_locked(srcs[player.default_source(srcs)]):
