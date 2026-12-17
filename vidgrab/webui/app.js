@@ -409,7 +409,7 @@ const VG = (() => {
     call("qualities").then(setQualities);
     $("#changedir").addEventListener("click", () => call("choose_dir").then(d => { if (d) setDir(d); }));
     $("#opendir").addEventListener("click", () => call("open_dir"));
-    $("#clearfin").addEventListener("click", () => call("clear_finished"));
+    $("#clearfin").addEventListener("click", () => call("clear_board"));
     $("#openlib").addEventListener("click", openLibrary);
     // #watch's click is set once in initPlayer (it hides the preview too): a second handler here
     // made one click open the player twice at the same moment, and Hide preview reopen it
@@ -455,15 +455,15 @@ const VG = (() => {
   function rowActions(r, cat) {
     const out = [];
     if (cat === "active" || cat === "wait") out.push(["Cancel", () => call("cancel", r.id)]);
-    else if (cat === "paused") out.push(["Resume", () => call("resume", r.id)], ["Remove", () => removeRow(r.id)]);
+    else if (cat === "paused") out.push(["Resume", () => call("resume", r.id)]);
     else if (cat === "done") {
       if (r.path && r.exists) out.push(["Play", () => call("play_path", r.path)], ["Show in folder", () => call("reveal_row", r.id)]);
-      else if (r.path) out.push(["Download again", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
+      else if (r.path) out.push(["Download again", () => call("retry", r.id)]);
       else out.push(["Show in folder", () => call("reveal_row", r.id)]);
     } else if (r.status === "cancelled" && r.percent > 0) {
       // a stopped download keeps what it had: it carries on from there, so say Resume
-      out.push(["Resume", () => call("resume", r.id)], ["Remove", () => removeRow(r.id)]);
-    } else out.push(["Retry", () => call("retry", r.id)], ["Remove", () => removeRow(r.id)]);
+      out.push(["Resume", () => call("resume", r.id)]);
+    } else out.push(["Retry", () => call("retry", r.id)]);
     return out;
   }
   function removeRow(id) { call("remove", id); }
@@ -471,7 +471,9 @@ const VG = (() => {
     let rec = state.rows.get(r.id);
     if (!rec) {
       const e = el("div", "row"); e.dataset.id = r.id;
-      e.innerHTML = '<span class="no"><b></b></span><div class="ti"><div class="t1"><span class="tt"></span><span class="item"></span></div><div class="t2"></div><div class="bar"><i></i></div></div><span class="st"></span><span class="sz"></span><div class="acts"></div>';
+      e.innerHTML = '<span class="no"><b></b></span><div class="ti"><div class="t1"><span class="tt"></span><span class="item"></span></div><div class="t2"></div><div class="bar"><i></i></div></div><span class="st"></span><span class="sz"></span><div class="acts"></div><span class="rmcell"><button class="rm"><svg><use href="#i-x"/></svg></button></span>';
+      const rm = e.querySelector(".rm"); rm.title = t("Remove from the list"); rm.setAttribute("aria-label", rm.title);
+      rm.onclick = () => removeRow(r.id);
       e.addEventListener("pointerenter", () => e.classList.remove("lit"));
       rec = { e, cat: null, seq: r.seq, data: null };
       state.rows.set(r.id, rec);
@@ -493,6 +495,7 @@ const VG = (() => {
     e.querySelector(".sz").textContent = r.size || "—";
     e.classList.toggle("err", cat === "error");
     e.classList.toggle("active", cat === "active");
+    e.classList.toggle("busy", cat === "active" || cat === "wait");   // no x while it downloads: Cancel first
     if (cat === "active") e.querySelector(".bar i").style.transform = `scaleX(${Math.min(1, r.percent / 100)})`;
     const actKey = cat + (r.exists ? "1" : "0") + (r.path ? "p" : "");
     if (actKey !== rec.cat) {
@@ -510,12 +513,18 @@ const VG = (() => {
       if (cats[cat]) parts.push(t("{n} " + word, { n: cats[cat] }));
     $("#counts").textContent = parts.join("  ·  ");
     $("#board").classList.toggle("has", state.rows.size > 0);
+    mini.later();
   }
   function onJobs(list) { for (const r of list) drawRow(r, !state.rows.has(r.id)); updateCounts(); if (state.libOpen) libRefreshSoon(); }
   function onRowRemoved(id) {
     const rec = state.rows.get(id); if (!rec) return;
     state.rows.delete(id);
-    if (state.still) rec.e.remove(); else { rec.e.classList.add("out"); rec.e.addEventListener("animationend", () => rec.e.remove(), { once: true }); }
+    // Rows that came back from the last run carry animation:none (no entrance); clear it, or the
+    // leaving animation never runs, animationend never comes and the row stays on screen.
+    // The timer is the backstop for any other reason the animation doesn't run.
+    const gone = () => { clearTimeout(rec.e._out); rec.e.remove(); };
+    if (state.still) gone();
+    else { rec.e.style.animation = ""; rec.e.classList.add("out"); rec.e.addEventListener("animationend", gone, { once: true }); rec.e._out = setTimeout(gone, 600); }
     updateCounts();
     if (state.libOpen) libRefreshSoon();
   }
@@ -910,6 +919,8 @@ const VG = (() => {
   function useMpv(d) {
     const P = state.player;
     P.engine = "mpv"; P.state = "loading";
+    chromeLook();
+    if (P.where === "inline" && !P.theater) sizeInline();
     if (d.labels) { P.labels = d.labels; P.index = d.index; $("#pquality").textContent = d.labels.length > 1 ? d.labels[d.index] : ""; }
     $("#stagespin").classList.add("on"); stageMsg("");
     stage.reset(); stage.sync(true);
@@ -927,6 +938,8 @@ const VG = (() => {
   // only has to fit the window: never so tall that its control bar is cut off.
   const PW_MIN = 540;                     // the compact control bar fits from here
   function sizeInline() {
+    // the window's own player lays its controls over the picture; mpv's bar sits under it
+    const bar = state.player.engine === "web" ? 0 : 66;
     const wrap = $("#stub"), w = wrap.clientWidth - 24;
     let pw = Math.max(320, Math.min(Math.round(w * 0.62), 880));
     const pane = wrap.closest(".downpane");
@@ -934,9 +947,9 @@ const VG = (() => {
       // the whole player, control bar included, fits under the pass bar without scrolling
       const top = wrap.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
       const maxPh = pane.clientHeight - top - 24;
-      pw = Math.max(Math.min(PW_MIN, w), Math.min(pw, Math.floor((maxPh - 66) * 16 / 9)));
+      pw = Math.max(Math.min(PW_MIN, w), Math.min(pw, Math.floor((maxPh - bar) * 16 / 9)));
     }
-    const ph = Math.round(pw * 9 / 16) + 66;
+    const ph = Math.round(pw * 9 / 16) + bar;
     wrap.style.setProperty("--pw", pw + "px"); wrap.style.setProperty("--ph", ph + "px");
     wrap.classList.toggle("compact", pw < 660);
   }
@@ -950,6 +963,7 @@ const VG = (() => {
     function place() {
       raf = 0;
       const p = pane(), watching = state.player.open && state.player.where === "inline" && !state.player.theater;
+      mini.later();
       const scrolls = !!p && p.scrollHeight > p.clientHeight + 8;
       $("#todl").hidden = !watching || !scrolls;
       if (!watching || !scrolls) { btn.hidden = true; return; }
@@ -974,7 +988,32 @@ const VG = (() => {
       const over = $("#stub").getBoundingClientRect().bottom + 12 - p.getBoundingClientRect().bottom;
       if (over > 0) p.scrollTo({ top: p.scrollTop + over, behavior: state.still ? "auto" : "smooth" });
     }
-    return { later, reveal, top() { const p = pane(); if (p) p.scrollTo({ top: 0 }); } };
+    return { later, reveal, down: () => go(true), top() { const p = pane(); if (p) p.scrollTo({ top: 0 }); } };
+  })();
+  // The downloads in a short list beside a playing preview (newest first), so they are in
+  // sight while watching; a click on one goes down to the full board.
+  const mini = (() => {
+    let timer = 0;
+    function draw() {
+      timer = 0;
+      const box = $("#minidl"), watching = state.player.open && state.player.where === "inline" && !state.player.theater;
+      box.hidden = !watching;
+      if (!watching) return;
+      const list = Array.from(state.rows.values()).filter(x => x.data).sort((a, b) => b.seq - a.seq);
+      $("#minidln").textContent = list.length ? String(list.length) : "";
+      const host = $("#minidlrows"); host.textContent = "";
+      if (!list.length) { host.appendChild(el("div", "steel small", t("Nothing downloading yet."))); return; }
+      for (const { data: r } of list.slice(0, 30)) {
+        const [word, cat] = statusOf(r);
+        const row = el("div", "mrow"); row.dataset.id = r.id; row.title = r.title || r.url;
+        row.appendChild(el("span", "mt", r.title || r.url));
+        row.appendChild(el("span", "ms s-" + cat, word));
+        if (cat === "active") { const b = el("div", "mb"); const i = el("i"); i.style.transform = `scaleX(${Math.min(1, (r.percent || 0) / 100)})`; b.appendChild(i); row.appendChild(b); }
+        row.onclick = () => jump.down();
+        host.appendChild(row);
+      }
+    }
+    return { later() { if (!timer) timer = setTimeout(draw, 120); }, draw };
   })();
   let watchOpening = false;
   async function watchPreview() {
@@ -1063,6 +1102,7 @@ const VG = (() => {
   function render(c) {
     const p = state.player; if (!p.open) return;
     p.state = c.state;
+    chromeLook(c);
     if (c.state === "error") {
       $("#stagespin").classList.remove("on");
       stageMsg(p.file ? t("This file can't be played. It may be damaged or not a video.") : t("This video won't stream here. You can still download it."));
@@ -1123,6 +1163,10 @@ const VG = (() => {
     vol.addEventListener("pointerup", () => { volDrag = false; });
     vol.addEventListener("wheel", e => { e.preventDefault(); cmd("volume", Math.max(0, Math.min(100, Math.round(currentVol() + (e.deltaY < 0 ? 5 : -5))))); }, { passive: false });
     $("#pplay").onclick = () => cmd("toggle");
+    $("#bigplay").onclick = () => { flash("#i-play"); cmd("toggle"); };
+    for (const kind of ["pointermove", "pointerdown", "wheel"]) $("#player").addEventListener(kind, wake, { passive: true });
+    $("#player").addEventListener("pointerleave", () => { if (state.player.open && state.player.engine === "web" && !state.player.paused) { clearTimeout(idleTimer); idleTimer = setTimeout(goIdle, 600); } });
+    document.addEventListener("keydown", () => { if (state.player.open) wake(); });
     $("#pback").onclick = () => cmd("nudge", -10);
     $("#pfwd").onclick = () => cmd("nudge", 10);
     $("#pmute").onclick = () => cmd("mute");
@@ -1166,8 +1210,38 @@ const VG = (() => {
     else if (p.theater) leaveTheater(); else enterTheater(false);
   }
   function onPointer(kind) {
-    if (kind === "click") cmd("toggle");
+    if (kind === "click") { flash(state.player.paused ? "#i-play" : "#i-pause"); cmd("toggle"); }
     else if (kind === "dblclick") toggleFull();
+  }
+  // the play or pause sign that pops in the middle of the picture for a click on it
+  function flash(icon) {
+    const f = $("#flash"); if (state.still || state.player.engine !== "web") return;
+    f.querySelector("use").setAttribute("href", icon);
+    f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
+  }
+  // overlay: controls over the picture (the window's own player); paused: the big play button;
+  // idle: playing and the mouse hasn't moved for a while, so the controls step aside
+  let idleTimer = 0;
+  function chromeLook(c) {
+    const p = state.player, el = $("#player"), web = p.engine === "web";
+    el.classList.toggle("overlay", web);
+    const loading = !c || c.state === "loading" || c.buffering || c.state === "error";
+    el.classList.toggle("paused", web && !!c && !!c.paused && !loading);
+    if (!web || !c || c.paused || loading) { el.classList.remove("idle"); clearTimeout(idleTimer); idleTimer = 0; }
+    else if (!idleTimer && !el.classList.contains("idle")) idleTimer = setTimeout(goIdle, 2600);
+  }
+  function goIdle() {
+    idleTimer = 0;
+    const p = state.player, el = $("#player");
+    if (!p.open || p.engine !== "web" || p.paused) return;
+    // not while a menu of the player is open, a bar is being dragged or the mouse is on the controls
+    if ($("#menu").classList.contains("on") || $("#chrome").matches(":hover") || $("#seek").classList.contains("drag")) { idleTimer = setTimeout(goIdle, 1500); return; }
+    el.classList.add("idle");
+  }
+  function wake() {
+    const el = $("#player"); el.classList.remove("idle");
+    clearTimeout(idleTimer); idleTimer = 0;
+    if (state.player.open && state.player.engine === "web" && !state.player.paused) idleTimer = setTimeout(goIdle, 2600);
   }
 
   // ================================================================== AUDIO LAB
@@ -1608,6 +1682,8 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.6", "preview", "A cleaner player", "The buttons now sit over the video and step aside while you watch. Click the video to pause or play."],
+    ["0.2.6", "library", "A tidier list", "Each download has its own x to remove it, Clear list empties the list, and your downloads show next to a playing preview."],
     ["0.2.5", "preview", "A new, smoother player", "Videos now play in the window's own player: smooth at 1080p, quick to jump around in, and steady in full screen."],
     ["0.2.5", "library", "Downloads while you watch", "The Downloads button under a playing preview takes you down to your downloads, and Back to the video brings you up again."],
     ["0.2.4", "library", "Nothing skipped, nothing stale", "A video with the same name as one you have is saved as a new copy, and the library notices files you moved or deleted."],
@@ -1905,9 +1981,13 @@ const VG = (() => {
       for (const f of [0.7, 0.2, 0.5]) {
         await press("#seek", f); const s0 = performance.now(), want = f * P.dur;
         let ok = false;
-        for (let i = 0; i < 60; i++) { await wait(200); if (P.state === "playing" && Math.abs(P.pos - want) < 2.5 && !P.paused) { ok = true; break; } }
+        for (let i = 0; i < 60; i++) {
+          await wait(200);
+          if (P.state === "playing" && Math.abs(P.pos - want) < 2.5 && !P.paused) { ok = true; break; }
+        }
         const a = P.pos; await wait(1500);
-        r.seeks.push({ to: Math.round(want), ok: ok && P.pos > a + 0.8, ms: Math.round(performance.now() - s0) - 1500 });
+        const ms = Math.round(performance.now() - s0) - 1500;
+        r.seeks.push({ to: Math.round(want), ok: ok && P.pos > a + 0.8 && ms < 4000, ms });
       }
       await press("#pfull"); await wait(900);
       const f0 = P.pos; await wait(1500); r.full_plays = P.theater && P.pos > f0 + 0.8;
@@ -1953,6 +2033,8 @@ const VG = (() => {
     }
     if (B.smoke_video && out.library) out.player_load = await playCheck("load-player");
     rec = false;
+    try { await document.fonts.ready; } catch (e) { /* the list below still says each one's state */ }
+    out.fonts = [...document.fonts].map(f => ({ family: f.family.replace(/"/g, ""), weight: f.weight, status: f.status }));
     call("smoke_report", out);
   }
 

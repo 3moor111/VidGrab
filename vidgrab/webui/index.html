@@ -71,6 +71,7 @@
             <div class="stub-title" id="stubtitle"></div>
             <div class="stub-meta" id="stubmeta"></div>
             <div class="stub-details" id="stubdetails"></div>
+            <div class="minidl" id="minidl" hidden><div class="minidl-head"><span data-t="Your downloads">Your downloads</span><span class="minidl-n" id="minidln"></span></div><div class="minidl-rows" id="minidlrows"></div></div>
             <div class="stub-actions"><button class="btn" id="watch" data-t="Watch preview">Watch preview</button><button class="btn todl" id="todl" hidden><span data-t="Downloads">Downloads</span><svg class="jumpicon"><use href="#i-chev"/></svg></button></div>
           </div>
         </div>
@@ -86,11 +87,11 @@
         <span class="label" data-t="DEPARTURES">DEPARTURES</span>
         <span id="counts" class="steel small"></span>
         <span class="grow"></span>
-        <button class="textbtn" id="clearfin" data-t="Clear finished">Clear finished</button>
+        <button class="textbtn" id="clearfin" data-t="Clear list">Clear list</button>
         <button class="textbtn" id="openlib" data-t="Library">Library</button>
       </div>
       <div class="board" id="board">
-        <div class="cols"><span class="c-no" data-t="NO.">NO.</span><span class="c-title" data-t="TITLE">TITLE</span><span class="c-status" data-t="STATUS">STATUS</span><span class="c-size" data-t="SIZE">SIZE</span><span class="c-act" data-t="ACTIONS">ACTIONS</span></div>
+        <div class="cols"><span class="c-no" data-t="NO.">NO.</span><span class="c-title" data-t="TITLE">TITLE</span><span class="c-status" data-t="STATUS">STATUS</span><span class="c-size" data-t="SIZE">SIZE</span><span class="c-act" data-t="ACTIONS">ACTIONS</span><span></span></div>
         <div class="rows" id="rows"></div>
         <div class="empty" id="boardempty">
           <div class="empty-title" data-t="Nothing on the board yet">Nothing on the board yet</div>
@@ -190,7 +191,7 @@
 
 <!-- the player: one element, moved between the preview card and the full window -->
 <div class="player" id="player">
-  <div class="stage" id="stage"><video id="vid" playsinline preload="auto" disablepictureinpicture></video><audio id="vaud" preload="auto"></audio><img id="still" alt=""><div class="stagemsg" id="stagemsg"></div><div class="spinner" id="stagespin"></div></div>
+  <div class="stage" id="stage"><video id="vid" playsinline preload="auto" disablepictureinpicture></video><audio id="vaud" preload="auto"></audio><img id="still" alt=""><div class="stagemsg" id="stagemsg"></div><div class="spinner" id="stagespin"></div><button class="bigplay" id="bigplay" aria-label="Play"><svg><use href="#i-play"/></svg></button><div class="flash" id="flash"><svg><use href="#i-play"/></svg></div></div>
   <div class="chrome" id="chrome">
     <div class="seek" id="seek"><div class="track"><i class="buf"></i><i class="played"></i></div><span class="knob"></span><span class="tip" id="seektip"></span></div>
     <div class="ctl">
@@ -231,8 +232,8 @@
   <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/></symbol>
   <symbol id="i-replay" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.1-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/><path d="M4 4v4.5h4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>
-  <symbol id="i-back10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l-3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed" font-weight="600">10</text></symbol>
-  <symbol id="i-fwd10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 0 6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed" font-weight="600">10</text></symbol>
+  <symbol id="i-back10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l-3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed, Segoe UI, sans-serif" font-weight="600">10</text></symbol>
+  <symbol id="i-fwd10" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 0 6.6 4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12 2.5v5l3.5-2.5z" fill="currentColor"/><text x="12" y="15.6" font-size="7" text-anchor="middle" fill="currentColor" font-family="Barlow Condensed, Segoe UI, sans-serif" font-weight="600">10</text></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M17.8 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24"><path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol>

@@ -271,7 +271,7 @@ A grey-paper airport palette: neutral ground, white ticket stock, ink, a slate b
 **Display Font:** Barlow Condensed SemiBold (with Segoe UI fallback)
 **Body Font:** Barlow, in Regular, Medium and SemiBold (with Segoe UI fallback)
 
-**Character:** Barlow is the plain signage sans of the concourse; its condensed cut is the board itself: caps labels, flight numbers and status words. Fonts are bundled in vidgrab/assets/fonts and registered privately at launch.
+**Character:** Barlow is the plain signage sans of the concourse; its condensed cut is the board itself: caps labels, flight numbers and status words. Fonts are bundled in vidgrab/webui/fonts (inside the page's own folder, the only folder the window can read) and registered privately at launch.
 
 ### Hierarchy
 - **Wordmark** (Condensed SemiBold, 28px): "VidGrab" in the header only.

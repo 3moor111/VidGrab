@@ -119,8 +119,11 @@ def main():
                 return self._json(out)
             if self.path == "/errors":
                 return self._json(errors)
-            path = os.path.normpath(os.path.join(ROOT, self.path.split("?")[0].lstrip("/")))
-            if not path.startswith(os.path.join(ROOT, "vidgrab")) or not os.path.isfile(path):
+            # Like pywebview's own server: the page's folder is the whole site, so the page
+            # can't reach anything outside vidgrab/webui (what works here works in the app).
+            web = os.path.join(ROOT, "vidgrab", "webui")
+            path = os.path.normpath(os.path.join(web, self.path.split("?")[0].lstrip("/")))
+            if not path.startswith(web + os.sep) or not os.path.isfile(path):
                 self.send_response(404)
                 self.end_headers()
                 return

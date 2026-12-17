@@ -902,6 +902,13 @@ class Api:
             self.remove(r["job"].id)
         return True
 
+    def clear_board(self):
+        """The board's Clear list: everything that isn't downloading right now (finished, failed,
+        stopped, and downloads paused when VidGrab closed). Finished files stay in the library."""
+        for r in [r for r in self._ordered_rows() if r["job"].finished or r["job"].status == "paused"]:
+            self.remove(r["job"].id)
+        return True
+
     def play_path(self, path):
         """Board's Play: the file in Windows' own player, as before."""
         if path and os.path.isfile(path):
@@ -1099,7 +1106,9 @@ class Api:
             return None
         d = self.playerctl.open_web(srcs)
         if d:
+            log.info("player: opens in the window's player (%s)", "HLS stream" if d["web"].get("hls") else "file")
             return d
+        log.info("player: the window's player can't take this video's format; using mpv")
         if not self.playerctl.open_sources(srcs):
             return None
         d = self.playerctl.describe()
@@ -2042,6 +2051,30 @@ class Api:
 
 
 # --------------------------------------------------------------------------- start
+def _unblock_own_files():
+    """Windows marks every file taken out of a zip that came from a browser as "from the
+    internet" (a Zone.Identifier stream). .NET Framework then refuses to load the app's own
+    DLLs (pythonnet's Python.Runtime.dll, WebView2's), pythonnet fails with "Failed to resolve
+    Python.Runtime.Loader.Initialize", and the window fell back to the classic one with the old
+    player. Omar's copies 0.2.0-0.2.4 all started that way. Take the mark off VidGrab's own
+    files, as Windows' Properties > Unblock does, before .NET loads anything."""
+    base = getattr(sys, "_MEIPASS", None)
+    if sys.platform != "win32" or not base:
+        return 0
+    n = 0
+    for folder, _, files in os.walk(base):
+        for name in files:
+            if name.lower().endswith((".dll", ".exe", ".pyd")):
+                try:
+                    os.remove(os.path.join(folder, name) + ":Zone.Identifier")
+                    n += 1
+                except OSError:
+                    pass              # no mark on this file (the usual case), or not ours to change
+    if n:
+        log.warning("took the downloaded-from-the-internet mark off %d of VidGrab's own files", n)
+    return n
+
+
 def _webview_ok():
     """True when pywebview can show this window with WebView2 (never the old IE engine)."""
     if os.environ.get("VIDGRAB_UI") == "tk":
@@ -2067,6 +2100,9 @@ def run():
     from .ui import _setup_logging
     from . import crashlog
     _setup_logging()
+    # the player's choices (window's player, relay, mpv) are rare and say what a viewer saw
+    logging.getLogger(__name__).setLevel(logging.INFO)
+    _unblock_own_files()             # before anything loads .NET (the crash record's hook does)
     crashlog.start(APP_VERSION)      # a run that closes by itself leaves a reason in app.log
     try:
         _run_window()
@@ -2083,8 +2119,10 @@ def _run_window():
         os.makedirs(folder, exist_ok=True)
         faulthandler.dump_traceback_later(120, file=open(os.path.join(folder, "smoke-stacks.txt"), "w"))
     if not _webview_ok():
+        log.warning("VidGrab %s: using the classic window", APP_VERSION)
         from .ui import run as tk_run
         return tk_run()
+    log.warning("VidGrab %s: using the WebView2 window", APP_VERSION)
     import webview
     api = Api()
     dark = {"Dark": True, "Light": False}.get(api.settings.get("appearance"), _system_dark())

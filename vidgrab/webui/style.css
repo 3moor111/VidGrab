@@ -2,11 +2,11 @@
    Every animation here moves only transform and opacity (plus a few colour fades), which the
    GPU compositor runs on its own thread: they keep their pace while Python is busy. */
 
-@font-face { font-family: "Barlow"; font-weight: 400; src: url("../assets/fonts/Barlow-Regular.ttf"); }
-@font-face { font-family: "Barlow"; font-weight: 500; src: url("../assets/fonts/Barlow-Medium.ttf"); }
-@font-face { font-family: "Barlow"; font-weight: 600; src: url("../assets/fonts/Barlow-SemiBold.ttf"); }
-@font-face { font-family: "Barlow Condensed"; font-weight: 500; src: url("../assets/fonts/BarlowCondensed-Medium.ttf"); }
-@font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url("../assets/fonts/BarlowCondensed-SemiBold.ttf"); }
+@font-face { font-family: "Barlow"; font-weight: 400; src: url("fonts/Barlow-Regular.ttf"); }
+@font-face { font-family: "Barlow"; font-weight: 500; src: url("fonts/Barlow-Medium.ttf"); }
+@font-face { font-family: "Barlow"; font-weight: 600; src: url("fonts/Barlow-SemiBold.ttf"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; src: url("fonts/BarlowCondensed-Medium.ttf"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url("fonts/BarlowCondensed-SemiBold.ttf"); }
 
 :root {
   --yellow: #F5C400; --yellow-hi: #FFD633; --on-yellow: #101214;
@@ -44,7 +44,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   background: var(--paper); color: var(--ink);
-  font: 400 15px/1.35 "Barlow", "Segoe UI", sans-serif;
+  font: 400 15px/1.35 "Barlow", "Segoe UI", sans-serif, sans-serif;
   -webkit-font-smoothing: antialiased; user-select: none; cursor: default;
   display: flex; flex-direction: column;
 }
@@ -58,7 +58,7 @@ svg { width: 18px; height: 18px; flex: none; }
 .steel { color: var(--steel); }
 .small { font-size: 13px; }
 .label, .seglabel {
-  font: 600 13px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .06em; text-transform: uppercase;
+  font: 600 13px/1 "Barlow Condensed", "Segoe UI", sans-serif, sans-serif; letter-spacing: .06em; text-transform: uppercase;
   color: var(--steel);
 }
 [dir=rtl] .label, [dir=rtl] .seglabel { letter-spacing: 0; font-family: "Segoe UI", Tahoma, sans-serif; font-weight: 600; }
@@ -89,12 +89,12 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 [dir=rtl] #top { padding: 0 var(--gutter) 0 22px; }
 .brand { display: flex; align-items: center; gap: 10px; flex: 1; }
 .brand .mark { width: 30px; height: 30px; }
-.wordmark { font: 600 28px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .01em; }
-.testbadge { font: 600 12px/1 "Barlow Condensed"; background: var(--yellow); color: var(--on-yellow); padding: 4px 6px; border-radius: var(--r-small); }
+.wordmark { font: 600 28px/1 "Barlow Condensed", "Segoe UI", sans-serif, sans-serif; letter-spacing: .01em; }
+.testbadge { font: 600 12px/1 "Barlow Condensed", "Segoe UI", sans-serif; background: var(--yellow); color: var(--on-yellow); padding: 4px 6px; border-radius: var(--r-small); }
 #tabs { position: relative; display: flex; gap: 6px; height: 100%; align-items: center; }
 .tab {
   height: 38px; padding: 0 14px; border-radius: var(--r-ctl); color: var(--header-muted);
-  font: 500 16px/1 "Barlow", "Segoe UI", sans-serif; transition: background var(--t-fast), color var(--t-fast);
+  font: 500 16px/1 "Barlow", "Segoe UI", sans-serif, sans-serif; transition: background var(--t-fast), color var(--t-fast);
 }
 .tab:hover { background: var(--header-hover); }
 .tab.on { color: var(--header-text); }
@@ -118,18 +118,18 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 /* --------------------------------------------------------------------------- shared controls */
 .textbtn {
   height: 30px; padding: 0 8px; border-radius: var(--r-small); color: var(--ink);
-  font: 500 14px/1 "Barlow", "Segoe UI", sans-serif; text-decoration: underline; text-underline-offset: 3px;
+  font: 500 14px/1 "Barlow", "Segoe UI", sans-serif, sans-serif; text-decoration: underline; text-underline-offset: 3px;
   transition: background var(--t-fast); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
 }
 .textbtn:hover { background: var(--hover-paper); }
 .textbtn:disabled { color: var(--steel); text-decoration: none; background: none; }
 .btn {
   height: 40px; padding: 0 16px; border-radius: var(--r-ctl); background: var(--field); color: var(--ink);
-  font: 500 15px/1 "Barlow"; transition: background var(--t-fast); white-space: nowrap; display: inline-flex; align-items: center; gap: 8px;
+  font: 500 15px/1 "Barlow", "Segoe UI", sans-serif; transition: background var(--t-fast); white-space: nowrap; display: inline-flex; align-items: center; gap: 8px;
 }
 .btn:hover { background: var(--field-hover); }
 .btn.primary, .action {
-  background: var(--yellow); color: var(--on-yellow); font: 600 17px/1 "Barlow"; border-radius: var(--r-ctl);
+  background: var(--yellow); color: var(--on-yellow); font: 600 17px/1 "Barlow", "Segoe UI", sans-serif; border-radius: var(--r-ctl);
   transition: background var(--t-fast), transform 120ms ease;
 }
 .btn.primary:hover, .action:hover { background: var(--yellow-hi); }
@@ -146,7 +146,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .field input::placeholder { color: var(--steel); }
 .select {
   height: 36px; min-width: 120px; padding: 0 10px 0 12px; border-radius: var(--r-ctl); background: var(--field);
-  display: inline-flex; align-items: center; gap: 8px; font: 500 15px/1 "Barlow"; transition: background var(--t-fast);
+  display: inline-flex; align-items: center; gap: 8px; font: 500 15px/1 "Barlow", "Segoe UI", sans-serif; transition: background var(--t-fast);
 }
 [dir=rtl] .select { padding: 0 12px 0 10px; }
 .select .val { flex: 1; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -157,7 +157,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
   position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; /* equal halves: the thumb only slides, it never resizes */
   height: 34px; background: var(--field); border-radius: var(--r-ctl); padding: 0;
 }
-.toggle button { position: relative; z-index: 1; padding: 0 14px; font: 500 15px/1 "Barlow"; color: var(--ink); transition: color 200ms; white-space: nowrap; }
+.toggle button { position: relative; z-index: 1; padding: 0 14px; font: 500 15px/1 "Barlow", "Segoe UI", sans-serif; color: var(--ink); transition: color 200ms; white-space: nowrap; }
 .toggle button.on { color: var(--pass); }
 .toggle .thumb {
   position: absolute; top: 0; left: 0; height: 100%; width: 10px; border-radius: var(--r-ctl); background: var(--ink);
@@ -183,7 +183,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 [dir=rtl] .switch.on::after { transform: translateX(-20px); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips button {
-  min-width: 44px; height: 34px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--field); font: 500 15px/1 "Barlow";
+  min-width: 44px; height: 34px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--field); font: 500 15px/1 "Barlow", "Segoe UI", sans-serif;
   transition: background var(--t-fast), color var(--t-fast);
 }
 .chips button:hover { background: var(--field-hover); }
@@ -198,10 +198,12 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .downpane { position: absolute; inset: 0; padding: 24px var(--gutter); display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; transition: transform var(--t-slow) var(--ease-out), opacity 260ms ease; }
 /* while a preview plays the page scrolls: the downloads keep a full-size list under the video */
 .downpane.watching > .board { flex: none; height: max(320px, calc(100% - 64px)); }
-.downpane::-webkit-scrollbar { width: 10px; }
-.downpane::-webkit-scrollbar-thumb { background-color: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+.downpane::-webkit-scrollbar { width: 14px; }
+.downpane::-webkit-scrollbar-track { background: var(--line); border-radius: 7px; margin-block: 6px; }
+.downpane::-webkit-scrollbar-thumb { background-color: var(--steel); border-radius: 7px; border: 3px solid transparent; background-clip: padding-box; min-height: 48px; }
+.downpane::-webkit-scrollbar-thumb:hover { background-color: var(--ink); }
 .jump { position: absolute; bottom: 18px; left: 50%; z-index: 5; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 18px;
-  background: var(--yellow); color: var(--on-yellow); font: 600 15px/1 "Barlow", "Segoe UI"; box-shadow: 0 6px 18px rgba(0,0,0,.28);
+  background: var(--yellow); color: var(--on-yellow); font: 600 15px/1 "Barlow", "Segoe UI", sans-serif; box-shadow: 0 6px 18px rgba(0,0,0,.28);
   transform: translateX(-50%); transition: opacity 200ms, transform 240ms var(--ease-out); }
 .jump:hover { background: var(--yellow-hi); }
 .jump[hidden] { display: flex; opacity: 0; pointer-events: none; transform: translate(-50%, 12px); }
@@ -266,7 +268,8 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .stub.loading .poster img, .stub.error .poster img { opacity: 0; visibility: hidden; transition: none; }
 /* spinner and play button share the middle cell: as two grid rows they sat at the top and the bottom */
 .poster > .spinner, .poster > .playbadge { grid-area: 1 / 1; }
-.poster .spinner { position: relative; opacity: 0; transition: opacity 200ms; }
+/* the exact middle, whatever the grid around it does (the spinner sat near the top in 0.2.5) */
+.poster .spinner { position: absolute; top: calc(50% - 13px); left: calc(50% - 13px); opacity: 0; transition: opacity 200ms; }
 .stub.loading .poster .spinner { opacity: 1; }
 .playbadge { position: relative; width: 42px; height: 42px; border-radius: 50%; background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity 200ms, transform 260ms var(--ease-out); }
 .playbadge svg { width: 20px; height: 20px; margin-inline-start: 2px; }
@@ -274,10 +277,26 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .playbadge:hover { background: var(--yellow-hi); transform: scale(1.06); }
 .stub.watching .poster { opacity: 0; pointer-events: none; }
 .stub-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
-.stub-title { font: 600 18px/1.25 "Barlow"; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; user-select: text; }
+.stub-title { font: 600 18px/1.25 "Barlow", "Segoe UI", sans-serif; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; user-select: text; }
 .stub.error .stub-title { color: var(--error); }
 .stub-meta, .stub-details { font-size: 13px; color: var(--steel); overflow-wrap: anywhere; }
 .stub-actions { margin-top: auto; display: flex; gap: 8px; }
+/* while a preview plays: the downloads in a short list beside the video, so they never hide */
+.minidl { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; min-height: 0; flex: 0 1 auto; display: flex; flex-direction: column; overflow: hidden; }
+.minidl[hidden] { display: none; }
+.minidl-head { display: flex; justify-content: space-between; font: 600 13px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .06em; text-transform: uppercase; color: var(--steel); margin-bottom: 6px; }
+[dir=rtl] .minidl-head { letter-spacing: 0; }
+.minidl-rows { overflow-y: auto; min-height: 0; }
+.mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 7px 8px; border-radius: var(--r-small); cursor: pointer; }
+.mrow:hover { background: var(--hover-paper); }
+.mrow .mt { font: 500 14px/1.25 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mrow .ms { font: 600 14px/1.25 "Barlow Condensed", "Segoe UI", sans-serif; white-space: nowrap; color: var(--steel); }
+.mrow .ms.s-active { color: var(--ink); }
+.mrow .ms.s-done { color: var(--green); }
+.mrow .ms.s-error { color: var(--red); }
+.mrow .mb { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.mrow .mb i { display: block; height: 100%; background: var(--yellow); transform-origin: 0 0; }
+[dir=rtl] .mrow .mb i { transform-origin: 100% 0; }
 .stub:not(.playable) #watch, .stub.loading #watch { display: none; }
 .playerhost { position: absolute; inset: 0; }
 .stub:not(.watching) #inlinehost { visibility: hidden; }
@@ -291,9 +310,15 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
   flex: 1; min-height: 140px; background: var(--board); color: var(--board-text); border-radius: var(--r-card);
   display: flex; flex-direction: column; overflow: hidden; position: relative;
 }
-.cols, .row { display: grid; grid-template-columns: 80px minmax(0, 1fr) 140px 90px 250px; align-items: center; }
-.cols { padding: 14px 0 10px; border-bottom: 1px solid var(--board-line); font: 600 13px/1 "Barlow Condensed", "Segoe UI"; letter-spacing: .06em; color: var(--board-muted); }
-[dir=rtl] .cols { letter-spacing: 0; font-family: "Segoe UI", Tahoma; }
+.cols, .row { display: grid; grid-template-columns: 80px minmax(0, 1fr) 140px 90px 230px 52px; align-items: center; }
+.row .rmcell { padding: 0 12px 0 0; display: grid; place-items: center; }
+[dir=rtl] .row .rmcell { padding: 0 0 0 12px; }
+.row .rm { width: 32px; height: 32px; border-radius: var(--r-ctl); display: grid; place-items: center; color: var(--board-muted); transition: background var(--t-fast), color var(--t-fast); }
+.row .rm:hover { background: var(--chrome-hover); color: var(--board-text); }
+.row .rm svg { width: 16px; height: 16px; }
+.row.busy .rm { visibility: hidden; }
+.cols { padding: 14px 0 10px; border-bottom: 1px solid var(--board-line); font: 600 13px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .06em; color: var(--board-muted); }
+[dir=rtl] .cols { letter-spacing: 0; font-family: "Segoe UI", Tahoma, sans-serif; }
 .cols span, .row > * { padding: 0 12px; }
 .cols .c-no, .row .no { padding-inline-start: 20px; }
 .rows { flex: 1; overflow-y: auto; overflow-x: hidden; contain: content; }
@@ -307,11 +332,11 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 @keyframes rowout { to { opacity: 0; transform: translateX(16px); } }
 .row:hover { background: var(--board-hover); transition-duration: 120ms; }
 .row.lit { background: var(--lit); }
-.row .no { font: 600 22px/1 "Barlow Condensed", "Segoe UI"; color: var(--board-muted); }
+.row .no { font: 600 22px/1 "Barlow Condensed", "Segoe UI", sans-serif; color: var(--board-muted); }
 .row .no b { display: inline-grid; place-items: center; min-width: 46px; height: 34px; border-radius: var(--r-small); font-weight: 600; transition: background 300ms, color 300ms; margin-inline-start: -8px; }
 .row.lit .no b { background: var(--yellow); color: var(--on-yellow); }
 .row .ti { min-width: 0; padding-block: 10px; }
-.row .t1 { font: 500 16px/1.25 "Barlow"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .t1 { font: 500 16px/1.25 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .t1 .item { color: var(--board-muted); }
 .row .t2 { font-size: 13px; color: var(--board-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
 .row.err .t2 { color: var(--red); }
@@ -319,7 +344,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .row .bar i { display: block; height: 100%; width: 100%; background: var(--yellow); transform-origin: 0 0; transform: scaleX(0); transition: transform 380ms var(--ease); }
 [dir=rtl] .row .bar i { transform-origin: 100% 0; }
 .row.active .bar { opacity: 1; }
-.row .st { font: 600 18px/1 "Barlow Condensed", "Segoe UI"; letter-spacing: .04em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.row .st { font: 600 18px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .04em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 [dir=rtl] .row .st { letter-spacing: 0; }
 .st.s-wait, .st.s-paused, .st.s-cancel { color: var(--board-muted); }
 .st.s-active { color: var(--yellow); }
@@ -332,7 +357,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .row:hover .acts .textbtn:hover { background: #2A2F35; }
 .board .empty { position: absolute; inset: 44px 0 0; display: grid; place-content: center; text-align: center; gap: 8px; padding: 0 40px; transition: opacity 260ms; }
 .board.has .empty { opacity: 0; pointer-events: none; }
-.empty-title { font: 600 18px/1.3 "Barlow"; }
+.empty-title { font: 600 18px/1.3 "Barlow", "Segoe UI", sans-serif; }
 .empty-body { color: var(--board-muted); max-width: 420px; }
 
 /* --------------------------------------------------------------------------- library */
@@ -347,7 +372,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 [dir=rtl] .libopen .downpane { transform: translateX(8%); }
 .libhead { display: flex; align-items: center; gap: 14px; }
 .libhead .back { text-decoration: none; padding-inline-start: 4px; }
-.libtitle { font: 600 22px/1 "Barlow"; }
+.libtitle { font: 600 22px/1 "Barlow", "Segoe UI", sans-serif; }
 .libbar { display: flex; gap: 8px; margin: 14px 0 12px; }
 .libbar .field input { height: 36px; font-size: 15px; }
 .libbar .select { min-width: 140px; }
@@ -358,9 +383,9 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .libthumb { width: 104px; height: 58px; flex: none; border-radius: var(--r-small); background: var(--field); overflow: hidden; display: grid; place-items: center; color: var(--steel); }
 .libthumb img { width: 100%; height: 100%; object-fit: cover; animation: fadein 240ms ease; }
 .libtext { flex: 1; min-width: 0; }
-.libtext .t1 { font: 500 16px/1.25 "Barlow"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.libtext .t1 { font: 500 16px/1.25 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .libtext .t2 { font-size: 13px; color: var(--steel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
-.libstate { font: 600 14px/1 "Barlow Condensed", "Segoe UI"; text-transform: uppercase; letter-spacing: .04em; color: var(--steel); white-space: nowrap; }
+.libstate { font: 600 14px/1 "Barlow Condensed", "Segoe UI", sans-serif; text-transform: uppercase; letter-spacing: .04em; color: var(--steel); white-space: nowrap; }
 .libstate.missing { color: var(--error); }
 .libacts { display: flex; gap: 2px; }
 .libempty { text-align: center; color: var(--steel); padding: 60px 20px; }
@@ -381,9 +406,28 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .stagemsg { position: relative; max-width: 80%; text-align: center; font-size: 15px; color: var(--board-text); background: rgba(11,12,14,.7); padding: 8px 14px; border-radius: var(--r-ctl); opacity: 0; transition: opacity 200ms; pointer-events: none; }
 .stagemsg.on { opacity: 1; }
 .stage > .stagemsg, .stage > #stagespin { grid-area: 1 / 1; }   /* both in the middle, not one above the other */
-#stagespin { position: relative; opacity: 0; transition: opacity 200ms; pointer-events: none; }   /* clicks go to the video under it */
+#stagespin { position: absolute; top: calc(50% - 13px); left: calc(50% - 13px); opacity: 0; transition: opacity 200ms; pointer-events: none; z-index: 2; }   /* clicks go to the video under it */
 #stagespin.on { opacity: 1; }
 .chrome { flex: none; background: var(--chrome); padding: 4px 10px 8px; }
+/* The window's own player (0.2.6): the controls float over the bottom of the picture on a dark
+   fade and step aside after a moment of playing without the mouse moving, like a video site.
+   mpv draws in a window of its own over #stage, which would hide them, so it keeps the bar below. */
+.player.overlay .stage { position: absolute; inset: 0; }
+.player.overlay .chrome { position: absolute; inset: auto 0 0 0; z-index: 3; padding: 34px 14px 8px; background: linear-gradient(to top, rgba(0,0,0,.86) 0%, rgba(0,0,0,.55) 55%, rgba(0,0,0,0) 100%); transition: opacity 240ms ease; }
+.player.overlay.idle .chrome { opacity: 0; }  /* fades only, never moves: a click on the hidden bar lands on the bar */
+.player.overlay.idle, .player.overlay.idle video { cursor: none; }
+.player.overlay .seek .track { background: rgba(255,255,255,.28); }
+.player.overlay .seek .buf { background: rgba(255,255,255,.5); }
+.player.overlay .pbtn:hover, .player.overlay .chip:hover { background: rgba(255,255,255,.16); }
+.player.overlay .chip { background: rgba(255,255,255,.12); }
+.bigplay { position: absolute; top: calc(50% - 36px); left: calc(50% - 36px); width: 72px; height: 72px; border-radius: 50%; background: var(--yellow); color: var(--on-yellow); display: none; place-items: center; z-index: 2; box-shadow: 0 8px 28px rgba(0,0,0,.45); transition: transform 160ms var(--ease-out); }
+.bigplay svg { width: 34px; height: 34px; margin-inline-start: 4px; }
+.bigplay:hover { transform: scale(1.06); }
+.player.overlay.paused .bigplay { display: grid; }
+.flash { position: absolute; top: calc(50% - 32px); left: calc(50% - 32px); width: 64px; height: 64px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; opacity: 0; pointer-events: none; z-index: 2; }
+.flash svg { width: 30px; height: 30px; }
+.flash.go { animation: flash 520ms ease-out; }
+@keyframes flash { 0% { opacity: .95; transform: scale(.8); } 100% { opacity: 0; transform: scale(1.35); } }
 .seek { position: relative; height: 18px; cursor: pointer; display: flex; align-items: center; touch-action: none; }
 .seek .track { position: relative; flex: 1; height: 4px; border-radius: 2px; background: var(--chrome-track); overflow: hidden; transition: transform 140ms; }
 .seek:hover .track { transform: scaleY(1.5); }
@@ -414,7 +458,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .stub.compact .vol { width: 52px; margin: 0 4px; }
 .stub.compact .ptime { margin-inline-start: 4px; font-size: 12px; }
 .stub.compact .chip { padding: 0 6px; }
-.chip { height: 30px; padding: 0 10px; border-radius: var(--r-small); font: 600 14px/1 "Barlow Condensed", "Segoe UI"; color: var(--board-text); background: var(--chrome-hover); transition: background var(--t-fast); white-space: nowrap; }
+.chip { height: 30px; padding: 0 10px; border-radius: var(--r-small); font: 600 14px/1 "Barlow Condensed", "Segoe UI", sans-serif; color: var(--board-text); background: var(--chrome-hover); transition: background var(--t-fast); white-space: nowrap; }
 .chip:hover { background: var(--chrome-track); }
 .chip:empty { display: none; }
 .theater { position: fixed; inset: 0; z-index: 40; background: var(--stage); opacity: 0; visibility: hidden; transition: opacity 260ms ease, visibility 0s linear 260ms; }
@@ -427,18 +471,18 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .lab-sec { margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
 .filetile { border-radius: var(--r-ctl); background: var(--field); min-height: 92px; overflow: hidden; }
 .file-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px; text-align: center; }
-.file-empty .h { font: 600 16px/1.3 "Barlow"; }
+.file-empty .h { font: 600 16px/1.3 "Barlow", "Segoe UI", sans-serif; }
 .file-empty .btn { margin-top: 8px; background: var(--pass); }
 .bigicon { width: 30px; height: 30px; color: var(--steel); }
 .file-full { display: flex; align-items: center; gap: 12px; padding: 14px; animation: fadein 240ms ease; }
 .disc { width: 44px; height: 44px; padding: 10px; border-radius: 50%; background: var(--yellow); color: var(--on-yellow); }
 .file-text { flex: 1; min-width: 0; }
-.file-name { font: 500 16px/1.25 "Barlow"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-name { font: 500 16px/1.25 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .tooltile { text-align: start; padding: 14px; border-radius: var(--r-ctl); background: var(--field); display: flex; flex-direction: column; gap: 6px; transition: background var(--t-fast), box-shadow var(--t-fast), color var(--t-fast); }
 .tooltile:hover { background: var(--field-hover); }
 .tooltile svg { width: 22px; height: 22px; }
-.tooltile b { font: 600 16px/1 "Barlow"; }
+.tooltile b { font: 600 16px/1 "Barlow", "Segoe UI", sans-serif; }
 .tooltile span { font-size: 13px; color: var(--steel); }
 .tooltile.on { box-shadow: inset 0 0 0 2px var(--ink); }
 .toolbodies { display: grid; }
@@ -446,14 +490,14 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .toolbody.on { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease 60ms, transform 300ms var(--ease-out) 60ms, visibility 0s; }
 .partsgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .part { padding: 10px 12px; border-radius: var(--r-ctl); background: var(--field); display: flex; flex-direction: column; gap: 3px; animation: fadein 220ms ease both; }
-.part b { font: 600 14px/1.2 "Barlow"; }
+.part b { font: 600 14px/1.2 "Barlow", "Segoe UI", sans-serif; }
 .part span { font-size: 12px; color: var(--steel); direction: ltr; unicode-bidi: plaintext; }
 .part .textbtn { margin-top: 4px; align-self: flex-start; height: 26px; padding: 0 6px; margin-inline-start: -6px; font-size: 13px; }
 .leveltiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .fmttiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
 .opt { padding: 10px 12px; border-radius: var(--r-ctl); background: var(--field); text-align: start; display: flex; flex-direction: column; gap: 4px; transition: background var(--t-fast), box-shadow var(--t-fast); }
 .opt:hover { background: var(--field-hover); }
-.opt b { font: 600 15px/1.1 "Barlow"; }
+.opt b { font: 600 15px/1.1 "Barlow", "Segoe UI", sans-serif; }
 .opt span { font-size: 12px; color: var(--steel); }
 .opt.on { box-shadow: inset 0 0 0 2px var(--ink); }
 .opt:disabled { opacity: .45; }
@@ -478,9 +522,9 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .scard-head:hover { background: var(--hover-paper); }
 .scard-head .disc { width: 34px; height: 34px; padding: 8px; }
 .scard-text { flex: 1; min-width: 0; }
-.scard-text .t1 { font: 500 15px/1.2 "Barlow"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scard-text .t1 { font: 500 15px/1.2 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scard-text .t2 { font-size: 12px; color: var(--steel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-.pill { font: 600 12px/1 "Barlow Condensed", "Segoe UI"; padding: 4px 7px; border-radius: 20px; background: var(--field); white-space: nowrap; text-transform: uppercase; letter-spacing: .03em; }
+.pill { font: 600 12px/1 "Barlow Condensed", "Segoe UI", sans-serif; padding: 4px 7px; border-radius: 20px; background: var(--field); white-space: nowrap; text-transform: uppercase; letter-spacing: .03em; }
 .pill.running { background: var(--yellow); color: var(--on-yellow); }
 .pill.failed { color: var(--error); }
 .when { font-size: 12px; color: var(--steel); white-space: nowrap; }
@@ -491,7 +535,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .scard-body > div { overflow: hidden; }
 .scard-in { padding: 0 14px 12px; border-top: 1px solid var(--line); }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; padding: 10px 0; }
-.facts dt { color: var(--steel); font: 600 12px/1.5 "Barlow Condensed", "Segoe UI"; text-transform: uppercase; letter-spacing: .04em; }
+.facts dt { color: var(--steel); font: 600 12px/1.5 "Barlow Condensed", "Segoe UI", sans-serif; text-transform: uppercase; letter-spacing: .04em; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .sfile { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .sfile .nm { flex: 1 1 100%; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -510,7 +554,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .srow { display: flex; align-items: center; gap: 20px; padding: 16px 24px; border-top: 1px solid var(--line); }
 .srow:first-child { border-top: 0; }
 .srow .sl { flex: 1; min-width: 0; }
-.srow .st1 { font: 500 15px/1.3 "Barlow"; }
+.srow .st1 { font: 500 15px/1.3 "Barlow", "Segoe UI", sans-serif; }
 .srow .st2 { font-size: 13px; color: var(--steel); margin-top: 3px; max-width: 560px; }
 .srow .sc { display: flex; align-items: center; gap: 6px; flex: none; max-width: 58%; }
 .srow .sc .path { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; unicode-bidi: plaintext; max-width: 320px; }
@@ -530,12 +574,12 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .sheet .sh-body { padding: 26px 28px 8px; overflow-y: auto; }
 .sheet .sh-foot { display: flex; gap: 8px; justify-content: flex-end; padding: 14px 28px 22px; align-items: center; }
 .sheet .sh-foot .lead { margin-inline-end: auto; }
-.sheet h2 { margin: 0 0 8px; font: 600 22px/1.25 "Barlow"; }
+.sheet h2 { margin: 0 0 8px; font: 600 22px/1.25 "Barlow", "Segoe UI", sans-serif; }
 .sheet p { margin: 0 0 10px; color: var(--steel); }
 .sheet .kicker { margin-bottom: 10px; }
 .sheet .closex { position: absolute; top: 12px; inset-inline-end: 12px; }
 .dialog { width: min(440px, calc(100vw - 60px)); z-index: 70; }
-.dialog .code { font: 600 44px/1 "Barlow Condensed"; letter-spacing: .08em; color: var(--ink); margin: 8px 0 14px; direction: ltr; text-align: center; user-select: text; }
+.dialog .code { font: 600 44px/1 "Barlow Condensed", "Segoe UI", sans-serif; letter-spacing: .08em; color: var(--ink); margin: 8px 0 14px; direction: ltr; text-align: center; user-select: text; }
 .stepslide { animation: stepin 320ms var(--ease-out) both; }
 @keyframes stepin { from { opacity: 0; transform: translateX(14px); } }
 [dir=rtl] .stepslide { animation-name: stepin-rtl; }
@@ -552,7 +596,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
   background: var(--paper); border-radius: var(--r-card); padding: 10px 10px 14px; box-shadow: inset 0 0 0 1px var(--line);
   opacity: 0; transform: translateY(10px); animation: wn-in 420ms var(--ease-out) forwards;
 }
-.wn-card b { display: block; margin: 12px 6px 4px; font: 600 16px/1.25 "Barlow", "Segoe UI", sans-serif; }
+.wn-card b { display: block; margin: 12px 6px 4px; font: 600 16px/1.25 "Barlow", "Segoe UI", sans-serif, sans-serif; }
 .wn-card p { margin: 0 6px; color: var(--steel); font-size: 14px; line-height: 1.4; }
 .wn-art { border-radius: 10px; background: var(--board); overflow: hidden; }
 .wn-art svg { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; }
@@ -568,20 +612,20 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .wn-art .a-sk { fill: none; stroke: var(--on-yellow); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .wn-art .a-sl { fill: none; stroke: var(--board-muted); stroke-opacity: .5; stroke-width: 1.5; }
 .wn-art .a-st { fill: none; stroke: var(--board-text); stroke-width: 2; stroke-dasharray: 4 4; }
-.wn-art .a-tx { fill: var(--board-text); font: 700 16px/1 "Barlow", "Segoe UI", sans-serif; text-anchor: middle; }
+.wn-art .a-tx { fill: var(--board-text); font: 700 16px/1 "Barlow", "Segoe UI", sans-serif, sans-serif; text-anchor: middle; }
 @keyframes wn-in { to { opacity: 1; transform: none; } }
 .still .wn-card { opacity: 1; transform: none; }
 @media (max-width: 760px) { .wn-grid { grid-template-columns: minmax(0, 1fr); } }
 .bchips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
-.bchips button { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--field); font: 500 14px/1 "Barlow"; transition: background var(--t-fast), color var(--t-fast); }
+.bchips button { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--field); font: 500 14px/1 "Barlow", "Segoe UI", sans-serif; transition: background var(--t-fast), color var(--t-fast); }
 .bchips button:hover { background: var(--field-hover); }
 .bchips button.on { background: var(--ink); color: var(--pass); }
 .bchips .more { text-decoration: underline; background: none; }
 .gsteps { margin-top: 10px; }
 .gstep { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); animation: fadein 240ms ease both; }
 .gstep:first-child { border-top: 0; }
-.gnum { width: 26px; height: 26px; flex: none; border-radius: var(--r-small); background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; font: 600 15px/1 "Barlow"; }
-.gstep .gt { font: 600 15px/1.3 "Barlow"; }
+.gnum { width: 26px; height: 26px; flex: none; border-radius: var(--r-small); background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; font: 600 15px/1 "Barlow", "Segoe UI", sans-serif; }
+.gstep .gt { font: 600 15px/1.3 "Barlow", "Segoe UI", sans-serif; }
 .gstep .gb { font-size: 13px; color: var(--steel); margin-top: 3px; overflow-wrap: anywhere; user-select: text; }
 .gstep .gv { display: flex; align-items: center; gap: 6px; margin-top: 8px; background: var(--field); border-radius: var(--r-small); padding: 6px 6px 6px 10px; }
 .gstep .gv code { flex: 1; min-width: 0; font: 500 13px/1.3 Consolas, monospace; overflow-wrap: anywhere; user-select: text; direction: ltr; text-align: start; }
@@ -595,8 +639,8 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .menu.up { transform-origin: bottom center; transform: translateY(4px) scale(.98); }
 .menu.on { opacity: 1; transform: none; visibility: visible; transition: opacity 140ms ease, transform 200ms var(--ease-out), visibility 0s; }
 .menu.dark-menu { background: var(--chrome); color: var(--board-text); box-shadow: inset 0 0 0 1px var(--chrome-track); }
-.menu .mh { font: 600 12px/1 "Barlow Condensed", "Segoe UI"; text-transform: uppercase; color: var(--steel); padding: 10px 10px 6px; letter-spacing: .05em; }
-.menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: start; padding: 8px 10px; border-radius: var(--r-small); font: 500 15px/1.2 "Barlow"; white-space: nowrap; }
+.menu .mh { font: 600 12px/1 "Barlow Condensed", "Segoe UI", sans-serif; text-transform: uppercase; color: var(--steel); padding: 10px 10px 6px; letter-spacing: .05em; }
+.menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: start; padding: 8px 10px; border-radius: var(--r-small); font: 500 15px/1.2 "Barlow", "Segoe UI", sans-serif; white-space: nowrap; }
 .menu button:hover, .menu button.kb { background: var(--select); }
 .menu.dark-menu button:hover, .menu.dark-menu button.kb { background: var(--chrome-hover); }
 .menu button .tick { width: 16px; height: 16px; opacity: 0; color: var(--yellow); }
@@ -620,7 +664,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .uc-top { display: flex; gap: 12px; align-items: flex-start; }
 .uc-tile { width: 40px; height: 40px; border-radius: var(--r-small); background: var(--yellow); color: var(--on-yellow); display: grid; place-items: center; flex: none; }
 .uc-tile svg { width: 22px; height: 22px; }
-.uc-h { font: 600 17px/1.25 "Barlow"; }
+.uc-h { font: 600 17px/1.25 "Barlow", "Segoe UI", sans-serif; }
 .uc-p { font-size: 13px; color: var(--steel); margin-top: 3px; }
 .uc-notes { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; display: grid; grid-template-rows: 0fr; transition: grid-template-rows 300ms var(--ease-out); }
 .uc-notes.on { grid-template-rows: 1fr; }
