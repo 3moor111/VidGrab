@@ -1321,7 +1321,8 @@ class Api:
         folder = os.path.dirname(it.path) if it.path else ""
         self._add_row(engine.Job(url=it.url, mode=it.mode, quality="best", playlist=False,
                                  out_dir=folder if os.path.isdir(folder) else self.settings["download_dir"],
-                                 filename=engine.clean_filename(name)))
+                                 filename=engine.clean_filename(name),
+                                 title=it.title if it.title and it.title != it.url else ""))
         return True
 
     def library_delete_text(self, item_id):
