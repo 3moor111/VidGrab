@@ -56,7 +56,8 @@ jobs:
           & $ff -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 20 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y "$m\clip.mp4"
           & $ff -loglevel error -f lavfi -i "testsrc2=size=1920x1080:rate=30" -f lavfi -i "sine=frequency=330" -t 30 -c:v libx264 -preset ultrafast -b:v 5M -pix_fmt yuv420p -c:a aac -shortest -y "$m\big.mp4"
           & $ff -loglevel error -f lavfi -i "sine=frequency=523:sample_rate=44100" -t 60 -c:a libmp3lame -b:a 256k -y "$m\song.mp3"
-          & $ff -loglevel error -f lavfi -i "anoisesrc=color=pink:sample_rate=44100" -t 600 -c:a libmp3lame -b:a 192k -y "$m\long.mp3"
+          foreach ($i in 1..4) { Copy-Item "$m\big.mp4" "$m\big$i.mp4" }
+          & $ff -loglevel error -f lavfi -i "anoisesrc=color=pink:sample_rate=22050" -t 10800 -ac 1 -c:a libmp3lame -b:a 32k -y "$m\long.mp3"
           & $ff -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=25" -t 8 -c:v libx264 -pix_fmt yuv420p -an -y "$m\silent.mp4"
           $bytes = New-Object byte[] 400000; (New-Object Random 7).NextBytes($bytes); [IO.File]::WriteAllBytes("$m\broken.mp4", $bytes)
           "1`r`n00:00:01,000 --> 00:00:06,000`r`nAudit subtitle line`r`n`r`n2`r`n00:00:07,000 --> 00:00:12,000`r`nSecond line`r`n" | Set-Content "$m\clip.srt" -Encoding utf8
@@ -128,22 +129,9 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "vg-audit\VidGrabTest"
           Write-Host "== $(Get-Content (Join-Path $env:RUNNER_TEMP 'end.txt') -ErrorAction SilentlyContinue)"
-          $c = Join-Path $root "audit\checks.json"
-          if (Test-Path $c) {
-            $all = Get-Content $c -Raw | ConvertFrom-Json
-            $bad = @($all | Where-Object { -not $_.ok })
-            Write-Host "== checks: $($all.Count), not ok: $($bad.Count)"
-            foreach ($x in $bad) {
-              $d = [string]($x.detail | ConvertTo-Json -Compress -Depth 6)
-              if ($d.Length -gt 600) { $d = $d.Substring(0, 600) }
-              Write-Host ("{0} [{1}/{2}] {3} :: {4}" -f $(if ($x.warn) { "WARN" } else { "FAIL" }), $x.phase, $x.area, $x.name, $d)
-            }
-          } else { Write-Host "no checks.json" }
-          Get-ChildItem (Join-Path $root "audit") -Filter "crash-*.txt" | Where-Object Length -gt 0 | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 80 }
-          $log = Join-Path $root "logs\app.log"
-          if (Test-Path $log) { Write-Host "--- app.log errors"; Select-String -Path $log -Pattern "ERROR|Traceback|CRITICAL|exception" -Context 0,6 | Select-Object -First 60 | ForEach-Object { $_.ToString() } }
+          python -m pip install -q pillow
+          python tools\audit_report.py (Join-Path $env:RUNNER_TEMP "vg-audit\VidGrabTest")
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
