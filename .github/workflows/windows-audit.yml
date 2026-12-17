@@ -131,7 +131,10 @@ jobs:
           foreach ($dmp in @(Get-ChildItem "$env:LOCALAPPDATA\CrashDumps" -Filter "VidGrab*.dmp" -ErrorAction SilentlyContinue)) {
             if ($cdb) {
               Write-Host "=== dump $($dmp.Name)"
-              & $cdb.FullName -z $dmp.FullName -c ".exr -1; .ecxr; kn 40; ~*kn 25; lm; q" 2>&1 | Select-Object -Last 700
+              # the thread that crashed first: what it was doing
+              & $cdb.FullName -z $dmp.FullName -c ".lastevent; .exr -1; .ecxr; kn 60; ~.; q" 2>&1 | Where-Object { $_ -notmatch "^ModLoad|Deferred|Symbol search|^\*\*\*" } | Select-Object -First 220
+              Write-Host "=== every thread (python and .NET frames)"
+              & $cdb.FullName -z $dmp.FullName -c "~*kn 30; q" 2>&1 | Where-Object { $_ -match "Id: |python312|_ctypes|clr|Python_Runtime|libmpv|user32|win32u" } | Select-Object -First 500
             }
           }
       - name: Summary

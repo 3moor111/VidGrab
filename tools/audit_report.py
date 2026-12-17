@@ -20,8 +20,15 @@ for c in checks:
 for f in sorted(glob.glob(os.path.join(a, "crash-*.txt"))):
     t = open(f, encoding="utf-8", errors="replace").read()
     if t.strip():
-        print("--- %s (%d bytes), first lines:" % (os.path.basename(f), len(t)))
-        print("\n".join(t.splitlines()[:120]))
+        ls = t.splitlines()
+        heads = [i for i, l in enumerate(ls) if l.startswith(("Windows fatal exception", "Fatal Python error"))]
+        print("--- %s (%d bytes): %d notes: %s" % (os.path.basename(f), len(t), len(heads),
+                                               sorted({ls[i] for i in heads})))
+        print("    first lines:")
+        print("\n".join(ls[:60]))
+        if heads:
+            print("    the LAST note (the one that ended the app if it closed):")
+            print("\n".join(ls[heads[-1]:heads[-1] + 220]))
 for f in sorted(glob.glob(os.path.join(a, "health-*.json"))):
     try:
         h = json.load(open(f))
@@ -45,6 +52,8 @@ if os.path.isfile(log):
         if " WARNING " in l or " ERROR " in l or " CRITICAL " in l:
             out.append("\n".join(lines[i:i + 8])[:1500])
     print("\n".join(out[:120]))
+    print("--- app.log: last 60 lines")
+    print("\n".join(l[:400] for l in lines[-60:]))
 shots = sorted(glob.glob(os.path.join(a, "shots", "*")))
 print("== %d screenshots" % len(shots))
 try:
