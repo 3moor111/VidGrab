@@ -777,6 +777,10 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'No more closing by itself':
+        'لن يُغلق وحده بعد الآن',
+    "VidGrab no longer closes on its own while a video plays or downloads when a site's server drops the connection.":
+        'لم يعد VidGrab يُغلق وحده أثناء تشغيل فيديو أو تحميله عندما يقطع خادم الموقع الاتصال.',
     'A cleaner player':
         'مشغّل أوضح',
     'The buttons now sit over the video and step aside while you watch. Click the video to pause or play.':

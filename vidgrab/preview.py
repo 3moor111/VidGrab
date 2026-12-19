@@ -631,7 +631,7 @@ class PlayerPanel(tk.Frame):
         try:
             from PIL import ImageOps
             small = self._poster_small
-            img = self.player.m.screenshot_raw("window").convert(small.mode if small is not None else "RGB")
+            img = self.player.screenshot_raw("window").convert(small.mode if small is not None else "RGB")
             return ImageOps.fit(img, small.size if small is not None else (480, 270))
         except Exception:
             return None
@@ -647,7 +647,7 @@ class PlayerPanel(tk.Frame):
         def work():
             try:
                 from PIL import ImageOps
-                img = self.player.m.screenshot_raw("window").convert(small.mode if small is not None else "RGB")
+                img = self.player.screenshot_raw("window").convert(small.mode if small is not None else "RGB")
                 img = ImageOps.fit(img, small.size if small is not None else (480, 270))
             except Exception:
                 img = None

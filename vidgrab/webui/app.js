@@ -1682,6 +1682,7 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.7", "preview", "No more closing by itself", "VidGrab no longer closes on its own while a video plays or downloads when a site's server drops the connection."],
     ["0.2.6", "preview", "A cleaner player", "The buttons now sit over the video and step aside while you watch. Click the video to pause or play."],
     ["0.2.6", "library", "A tidier list", "Each download has its own x to remove it, Clear list empties the list, and your downloads show next to a playing preview."],
     ["0.2.5", "preview", "A new, smoother player", "Videos now play in the window's own player: smooth at 1080p, quick to jump around in, and steady in full screen."],
