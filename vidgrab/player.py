@@ -11,6 +11,7 @@ import queue
 import re
 import sys
 import threading
+from contextlib import contextmanager
 
 from . import engine
 
@@ -274,9 +275,19 @@ _WATCHED = ("pause", "eof_reached", "duration", "time_pos", "demuxer_cache_time"
             "seeking", "mute", "volume", "speed")
 
 
+class _Closed(Exception):
+    """The player was closed: its libmpv handle is gone (or about to go)."""
+
+
 class Player:
     """One libmpv instance drawing into a window handle. Events arrive on mpv's thread and
-    are handed to on_event(name), which must pass them to the UI thread."""
+    are handed to on_event(name), which must pass them to the UI thread.
+
+    Every call into libmpv goes through _using(), and close() destroys the handle only once no
+    call is running and none can start. Before, close() destroyed it at once from the page's
+    thread while the command thread could be inside a call on it (and later queued commands ran
+    on the dead handle: "access violation reading 0x40" in app.log). A call that is cut off like
+    that writes into freed memory, and the app is then killed by Windows' heap check."""
 
     def __init__(self, wid: int, on_event):
         mpv = load()
@@ -296,6 +307,9 @@ class Player:
             audio_pitch_correction=True, ytdl=False, background_color="#0B0C0E",
             terminal=False)
         self.on_event = on_event
+        self._gate = threading.Condition()
+        self._busy = 0                    # calls into libmpv running right now
+        self._closed = False
         # Setting a property or sending a command waits for mpv's core, which is busy for up to
         # ~100 ms while a stream opens or seeks: that froze the window (Hide preview stalled
         # before it moved). They go to one worker thread, in order, and the UI never waits.
@@ -320,13 +334,31 @@ class Player:
             elif reason == mpv.MpvEventEndFile.EOF:
                 on_event("ended")
 
+    @contextmanager
+    def _using(self):
+        """Hold the libmpv handle alive for one call (raises _Closed once close() has begun)."""
+        with self._gate:
+            if self._closed:
+                raise _Closed()
+            self._busy += 1
+        try:
+            yield self.m
+        finally:
+            with self._gate:
+                self._busy -= 1
+                self._gate.notify_all()
+
     def _work(self):
         while True:
             fn = self._jobs.get()
             if fn is None:
+                self._destroy()
                 return
             try:
-                fn()
+                with self._using():
+                    fn()
+            except _Closed:
+                return
             except Exception:
                 # a refused property or a stream mpv couldn't open: the player carries on with
                 # the next command, but the reason is on record (it was dropped)
@@ -388,10 +420,19 @@ class Player:
             v = self._props[name]
             return default if v is None else v
         try:
-            v = getattr(self.m, name)
+            with self._using() as m:
+                v = getattr(m, name)
             return default if v is None else v
         except Exception:
             return default
+
+    def screenshot_raw(self, what="video"):
+        """The current frame as a PIL image, or None (also once the player is closed)."""
+        try:
+            with self._using() as m:
+                return m.screenshot_raw(what)
+        except Exception:
+            return None
 
     def set(self, name, value):
         if name in _WATCHED:
@@ -406,8 +447,16 @@ class Player:
         self._later(lambda: self.m.seek(seconds, mode, "keyframes" if mode == "relative" else "exact"))
 
     def close(self):
+        """Stop taking commands; the command thread destroys libmpv after the one it is running
+        (the caller doesn't wait for mpv to shut down)."""
         self._jobs.put(None)
+
+    def _destroy(self):
+        with self._gate:
+            self._closed = True
+            while self._busy:                   # a property read or a still frame in progress
+                self._gate.wait(0.5)
         try:
             self.m.terminate()
         except Exception:
-            pass
+            log.warning("mpv did not shut down cleanly", exc_info=True)

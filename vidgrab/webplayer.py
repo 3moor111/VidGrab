@@ -176,10 +176,7 @@ class NativeVideo:
         p = self.player
         if p is None:
             return ""
-        try:
-            img = p.m.screenshot_raw("video")
-        except Exception:
-            return ""
+        img = p.screenshot_raw("video")
         if img is None:
             return ""
         try:
