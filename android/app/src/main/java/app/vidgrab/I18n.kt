@@ -80,6 +80,13 @@ object I18n {
     }
 
     private val AR = mapOf(
+        // the home-screen widget and its glass window
+        "Download the link you copied" to "نزّل الرابط الذي نسخته",
+        "Copy a video link, then tap here" to "انسخ رابط فيديو، ثم اضغط هنا",
+        "Reading the clipboard…" to "جارٍ قراءة الحافظة…",
+        "No video link on the clipboard. Copy one, then tap again." to "لا يوجد رابط فيديو منسوخ. انسخ رابطًا، ثم اضغط مرة أخرى.",
+        "Open VidGrab" to "فتح VidGrab",
+        "Download started" to "بدأ التنزيل",
         // Audio lab
         "Audio lab" to "مختبر الصوت",
         "File" to "الملف",

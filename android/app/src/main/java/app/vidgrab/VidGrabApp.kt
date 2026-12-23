@@ -139,6 +139,12 @@ class VidGrabApp : Application() {
         }
         scope.launch { engine.events.collect { onEvent(it) } }
         scope.launch {
+            settings.flow.map { it.language }.distinctUntilChanged().collect { lang ->
+                I18n.apply(lang)
+                runCatching { QuickWidget.refresh(this@VidGrabApp) }     // its words follow the app's language
+            }
+        }
+        scope.launch {
             settings.flow.collect { I18n.apply(it.language); engine.settings(it.engineJson()) }
         }
         scope.launch {

@@ -49,6 +49,28 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
+        <!-- the home-screen widget and the glass window it opens -->
+        <activity
+            android:name=".QuickGrabActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="app.vidgrab.quick"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
+            android:theme="@style/Theme.VidGrab.Glass" />
+
+        <receiver
+            android:name=".QuickWidget"
+            android:exported="true"
+            android:label="VidGrab">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_info" />
+        </receiver>
+
         <service
             android:name=".DownloadService"
             android:exported="false"

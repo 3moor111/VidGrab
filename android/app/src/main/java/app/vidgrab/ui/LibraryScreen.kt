@@ -346,6 +346,7 @@ fun LibraryScreen(wide: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LibraryRow(
     item: Item,
@@ -393,7 +394,7 @@ private fun LibraryRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 when (state) {
                     LState.ON_DISK -> {
                         BoardAction(Icons.Default.PlayArrow, "Play", onPlay)

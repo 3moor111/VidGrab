@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (never the released APK): lets the emulator check in
+     .github/workflows/widget-check.yml open the glass window and drive DebugActivity. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <application>
+        <activity
+            android:name=".QuickGrabActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+        <activity
+            android:name=".DebugActivity"
+            android:exported="true"
+            android:theme="@style/Theme.VidGrab" />
+    </application>
+</manifest>

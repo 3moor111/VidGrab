@@ -5,4 +5,15 @@
         <item name="android:statusBarColor">@color/header</item>
         <item name="android:navigationBarColor">@color/header</item>
     </style>
+    <!-- the widget's glass window: nothing of its own behind the card, the home screen shows through -->
+    <style name="Theme.VidGrab.Glass" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.Translucent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
