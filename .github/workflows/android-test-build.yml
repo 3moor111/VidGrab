@@ -7,6 +7,8 @@ name: android test build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [glass-widget]     # this branch only; remove before merging
 
 permissions:
   contents: read
