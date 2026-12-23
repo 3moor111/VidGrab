@@ -83,8 +83,10 @@ board_shots() {   # board_shots PREFIX
     adb shell am force-stop $PKG
     adb shell am start -n $PKG/.MainActivity >/dev/null; sleep 9
     shot "${PFX}-board-f$1-d$2"
+    adb shell input swipe 540 1900 540 300 600; sleep 2
+    shot "${PFX}-rows-f$1-d$2"
+    tap "^Library$" && sleep 3 && shot "${PFX}-library-f$1-d$2"
   done
-  tap "^Library$" && sleep 3 && shot "${PFX}-library-f1.3-d480"
   adb shell settings put system font_scale 1.0
   adb shell wm density reset
 }

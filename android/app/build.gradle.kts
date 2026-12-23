@@ -43,7 +43,8 @@ android {
         versionName = appVersion
         versionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // -PemulatorAbi adds x86_64 so the emulator check (widget-check.yml) can run the engine
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") + if (project.hasProperty("emulatorAbi")) listOf("x86_64") else emptyList() }
     }
 
     signingConfigs {

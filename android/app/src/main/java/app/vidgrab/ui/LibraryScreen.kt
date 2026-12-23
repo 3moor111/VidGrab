@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -359,64 +360,68 @@ private fun LibraryRow(
 ) {
     val p = LocalPalette.current
     val (word, color) = stateWord(state)
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // the picture the site offered, cached by Coil; no picture means the badge, not a hole
-        if (item.thumb.startsWith("http")) {
-            AsyncImage(
-                model = item.thumb, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.width(96.dp).height(54.dp).clip(RSmall).background(p.boardHover),
-            )
-        } else {
-            Box(
-                Modifier.width(96.dp).height(54.dp).clip(RSmall).background(p.boardHover)
-                    .border(1.dp, p.boardLine, RSmall),
-                contentAlignment = Alignment.Center,
-            ) { Text(item.badge, style = Type.label, color = p.boardMuted) }
+    // the buttons get the row's whole width under the picture and the title: beside the picture
+    // they had a third of a phone's width and wrapped one per line, with "Show in folder" cut off
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // the picture the site offered, cached by Coil; no picture means the badge, not a hole
+            if (item.thumb.startsWith("http")) {
+                AsyncImage(
+                    model = item.thumb, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.width(96.dp).height(54.dp).clip(RSmall).background(p.boardHover),
+                )
+            } else {
+                Box(
+                    Modifier.width(96.dp).height(54.dp).clip(RSmall).background(p.boardHover)
+                        .border(1.dp, p.boardLine, RSmall),
+                    contentAlignment = Alignment.Center,
+                ) { Text(item.badge, style = Type.label, color = p.boardMuted) }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    I18n.line(item.title.ifEmpty { item.url }), style = Type.rowTitle, color = p.boardText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                val bits = listOfNotNull(
+                    siteOf(item.url).ifEmpty { null },
+                    item.badge,
+                    item.sizeText.ifEmpty { null },
+                    item.detail.takeIf { state == LState.DOWNLOADING || state == LState.PAUSED },
+                )
+                Text(
+                    I18n.line(bits.joinToString("  ·  ")), style = Type.small, color = p.boardMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(word, style = Type.status, color = color)
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                I18n.line(item.title.ifEmpty { item.url }), style = Type.rowTitle, color = p.boardText,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
-            val bits = listOfNotNull(
-                siteOf(item.url).ifEmpty { null },
-                item.badge,
-                item.sizeText.ifEmpty { null },
-                item.detail.takeIf { state == LState.DOWNLOADING || state == LState.PAUSED },
-            )
-            Text(
-                I18n.line(bits.joinToString("  ·  ")), style = Type.small, color = p.boardMuted,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                when (state) {
-                    LState.ON_DISK -> {
-                        BoardAction(Icons.Default.PlayArrow, "Play", onPlay)
-                        BoardAction(Icons.Default.Folder, "Show in folder", onReveal)
-                        BoardAction(Icons.Default.Share, "Share", onShare)
-                        BoardAction(Icons.Default.Delete, "Delete", onDelete)
-                    }
-                    LState.GONE -> {
-                        BoardAction(Icons.Default.Refresh, "Download again", onAgain)
-                        BoardAction(Icons.Default.Delete, "Remove row", onDelete)
-                    }
-                    LState.FAILED -> {
-                        BoardAction(Icons.Default.Refresh, "Download again", onAgain)
-                        BoardAction(Icons.Default.Delete, "Remove row", onDelete)
-                    }
-                    LState.DOWNLOADING, LState.PAUSED -> {
-                        BoardAction(Icons.Default.Folder, "Show in folder", onReveal)
-                    }
+        Spacer(Modifier.height(4.dp))
+        FlowRow(Modifier.offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            when (state) {
+                LState.ON_DISK -> {
+                    BoardAction(Icons.Default.PlayArrow, "Play", onPlay)
+                    BoardAction(Icons.Default.Folder, "Show in folder", onReveal)
+                    BoardAction(Icons.Default.Share, "Share", onShare)
+                    BoardAction(Icons.Default.Delete, "Delete", onDelete)
+                }
+                LState.GONE -> {
+                    BoardAction(Icons.Default.Refresh, "Download again", onAgain)
+                    BoardAction(Icons.Default.Delete, "Remove row", onDelete)
+                }
+                LState.FAILED -> {
+                    BoardAction(Icons.Default.Refresh, "Download again", onAgain)
+                    BoardAction(Icons.Default.Delete, "Remove row", onDelete)
+                }
+                LState.DOWNLOADING, LState.PAUSED -> {
+                    BoardAction(Icons.Default.Folder, "Show in folder", onReveal)
                 }
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Text(word, style = Type.status, color = color)
     }
 }

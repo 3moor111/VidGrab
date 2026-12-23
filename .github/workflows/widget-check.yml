@@ -22,7 +22,7 @@ jobs:
           cp "$RUNNER_TEMP/before/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/before.apk"
       - name: Build this branch (after)
         run: |
-          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug)
+          (cd android && bash ./gradlew --no-daemon -q -PemulatorAbi :app:assembleDebug)
           cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/after.apk"
       - name: Test clip and server
         run: |
