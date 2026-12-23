@@ -24,6 +24,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -203,20 +205,24 @@ private fun Header(tab: String, onTab: (String) -> Unit) {
             Spacer(Modifier.width(14.dp))
             Text(note, style = Type.small, color = p.headerMuted)
         }
-        Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 4.dp)) {
+        Spacer(Modifier.width(8.dp))
+        // with a large font or display size the four tabs are wider than the phone: they scroll
+        // sideways then, each word kept on one line (squeezed, "Settings" broke into "S / et")
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 4.dp)) {
             TABS.forEach { t ->
                 val on = t == tab
                 Column(Modifier.clip(RControl).clickable { onTab(t) }
                     .padding(horizontal = if (narrow) 8.dp else 14.dp, vertical = 8.dp)
                     .semantics { contentDescription = tr(t) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(tr(t), style = Type.control, color = if (on) p.headerText else p.headerMuted)
+                    Text(tr(t), style = Type.control, color = if (on) p.headerText else p.headerMuted, maxLines = 1, softWrap = false)
                     Spacer(Modifier.height(5.dp))
                     val w by animateDpAsState(if (on) 28.dp else 0.dp, tween(220, easing = FastOutSlowInEasing), label = "ind")
                     Box(Modifier.width(w).height(3.dp).clip(CircleShape).background(p.yellow))
                 }
             }
+        }
         }
     }
     }
