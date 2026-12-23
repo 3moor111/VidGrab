@@ -561,10 +561,34 @@ const VG = (() => {
   function libActions(it) {
     const out = [];
     if (it.status === "present") out.push(["Play", () => playFile(it.path)], ["Show in folder", () => call("library_reveal", it.id)], ["Delete", () => libDelete(it)]);
-    else if (it.status === "missing") out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Find file", () => call("library_reveal", it.id)], ["Remove row", () => libDelete(it)]);
+    else if (it.status === "missing") out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Find file", () => libFindFile(it)], ["Remove row", () => libDelete(it)]);
     else if (it.status === "running" || it.status === "paused") out.push(["Show in folder", () => call("library_reveal", it.id)]);
     else out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Remove row", () => libDelete(it)]);
     return out;
+  }
+  // Find files: the videos were moved to another folder. Pick it, and every row that says
+  // "File is gone" whose file is in there points at it again.
+  let libFinding = false;
+  async function libFindFiles() {
+    if (libFinding) return; libFinding = true;
+    let r = null;
+    try { r = await call("library_find_files"); } finally { libFinding = false; }
+    state.libFound = r;                       // the check run reads what came back
+    if (!r) return;
+    await libRefresh();
+    let title, body;
+    if (!r.missing) { title = t("Nothing was missing"); body = t("Videos in this folder will show in your library too."); }
+    else if (!r.found) { title = t("No files found there"); body = t("None of the {n} missing files are in this folder or the folders inside it. Try the folder you moved them to.", { n: r.missing }); }
+    else if (!r.left) { title = t("All files found"); body = t(r.found === 1 ? "The missing file is back in your library." : "All {n} missing files are back in your library.", { n: r.found }); }
+    else { title = t("Found {found} of {missing}", { found: r.found, missing: r.missing }); body = t(r.left === 1 ? "1 file is still missing. If it was renamed, use Find file on its row." : "{n} files are still missing. If they were renamed, use Find file on their rows.", { n: r.left }); }
+    await confirmBox(title, [body, t("Folder: {path}", { path: r.folder })], t("OK"));
+  }
+  async function libFindFile(it) {
+    const r = await call("library_find_file", it.id);
+    state.libFound = r;
+    if (!r) return;
+    await libRefresh();
+    toast(r.also ? t("File found, and {n} more in the same folder", { n: r.also }) : t("File found"), 3000);
   }
   async function libDelete(it) {
     const q = await call("library_delete_text", it.id); if (!q) return;
@@ -584,6 +608,7 @@ const VG = (() => {
     if (c.running) parts.push(t("{n} downloading", { n: c.running }));
     if (c.paused) parts.push(t("{n} paused", { n: c.paused }));
     setText($("#libcounts"), parts.join("  ·  "));
+    $("#libfind").classList.toggle("attn", !!c.missing);   // stands out while files are gone
     const host = $("#liblist"), keep = new Map($$(".libitem", host).map(e => [e.dataset.id, e]));
     const order = [], want = [];
     for (const it of res.items) {
@@ -630,6 +655,7 @@ const VG = (() => {
   }
   function initLibrary() {
     $("#libback").addEventListener("click", closeLibrary);
+    $("#libfind").addEventListener("click", libFindFiles);
     let typing = 0;
     $("#libsearch").addEventListener("input", e => { clearTimeout(typing); typing = setTimeout(() => { state.libFilter.text = e.target.value; state.libLimit = 40; libRefresh(); }, 120); });
     const kinds = () => [{ value: "all", label: t("Everything") }, { value: "video", label: t("Video") }, { value: "audio", label: t("Audio") }];
@@ -2039,6 +2065,57 @@ const VG = (() => {
     call("smoke_report", out);
   }
 
+  // ================================================================== FIND FILES CHECK (Windows CI only)
+  // VIDGRAB_FINDCHECK=1: CI moved the download folder (and renamed one file) before VidGrab
+  // started. This presses Find files and a row's Find file with real mouse clicks; CI answers
+  // the two Windows pickers. =2 is the same app started again: the rows must still be found.
+  async function runFindCheck() {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const out = { phase: B.findcheck, dpr: devicePixelRatio, steps: [] };
+    const note = s => { out.steps.push(s); call("smoke_note", "findcheck: " + s); };
+    const rows = async () => {
+      const r = await call("library_list", "", "all", "all", "name", 200, []);
+      return r.items.map(it => ({ title: it.title, status: it.status, path: it.path }));
+    };
+    const press = async node => {
+      node.scrollIntoView({ block: "center" }); await wait(300);
+      const b = node.getBoundingClientRect();
+      return call("smoke_click", b.left + b.width / 2, b.top + b.height / 2, devicePixelRatio);
+    };
+    const answer = async ms => {
+      const end = performance.now() + ms;
+      while (state.libFound === undefined && performance.now() < end) await wait(200);
+      return state.libFound === undefined ? "no answer" : state.libFound;
+    };
+    try {
+      await wait(1500);
+      openLibrary(); await wait(2500); await libRefresh(); await wait(500);
+      out.before = await rows(); note("library open");
+      await call("smoke_shot", B.findcheck === "2" ? "5-after-restart" : "1-library-before");
+      if (B.findcheck === "1") {
+        out.button = { text: $("#libfind").textContent.trim(), attn: $("#libfind").classList.contains("attn") };
+        state.libFound = undefined;
+        out.click1 = await press($("#libfind")); note("Find files pressed: " + out.click1);
+        out.result = await answer(90000); note("folder picked");
+        await wait(900);
+        out.message = $("#dialog").innerText; await call("smoke_shot", "2-message");
+        const ok = $("#dialog .btn.primary"); if (ok) await press(ok);
+        await wait(900); await libRefresh(); await wait(400);
+        out.after = await rows(); await call("smoke_shot", "3-library-after");
+        const gone = $$(".libitem", $("#liblist")).find(e => e.querySelector(".libstate.missing"));
+        const btn = gone && [...gone.querySelectorAll(".libacts button")].find(b => b.textContent === t("Find file"));
+        if (btn) {
+          state.libFound = undefined;
+          out.click2 = await press(btn); note("Find file pressed: " + out.click2);
+          out.result2 = await answer(90000); note("file picked");
+          await wait(700); await call("smoke_shot", "4-row-found");
+          await wait(2600); await libRefresh(); out.after2 = await rows();
+        } else note("no gone row with Find file");
+      }
+    } catch (e) { report("findcheck: " + (e.stack || e)); }
+    call("smoke_report", { findcheck: out });
+  }
+
   // ================================================================== START
   async function start() {
     api = window.pywebview.api;
@@ -2061,7 +2138,7 @@ const VG = (() => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       document.body.classList.remove("booting"); document.body.classList.add("ready");
       call("ready");
-      if (B.smoke) { runSmoke(); return; }
+      if (B.smoke) { if (B.findcheck) runFindCheck(); else runSmoke(); return; }
       if (!S.welcomed) setTimeout(() => welcome(0), state.still ? 0 : 500);
       else if (whatsNewDue()) setTimeout(() => whatsNew(() => { maybeGuide(); linkEl.focus(); }), state.still ? 0 : 400);
       else { maybeGuide(); linkEl.focus(); }

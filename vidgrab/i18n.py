@@ -183,6 +183,23 @@ AR = {
     "Name": "الاسم",
     "Show more": "اعرض أكتر",
     "Find file": "دوّر على الملف",
+    "Find files": "دوّر على الملفات",
+    "Nothing was missing": "مفيش ملفات ناقصة",
+    "Videos in this folder will show in your library too.": "الفيديوهات اللي في الفولدر ده هتظهر في مكتبتك كمان.",
+    "No files found there": "ملقيتش الملفات هناك",
+    "None of the {n} missing files are in this folder or the folders inside it. Try the folder you moved them to.":
+        "ولا ملف من الـ {n} الناقصين موجود في الفولدر ده أو الفولدرات اللي جواه. جرّب الفولدر اللي نقلتهم له.",
+    "All files found": "لقيت كل الملفات",
+    "The missing file is back in your library.": "الملف الناقص رجع لمكتبتك.",
+    "All {n} missing files are back in your library.": "الـ {n} ملفات الناقصين رجعوا لمكتبتك كلهم.",
+    "Found {found} of {missing}": "لقيت {found} من {missing}",
+    "1 file is still missing. If it was renamed, use Find file on its row.":
+        "لسه فيه ملف واحد ناقص. لو اتغير اسمه، دوس «دوّر على الملف» اللي جنبه.",
+    "{n} files are still missing. If they were renamed, use Find file on their rows.":
+        "لسه فيه {n} ملفات ناقصة. لو اتغيرت أساميهم، دوس «دوّر على الملف» اللي جنب كل واحد.",
+    "Folder: {path}": "الفولدر: {path}",
+    "File found": "لقيت الملف",
+    "File found, and {n} more in the same folder": "لقيت الملف، و{n} كمان في نفس الفولدر",
     "Remove row": "شيله من اللستة",
     "{n} items": "{n} عنصر",
     "{n} gone": "{n} مش موجود",

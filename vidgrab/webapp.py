@@ -698,6 +698,9 @@ class Api:
             "smoke_streams": (os.environ.get("VIDGRAB_SMOKE_STREAMS") or "").split(),
             # a file the page's player can't decode (HEVC): it must still play, in mpv
             "smoke_fallback": os.environ.get("VIDGRAB_SMOKE_FALLBACK") or "",
+            # VIDGRAB_FINDCHECK=1/2: instead of the tour, the library's Find files is tried on a
+            # moved folder (CI sets the folders up and answers the folder picker), 2 after a restart
+            "findcheck": (os.environ.get("VIDGRAB_FINDCHECK") or "") if os.environ.get("VIDGRAB_SMOKE") else "",
         }
 
     def ready(self):
@@ -1409,6 +1412,7 @@ class Api:
         self._scan_token += 1
         token = self._scan_token
         folders = [self.settings.get("download_dir") or ""]
+        folders += [f for f in self.settings.get("library_folders") or [] if isinstance(f, str)]
         if TEST_BUILD:
             folders.append(os.path.join(os.path.expanduser("~"), "Downloads", APP_NAME))
         with self._lock:
@@ -1484,6 +1488,102 @@ class Api:
             self.disk_items = [(j, b) for j, b in self.disk_items if j.id != item_id]
         self._save_history(force=True)
         return {"ok": True}
+
+    # ------------------------------------------------ files that were moved: Find files
+    def _saved_jobs(self):
+        """Every finished download the library keeps (board and archive), as job objects."""
+        with self._lock:
+            return [r["job"] for r in self._ordered_rows()] + [j for j, _ in self.archive]
+
+    def _relink(self, folder, only=None):
+        """Look under `folder` for the files the library can't find any more and point their
+        rows at where they are now. only: a set of row ids to look for (None: every gone file).
+        Saves history at once, so the rows keep their new place after VidGrab closes."""
+        jobs = self._saved_jobs()
+        gone = [j for j in jobs if j.finished and j.filepath and not os.path.isfile(j.filepath)
+                and (only is None or j.id in only)]
+        gone_ids = {id(j) for j in gone}
+        known = [j.filepath for j in jobs if j.filepath and id(j) not in gone_ids]
+        # one look per old path: the same file can be on the board and in the archive
+        by_path: dict[str, list] = {}
+        for j in gone:
+            by_path.setdefault(os.path.normcase(j.filepath), []).append(j)
+        wanted = [(k, js[0].filepath, library.size_of_text(js[0].size_text)) for k, js in by_path.items()]
+        found = library.find_moved(wanted, folder, known)
+        moved = []
+        with self._lock:
+            for k, new in found.items():
+                for j in by_path[k]:
+                    j.filepath = new
+                    j.out_dir = os.path.dirname(new)
+                    moved.append(j)
+        log.info("find files in %s: %d of %d found", folder, len(found), len(by_path))
+        self._file_check.forget()
+        for j in moved:
+            r = self.rows.get(j.id)
+            if r is not None and r["job"] is j:
+                self.pump.job(j.id, self._row_json(r))
+        if found:
+            self._save_history(force=True)
+        return len(found), len(by_path)
+
+    def _remember_library_folder(self, folder):
+        folder = os.path.normpath(folder)
+        have = [f for f in self.settings.get("library_folders") or []
+                if isinstance(f, str) and os.path.normcase(f) != os.path.normcase(folder)]
+        self._set("library_folders", (have + [folder])[-20:])
+
+    def _find_start_dir(self):
+        """Where the folder picker opens: the last folder picked, the download folder, or the
+        nearest folder above it that still exists."""
+        for d in list(reversed(self.settings.get("library_folders") or [])) + [self.settings.get("download_dir") or ""]:
+            d = d if isinstance(d, str) else ""
+            while d and not os.path.isdir(d):
+                up = os.path.dirname(d)
+                d = "" if up == d else up
+            if d:
+                return d
+        return os.path.expanduser("~")
+
+    def library_find_files(self):
+        """The library's Find files: pick the folder the videos are in now. Every file the
+        library lists as gone that is in that folder (or a folder inside it) is found again,
+        and the folder's other videos show in the library from now on."""
+        d = self._dialog("folder", directory=self._find_start_dir())
+        if not d:
+            return None
+        d = os.path.normpath(d)
+        self._remember_library_folder(d)
+        found, missing = self._relink(d)
+        self.library_scan()
+        return {"found": found, "missing": missing, "left": missing - found, "folder": d}
+
+    def library_find_file(self, item_id):
+        """A gone row's Find file: pick that one file wherever it is now, even under another
+        name. Other gone files in that folder (and the folders inside it) are found with it."""
+        jobs = [j for j in self._saved_jobs() if j.id == item_id]
+        if not jobs:
+            return None
+        old = jobs[0].filepath
+        start = self._find_start_dir()
+        types = ("Video and audio (" + ";".join("*" + e for e in sorted(library.VIDEO_EXTS | library.AUDIO_EXTS)) + ")",
+                 "All files (*.*)")
+        p = self._dialog("open", directory=start, file_types=types)
+        if not p or not os.path.isfile(p):
+            return None
+        p = os.path.normpath(p)
+        with self._lock:
+            for j in self._saved_jobs():
+                if j.id == item_id or (old and j.filepath and os.path.normcase(j.filepath) == os.path.normcase(old)):
+                    j.filepath, j.out_dir = p, os.path.dirname(p)
+                    r = self.rows.get(j.id)
+                    if r is not None and r["job"] is j:
+                        self.pump.job(j.id, self._row_json(r))
+        log.info("find file: a row now points at %s", p)
+        self._file_check.forget()
+        self._save_history(force=True)
+        also, _ = self._relink(os.path.dirname(p))
+        return {"ok": True, "also": also}
 
     # =========================================================== the extension
     def _bridge_queue(self, spec):
@@ -2033,6 +2133,20 @@ class Api:
         img = ImageGrab.grab((left, top, left + max(1, round(w * dpr)), top + max(1, round(h * dpr))))
         return {"hash": hashlib.md5(img.tobytes()).hexdigest(),
                 "mean": [round(c) for c in ImageStat.Stat(img.convert("RGB")).mean]}
+
+    def smoke_shot(self, name):
+        """VIDGRAB_SMOKE only: a picture of the whole screen, saved as logs/shot-<name>.jpg, so a
+        CI run shows what the window looked like at a step."""
+        if not os.environ.get("VIDGRAB_SMOKE") or sys.platform != "win32":
+            return None
+        from PIL import ImageGrab
+        folder = os.path.join(config.app_data_dir(), "logs")
+        os.makedirs(folder, exist_ok=True)
+        img = ImageGrab.grab().convert("RGB")
+        img.thumbnail((1440, 1440))
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "-", str(name))[:40]
+        img.save(os.path.join(folder, f"shot-{safe}.jpg"), "JPEG", quality=78)
+        return True
 
     def smoke_report(self, data):
         """The end of a VIDGRAB_SMOKE run: what the page measured, written next to the log, then quit."""
