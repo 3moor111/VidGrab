@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -232,6 +233,7 @@ fun Board(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun BoardRow(item: Item) {
     val p = LocalPalette.current
@@ -271,7 +273,9 @@ fun BoardRow(item: Item) {
                 Box(Modifier.fillMaxWidth(pct.coerceIn(0f, 1f)).fillMaxHeight().background(p.yellow))
             }
         }
-        Row(Modifier.padding(top = 4.dp).offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        // the buttons wrap onto a second line when they don't fit (a narrow phone, a large font):
+        // squeezed into one row, the last one was left a sliver and its words ran down letter by letter
+        FlowRow(Modifier.padding(top = 4.dp).offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (item.active || item.paused) {
                 if (item.pausable) BoardAction(Icons.Default.Pause, "Pause") { app.pause(item) }
                 if (item.paused) BoardAction(Icons.Default.PlayArrow, "Resume") { app.resume(item) }
@@ -324,7 +328,7 @@ fun BoardAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     ) {
         Icon(icon, null, tint = p.boardText, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(tr(label), style = Type.link, color = p.boardText)
+        Text(tr(label), style = Type.link, color = p.boardText, maxLines = 1, softWrap = false)
     }
 }
 

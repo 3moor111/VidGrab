@@ -794,6 +794,10 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Find your moved videos':
+        'اعثر على فيديوهاتك المنقولة',
+    'Moved your download folder? Press Find files in the Library and pick the new folder: VidGrab finds your videos there.':
+        'نقلت مجلد التنزيلات؟ اضغط «دوّر على الملفات» في المكتبة واختر المجلد الجديد، فيجد VidGrab فيديوهاتك هناك.',
     'No more closing by itself':
         'لن يُغلق وحده بعد الآن',
     "VidGrab no longer closes on its own while a video plays or downloads when a site's server drops the connection.":
