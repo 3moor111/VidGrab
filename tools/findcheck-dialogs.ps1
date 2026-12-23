@@ -38,20 +38,31 @@ function Dialogs {
   return $out
 }
 
+Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);'
+function Keys($text) { return ($text -replace '([+^%~(){}\[\]])', '{$1}') }
+
 function Answer($dlg, $text) {
+  # The name box has the keyboard focus when a picker opens (the caret is in it), so the path
+  # is typed the way a person types it: into the focused box, then Enter.
+  $h = [IntPtr]$dlg.Current.NativeWindowHandle
+  $null = [W.U]::SetForegroundWindow($h)
+  try { $dlg.SetFocus() } catch { }
+  Start-Sleep -Milliseconds 300
   $edits = $dlg.FindAll($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
-  $box = $null
-  foreach ($e in $edits) { if ($e.Current.AutomationId -in @("1148", "1152")) { $box = $e; break } }
-  if (-not $box) { foreach ($e in $edits) { if ($e.Current.Name -match "name|Folder") { $box = $e; break } } }
-  if (-not $box) { Say "no name box in the picker"; return $false }
-  $box.SetFocus()
-  $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
-  Start-Sleep -Milliseconds 400
-  $ok = $dlg.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.AndCondition(
-        (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, "1")),
-        (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))))
-  if ($ok) { Say "pressing '$($ok.Current.Name)'"; $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-  else { Say "no OK button: pressing Enter"; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}") }
+  Say "name boxes seen: $($edits.Count)"
+  foreach ($e in $edits) {
+    if ($e.Current.AutomationId -in @("1148", "1152") -or $e.Current.Name -match "name|Folder") {
+      try { $e.SetFocus(); Start-Sleep -Milliseconds 200 } catch { }
+      break
+    }
+  }
+  if ($text) {
+    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    [System.Windows.Forms.SendKeys]::SendWait((Keys $text))
+    Start-Sleep -Milliseconds 400
+  }
+  Say "pressing Enter"
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
   return $true
 }
 
