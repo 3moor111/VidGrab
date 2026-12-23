@@ -2,7 +2,7 @@ import os
 import sys
 
 APP_NAME = "VidGrab"
-APP_VERSION = "0.2.7"
+APP_VERSION = "0.2.8"
 GITHUB_REPO = "3moor111/VidGrab"   # where releases (and updates) are published
 
 # --- test copy -------------------------------------------------------------------------------
