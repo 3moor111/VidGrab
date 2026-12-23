@@ -40,6 +40,9 @@ DEFAULTS = {
     "bridge_port": 0,           # the port the bridge got last time (the extension tries them all)
     "bridge_tokens": [],        # paired browsers; a token is only usable from this computer
     "extension_guide_seen": False,   # the first-run install guide has been shown and put away
+    # folders picked with the library's Find files: their videos show in the library too, and
+    # files that were moved there are found again
+    "library_folders": [],
 }
 
 _PATH = os.path.join(app_data_dir(), "settings.json")

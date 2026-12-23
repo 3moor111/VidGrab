@@ -373,6 +373,10 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .libhead { display: flex; align-items: center; gap: 14px; }
 .libhead .back { text-decoration: none; padding-inline-start: 4px; }
 .libtitle { font: 600 22px/1 "Barlow", "Segoe UI", sans-serif; }
+.libfind { margin-inline-start: auto; }
+.libfind svg { width: 18px; height: 18px; flex: none; }
+.libfind.attn { background: var(--yellow); color: var(--on-yellow); text-decoration: none; padding: 0 12px; }
+.libfind.attn:hover { background: var(--yellow-hi); }
 .libbar { display: flex; gap: 8px; margin: 14px 0 12px; }
 .libbar .field input { height: 36px; font-size: 15px; }
 .libbar .select { min-width: 140px; }

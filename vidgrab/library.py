@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import os
 import queue
+import re
 import threading
 import time
 import urllib.parse
@@ -261,6 +262,78 @@ def scan_folders(folders, known_paths=(), depth: int = 2, limit: int = 2000) -> 
     return [(job, badge) for _, job, badge in found]
 
 
+def _parts(path: str) -> list[str]:
+    """A path's folders and name, lower case, whichever slash it was written with."""
+    return [p for p in re.split(r"[\\/]+", (path or "").lower()) if p]
+
+
+def find_moved(missing, folder: str, known_paths=(), depth: int = 8, limit: int = 100000) -> dict:
+    """Where files that are gone from where VidGrab saved them are now, under `folder`.
+
+    missing: (key, old_path, size_bytes) for each file the library can't find (size 0 when
+    unknown). The folder and its sub-folders (`depth` levels) are searched for a file with the
+    same name. When more than one has it (the same song in two playlists), the one whose
+    folders end the way the old path's did wins ("Playlist A/01.mp3" over "Playlist B/01.mp3"),
+    then the one of the same size. A file another row already shows (`known_paths`) is never
+    taken, and no file is given to two rows. Reads the disk: call it off the window's thread.
+    Returns {key: new_path} for the ones found."""
+    wanted = {}
+    for key, old, size in missing:
+        name = os.path.basename(old.replace("\\", "/")) if old else ""
+        if name:
+            wanted.setdefault(name.lower(), []).append((key, old, int(size or 0)))
+    if not wanted or not folder or not os.path.isdir(folder):
+        return {}
+    known = {_norm(p) for p in known_paths if p}
+    found: dict[str, list[str]] = {}
+    count = 0
+
+    def walk(where, level):
+        nonlocal count
+        try:
+            entries = list(os.scandir(where))
+        except OSError:
+            return
+        for e in entries:
+            if count >= limit:
+                return
+            count += 1
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if level < depth and not e.name.startswith("."):
+                        walk(e.path, level + 1)
+                elif e.name.lower() in wanted and _norm(e.path) not in known:
+                    found.setdefault(e.name.lower(), []).append(e.path)
+            except OSError:
+                continue
+
+    walk(folder, 0)
+    out, used = {}, set()
+    for name, rows in wanted.items():
+        cands = found.get(name, [])
+        for key, old, size in rows:
+            best, best_score = None, None
+            old_parts = _parts(old)[:-1]
+            for path in cands:
+                if path in used:
+                    continue
+                tail, new_parts = 0, _parts(path)[:-1]
+                while (tail < len(old_parts) and tail < len(new_parts)
+                       and old_parts[-1 - tail] == new_parts[-1 - tail]):
+                    tail += 1
+                try:
+                    same = 1 if size and os.path.getsize(path) == size else 0
+                except OSError:
+                    same = 0
+                score = (tail, same, -len(path))
+                if best_score is None or score > best_score:
+                    best, best_score = path, score
+            if best:
+                used.add(best)
+                out[key] = best
+    return out
+
+
 def _human(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -269,9 +342,9 @@ def _human(n: float) -> str:
     return f"{n:.1f} GB"
 
 
-def size_bytes(item: Item) -> int:
-    """The size the row shows, as a number: the saved text if it parses, else the file."""
-    text = (item.size_text or "").strip().replace(",", "")
+def size_of_text(text: str) -> int:
+    """'12.5 MB' -> bytes. 0 when the text says nothing usable."""
+    text = (text or "").strip().replace(",", "")
     num, unit = "", ""
     for ch in text:
         if ch.isdigit() or ch == ".":
@@ -283,8 +356,14 @@ def size_bytes(item: Item) -> int:
     except ValueError:
         value = 0.0
     mult = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}.get(unit.upper(), 0)
-    if value and mult:
-        return int(value * mult)
+    return int(value * mult) if value and mult else 0
+
+
+def size_bytes(item: Item) -> int:
+    """The size the row shows, as a number: the saved text if it parses, else the file."""
+    n = size_of_text(item.size_text)
+    if n:
+        return n
     try:
         return os.path.getsize(item.path)
     except OSError:

@@ -194,6 +194,99 @@ jobs:
           if (@($r.streams | Where-Object { $_.local }).Count -lt 2) { $bad += "links (not tried)" }
           $bad += @($r.streams | Where-Object { $_.local -and -not $_.ok } | ForEach-Object { "link " + $_.url })
           if ($bad.Count -gt 0) { throw "player controls that did nothing at 150%: $($bad -join ', ')" }
+      - name: Find files check in the real window
+        if: ${{ !cancelled() }}
+        # The library's Find files, tried the way a person uses it: VidGrab saved four downloads
+        # in one folder, the folder was then moved to another drive and one file renamed. The
+        # app is started, presses Find files and then a row's Find file with real mouse clicks,
+        # and tools/findcheck-dialogs.ps1 answers the two Windows pickers. Then VidGrab is started
+        # again (in Arabic) and the rows must still be found. Pictures of each step are printed
+        # into this log (SHOT lines, base64 JPEG).
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "vg-find"
+          $app = Join-Path $data "VidGrabTest"
+          $old = Join-Path $env:RUNNER_TEMP "OldDrive\VidGrab"
+          $newRoot = Join-Path $env:RUNNER_TEMP "NewDrive"
+          $new = Join-Path $newRoot "My videos"
+          New-Item -ItemType Directory -Force $app, (Join-Path $old "Playlist"), $newRoot | Out-Null
+          $ff = (Get-ChildItem dist\VidGrab -Recurse -Filter "ffmpeg*.exe" | Select-Object -First 1).FullName
+          $files = @("Holiday.mp4", "Playlist\01 Song.mp3", "Lecture.mp4", "Match highlights.mp4")
+          $saved = @(); $i = 0
+          foreach ($f in $files) {
+            $path = Join-Path $old $f
+            if ($f.EndsWith(".mp3")) { & $ff -loglevel error -f lavfi -i "sine=frequency=440" -t 6 -y $path }
+            else { & $ff -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=25" -f lavfi -i "sine=frequency=330" -t 6 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y $path }
+            $size = (Get-Item $path).Length
+            $saved += [ordered]@{ id = "find$i"; url = "https://example.com/video/$i"; mode = $(if ($f.EndsWith(".mp3")) { "audio" } else { "video" });
+              quality = "best"; playlist = $false; out_dir = (Split-Path $path); title = [IO.Path]::GetFileNameWithoutExtension($f);
+              status = "done"; percent = 100.0; detail = ""; filepath = $path; size_text = "$size B"; filename = "";
+              done_at = "2026-12-20 1$i:00"; thumb = ""; badge = $(if ($f.EndsWith(".mp3")) { "MP3" } else { "MP4" }); board = ($i % 2 -eq 0) }
+            $i++
+          }
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [IO.File]::WriteAllText((Join-Path $app "history.json"), (ConvertTo-Json @($saved) -Depth 4), $utf8)
+          $settings = [ordered]@{ download_dir = $old; welcomed = $true; check_updates = $false; language = "en"; extension_guide_seen = $true; whats_new_seen = "9.9.9"; settings_version = 2 }
+          [IO.File]::WriteAllText((Join-Path $app "settings.json"), (ConvertTo-Json $settings), $utf8)
+          # the folder moves to another drive, and one file gets a new name on the way
+          Move-Item -LiteralPath (Split-Path $old) -Destination $new
+          Rename-Item -LiteralPath (Join-Path $new "VidGrab\Match highlights.mp4") -NewName "Match highlights (final).mp4"
+          & $ff -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=25" -t 4 -c:v libx264 -pix_fmt yuv420p -y (Join-Path $new "VidGrab\Already here.mp4")
+          Get-ChildItem $newRoot -Recurse -File | ForEach-Object { Write-Host "on disk: $($_.FullName.Substring($newRoot.Length))" }
+          $shots = Join-Path $app "logs"
+          New-Item -ItemType Directory -Force $shots | Out-Null
+          $env:APPDATA = $data
+          $env:VIDGRAB_SMOKE = "1"
+          $env:VIDGRAB_DEBUG = "1"
+          $env:SEE_MASK_NOZONECHECKS = "1"
+          Remove-Item Env:VIDGRAB_SMOKE_ZOOM, Env:VIDGRAB_SMOKE_MAXIMIZED, Env:VIDGRAB_SMOKE_VIDEO, Env:VIDGRAB_SMOKE_STREAMS, Env:VIDGRAB_SMOKE_FALLBACK -ErrorAction SilentlyContinue
+          function Run-Phase($phase) {
+            $env:VIDGRAB_FINDCHECK = $phase
+            Remove-Item (Join-Path $app "smoke.json") -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath dist\VidGrab\VidGrab.exe -PassThru
+            Write-Host "phase ${phase}: VidGrab.exe started (pid $($p.Id))"
+            $driver = $null
+            if ($phase -eq "1") {
+              $driver = Start-Process -FilePath pwsh -PassThru -NoNewWindow -ArgumentList "-NoProfile", "-File", "tools\findcheck-dialogs.ps1", "-AppPid", $p.Id, "-Folder", "`"$newRoot`"", "-File", "`"$(Join-Path $new 'VidGrab\Match highlights (final).mp4')`"", "-Shots", "`"$shots`""
+            }
+            if (-not $p.WaitForExit(200000)) { Write-Host "phase ${phase}: still running after 200 s"; Stop-Process -Id $p.Id -Force }
+            if ($driver) { $null = $driver.WaitForExit(15000) }
+            $j = Join-Path $app "smoke.json"
+            if (-not (Test-Path $j)) {
+              Get-ChildItem $data -Recurse -Filter app.log | ForEach-Object { Get-Content $_.FullName -Tail 80 }
+              throw "phase ${phase}: no report: the check did not finish"
+            }
+            Get-Content $j
+            return (Get-Content $j -Raw | ConvertFrom-Json)
+          }
+          function Status($list, $title) { ($list | Where-Object { $_.title -eq $title } | Select-Object -First 1).status }
+          $r1 = Run-Phase "1"
+          $s = $r1.findcheck
+          $bad = @()
+          if ($r1.page_errors.Count -gt 0) { $bad += "page errors" }
+          if ($s.click1 -ne "page") { $bad += "Find files click landed on $($s.click1)" }
+          if (-not $s.button.attn) { $bad += "Find files did not stand out while files were gone" }
+          foreach ($t in "Holiday", "01 Song", "Lecture", "Match highlights") { if ((Status $s.before $t) -ne "missing") { $bad += "$t was not gone before" } }
+          if ($s.result.found -ne 3 -or $s.result.missing -ne 4) { $bad += "Find files found $($s.result.found) of $($s.result.missing) (expected 3 of 4)" }
+          foreach ($t in "Holiday", "01 Song", "Lecture") { if ((Status $s.after $t) -ne "present") { $bad += "$t not found by Find files" } }
+          if ((Status $s.after "Match highlights") -ne "missing") { $bad += "the renamed file should still be gone after Find files" }
+          if ((Status $s.after "Already here") -ne "present") { $bad += "the folder's other video does not show in the library" }
+          if (-not $s.result2.ok) { $bad += "a row's Find file did not take the renamed file" }
+          if ((Status $s.after2 "Match highlights") -ne "present") { $bad += "the renamed file is not found after Find file" }
+          Write-Host "message: $($s.message)"
+          # started again, in Arabic: the rows keep their new place
+          $set = Get-Content (Join-Path $app "settings.json") -Raw | ConvertFrom-Json
+          Write-Host "library folders saved: $($set.library_folders -join ', ')"
+          $set.language = "ar"
+          [IO.File]::WriteAllText((Join-Path $app "settings.json"), (ConvertTo-Json $set -Depth 4), $utf8)
+          $r2 = Run-Phase "2"
+          foreach ($t in "Holiday", "01 Song", "Lecture", "Match highlights", "Already here") { if ((Status $r2.findcheck.before $t) -ne "present") { $bad += "after a restart $t is not found" } }
+          Get-ChildItem $shots -Filter "dialogs.txt" | ForEach-Object { Get-Content $_.FullName }
+          foreach ($f in Get-ChildItem $shots -Filter "shot-*.jpg" | Sort-Object Name) {
+            Write-Host "SHOT $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)))"
+          }
+          if ($bad.Count -gt 0) { throw "Find files check: $($bad -join '; ')" }
+          Write-Host "Find files check passed"
       - name: Picture of a stuck smoke run
         if: failure()
         uses: actions/upload-artifact@v4
