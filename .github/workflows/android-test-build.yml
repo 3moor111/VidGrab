@@ -1,0 +1,36 @@
+# A phone build of a branch, to try a change before it is released. It is signed with the same
+# key as the releases (the ANDROID_SIGNING secret), so it installs over the VidGrab already on the
+# phone and keeps its downloads and settings. It keeps the app's version number, so the in-app
+# updater offers nothing new until the next real release. Nothing is published: the APK is
+# attached to the workflow run as an artifact (kept 7 days).
+name: android test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and sign the phone app
+        env:
+          ANDROID_SIGNING: ${{ secrets.ANDROID_SIGNING }}
+          EXPECT_CERT_SHA256: a1d4093df9a1f5cdb087242590a5fc078a98bb9af400d272d0b0504b0ed6698b
+        run: |
+          bash android/ci-build-apk.sh
+          mv dist/VidGrab-*-android.apk dist/VidGrab-test-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VidGrab-phone-test-build
+          path: dist/VidGrab-test-android.apk
+          retention-days: 7
+          if-no-files-found: error
