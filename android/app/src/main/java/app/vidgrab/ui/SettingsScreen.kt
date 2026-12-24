@@ -115,6 +115,9 @@ fun SettingsScreen() {
                     "where only newer formats exist.")) {
                     VSwitch(s.preferH264, { v -> app.settings.update { it.copy(preferH264 = v) } }, tr("Prefer H.264 video"))
                 }
+                row("Paste button in notifications", tr("A notification that stays: copy a link, tap it, and VidGrab opens with the link.")) {
+                    VSwitch(s.quickNotification, { v -> app.settings.update { it.copy(quickNotification = v) } }, tr("Paste button in notifications"))
+                }
                 row("Add cover art to MP3s", tr("Uses the video thumbnail, plus title and artist tags.")) {
                     VSwitch(s.embedThumbnail, { v -> app.settings.update { it.copy(embedThumbnail = v) } }, tr("Add cover art to MP3s"))
                 }

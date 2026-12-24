@@ -99,6 +99,8 @@ class VidGrabApp : Application() {
     val sharedLink = MutableStateFlow<String?>(null)
     /** Bumped whenever the app comes back to the front, so a screen can look at the clipboard. */
     val foregroundTick = androidx.compose.runtime.mutableStateOf(0)
+    /** The widget or the notification asked for the copied link; waits for the window's focus. */
+    val pasteRequest = androidx.compose.runtime.mutableStateOf(false)
     /** The clipboard clip last read for the link box (its time, and the links it gave). */
     var lastClipStamp = 0L
     var lastClipText = ""
@@ -140,6 +142,11 @@ class VidGrabApp : Application() {
         scope.launch { engine.events.collect { onEvent(it) } }
         scope.launch {
             settings.flow.collect { I18n.apply(it.language); engine.settings(it.engineJson()) }
+        }
+        scope.launch {
+            // the widget and the notification follow the switch and the language
+            settings.flow.map { it.quickNotification to it.language }.distinctUntilChanged()
+                .collect { (on, lang) -> I18n.apply(lang); QuickAdd.refresh(this@VidGrabApp, on) }
         }
         scope.launch {
             // Start the service when work begins, not on every progress tick: each start request

@@ -138,7 +138,7 @@ fun DownloadScreen(wide: Boolean) {
     // checked without that notice. A clip that was already offered once is not put back either.
     val tick by app.foregroundTick
     LaunchedEffect(tick) {
-        if (link.isNotBlank()) return@LaunchedEffect
+        if (link.isNotBlank() || app.pasteRequest.value) return@LaunchedEffect
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val desc = cm.primaryClipDescription ?: return@LaunchedEffect
         if (!desc.hasMimeType("text/*")) return@LaunchedEffect
@@ -152,6 +152,18 @@ fun DownloadScreen(wide: Boolean) {
         if (joined == app.lastClipText) return@LaunchedEffect
         app.lastClipText = joined
         link = joined
+    }
+
+    // the widget or the notification: the copied link replaces what is in the box. Until the
+    // window has focus the clipboard reads as empty, so the request waits for the next tick.
+    LaunchedEffect(tick, app.pasteRequest.value) {
+        if (!app.pasteRequest.value) return@LaunchedEffect
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip ?: return@LaunchedEffect
+        app.pasteRequest.value = false
+        val text = clip.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+        val urls = URL_RE.findAll(text).map { it.value }.toList()
+        if (urls.isNotEmpty()) link = urls.joinToString(" ") else flash = true
     }
 
     // a link arrived from the share sheet

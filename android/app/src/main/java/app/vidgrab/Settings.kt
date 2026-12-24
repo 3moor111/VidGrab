@@ -23,6 +23,7 @@ data class Settings(
     val checkUpdates: Boolean = true,
     val skippedVersion: String = "",
     val language: String = "",              // "" follows the phone, else "en" / "ar"
+    val quickNotification: Boolean = false, // the paste button that stays in the notifications
 ) {
     fun engineJson(): JSONObject = JSONObject()
         .put("concurrent", concurrent).put("prefer_h264", preferH264).put("embed_thumbnail", embedThumbnail)
@@ -56,6 +57,7 @@ class SettingsStore(ctx: Context) {
                 checkUpdates = getBoolean("check_updates", d.checkUpdates),
                 skippedVersion = getString("skipped_version", d.skippedVersion)!!,
                 language = getString("language", d.language)!!,
+                quickNotification = getBoolean("quick_notification", d.quickNotification),
             )
         }
     }
@@ -72,6 +74,7 @@ class SettingsStore(ctx: Context) {
             .putString("cookie_label", s.cookieLabel).putString("appearance", s.appearance)
             .putBoolean("welcomed", s.welcomed).putBoolean("check_updates", s.checkUpdates)
             .putString("skipped_version", s.skippedVersion).putString("language", s.language)
+            .putBoolean("quick_notification", s.quickNotification)
             .remove("convert_format").remove("convert_bitrate")   // the Convert tab is gone
             .apply()
     }

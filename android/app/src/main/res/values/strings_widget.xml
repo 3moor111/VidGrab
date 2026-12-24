@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the widget picker shows these; on the home screen the app sets them in its own language -->
+<resources>
+    <string name="widget_hint">Paste a video link</string>
+    <string name="widget_button">Paste</string>
+    <string name="widget_name_dark">Dark</string>
+    <string name="widget_name_clear">See-through</string>
+    <string name="widget_name_light">Wallpaper colours</string>
+    <string name="widget_name_small">Small button</string>
+</resources>
