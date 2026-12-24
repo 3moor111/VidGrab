@@ -560,7 +560,7 @@ const VG = (() => {
   }
   function libActions(it) {
     const out = [];
-    if (it.status === "present") out.push(["Play", () => playFile(it.path)], ["Show in folder", () => call("library_reveal", it.id)], ["Delete", () => libDelete(it)]);
+    if (it.status === "present") out.push(["Play", e => playFile(it.path, e.currentTarget.closest(".libitem").querySelector(".libthumb"))], ["Show in folder", () => call("library_reveal", it.id)], ["Delete", () => libDelete(it)]);
     else if (it.status === "missing") out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Find file", () => libFindFile(it)], ["Remove row", () => libDelete(it)]);
     else if (it.status === "running" || it.status === "paused") out.push(["Show in folder", () => call("library_reveal", it.id)]);
     else out.push(["Download again", () => call("library_redownload", it.id).then(ok => ok && closeLibrary())], ["Remove row", () => libDelete(it)]);
@@ -1051,11 +1051,37 @@ const VG = (() => {
     state.player.file = false;
     openPlayerUi(d, "inline");
   }
-  async function playFile(path) {
+  // The big view grows out of the picture that was clicked and shrinks back into it. Only
+  // transform moves (the fade is the stylesheet's), so nothing is laid out again on the way.
+  const THEATER_MS = 260;
+  let theaterFrom = null, theaterGen = 0;
+  function theaterZoom(out) {
+    if (state.still) return;
+    const r = theaterFrom && theaterFrom.isConnected ? theaterFrom.getBoundingClientRect() : null;
+    const seen = r && r.width && r.bottom > 0 && r.top < innerHeight;
+    const small = seen ? `translate(${r.left}px, ${r.top}px) scale(${r.width / innerWidth}, ${r.height / innerHeight})`
+      : `translate(${innerWidth * 0.03}px, ${innerHeight * 0.03}px) scale(.94)`;
+    $("#theater").animate({ transform: out ? ["none", small] : [small, "none"] },
+      { duration: THEATER_MS, easing: out ? "cubic-bezier(.4, 0, .2, 1)" : "cubic-bezier(.16, 1, .3, 1)" });
+  }
+  async function playFile(path, from) {
+    const gen = ++theaterGen;
+    theaterFrom = from || null;
+    $("#theater").classList.add("on");      // answer the click at once; the video follows
+    theaterZoom(false);
     const d = await call("player_file", path);
-    if (!d) return;                         // opened in Windows' own player instead
+    if (gen !== theaterGen) return;
+    if (!d) {                               // opened in Windows' own player instead
+      if (!state.player.theater) $("#theater").classList.remove("on");
+      return;
+    }
     state.player.file = true;
     openPlayerUi(d, "theater");
+    const picture = theaterFrom && theaterFrom.querySelector("img");
+    if (picture) {                          // its picture stands in until the video runs
+      const img = $("#still");
+      img.src = picture.src; img.dataset.poster = "1"; img.classList.add("on");
+    }
   }
   function openPlayerUi(d, where) {
     Object.assign(state.player, { open: true, state: "loading", labels: d.labels, index: d.index, subs: d.subs || [], audio: [], speed: d.speed, fit: d.fit, dur: 0, pos: 0,
@@ -1065,7 +1091,7 @@ const VG = (() => {
     $("#pquality").textContent = d.labels.length > 1 ? d.labels[d.index] : "";
     $("#pspeed").textContent = fmtSpeed(d.speed);
     setVolume(d.volume, false);
-    $("#still").classList.remove("on");
+    $("#still").classList.remove("on"); delete $("#still").dataset.poster;
     stageMsg(""); $("#stagespin").classList.add("on");
     if (where === "theater") enterTheater(true);
     else {
@@ -1095,7 +1121,9 @@ const VG = (() => {
     $("#pclose").hidden = !file;
     mountPlayer("theater");
     $("#theater").classList.add("on");
-    setFull(true, false);
+    // a library file opens inside the window (the full-screen button is one click away): the
+    // window jumping to full screen cut across the animation. A preview's button still fills it.
+    if (!file) setFull(true, false);
     stage.sync(true);
     jump.later();
   }
@@ -1109,13 +1137,24 @@ const VG = (() => {
     if (sync) stage.sync(true);
   }
   function leaveTheater(closing) {
+    const gen = ++theaterGen;
+    if (!state.player.theater) { $("#theater").classList.remove("on"); return; }
+    if (state.player.full) theaterFrom = null;   // the window is changing size: the rows move
+    theaterZoom(true);
     state.player.theater = false; state.player.full = false;
     $("#theater").classList.remove("on");
     $("#pfull").querySelector("use").setAttribute("href", "#i-full");
     call("fullscreen", false);
     if (state.player.file || closing) {
-      setTimeout(() => { if (!state.player.theater) $("#player").classList.add("parked"); }, state.still ? 0 : 260);
-      if (state.player.file && !closing) { playerClose(); return; }
+      const wait = state.still ? 0 : THEATER_MS;
+      setTimeout(() => { if (!state.player.theater) $("#player").classList.add("parked"); }, wait);
+      if (state.player.file && !closing) {
+        // the last frame stays on screen while it shrinks; the player stops after that
+        playerPause();
+        setTimeout(() => { if (gen === theaterGen) playerClose(); }, wait);
+        stage.sync(true);
+        return;
+      }
     } else { mountPlayer("inline"); }
     stage.sync(true);
     jump.later();
@@ -1128,6 +1167,10 @@ const VG = (() => {
   function render(c) {
     const p = state.player; if (!p.open) return;
     p.state = c.state;
+    const still = $("#still");
+    if (still.dataset.poster && (c.state === "playing" || c.state === "paused" || c.state === "error")) {
+      delete still.dataset.poster; still.classList.remove("on");
+    }
     chromeLook(c);
     if (c.state === "error") {
       $("#stagespin").classList.remove("on");
@@ -1197,7 +1240,7 @@ const VG = (() => {
     $("#pfwd").onclick = () => cmd("nudge", 10);
     $("#pmute").onclick = () => cmd("mute");
     $("#pfull").onclick = toggleFull;
-    $("#pclose").onclick = () => playerClose();
+    $("#pclose").onclick = () => leaveTheater();
     $("#watch").onclick = () => { if (state.player.open && !state.player.theater && state.player.where === "inline") playerClose(); else watchPreview(); };
     $("#pspeed").onclick = e => menu.open(e.currentTarget, B.speeds.map(v => ({ value: v, label: fmtSpeed(v) })), state.player.speed, v => { state.player.speed = v; cmd("speed", v); }, { dark: true, up: true });
     $("#pquality").onclick = e => menu.open(e.currentTarget, state.player.labels.map((l, i) => ({ value: i, label: l })), state.player.index, v => { state.player.index = v; cmd("quality", v); }, { dark: true, up: true });
@@ -1936,11 +1979,11 @@ const VG = (() => {
       h = await press("#pgear"); rec("more-menu", h, menu.isOpen);
       c["menu-over-video"] = await menuLook(); menu.close(); await wait(300);
       if (file) {
-        // a library file: the button leaves full screen and the video stays open and playing
-        h = await press("#pfull"); await wait(500);
-        rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
+        // a library file: the button fills the screen and leaves it, the video stays open
         h = await press("#pfull"); await wait(500);
         rec("full-screen", h, P.open && P.full, { open: !!P.open });
+        h = await press("#pfull"); await wait(500);
+        rec("leave-full-screen", h, P.open && P.theater && !P.full && P.paused === false, { open: !!P.open });
       } else {
         // a link's preview: the button fills the screen, and again brings it back into the card
         h = await press("#pfull"); await wait(600);
