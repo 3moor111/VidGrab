@@ -3,6 +3,7 @@
 These are best-effort: file hosts like DoodStream change their pages often, so
 expect to update the regexes here when one stops working.
 """
+import contextlib
 import json
 import random
 import re
@@ -673,6 +674,10 @@ class PageScannerIE(_ScannerMixin, InfoExtractor):
 from yt_dlp.extractor.twitter import TwitterIE as _TwitterIE  # noqa: E402
 
 
+# engine.clean_error turns this into words for the user
+RELAY_BUSY = "the X relay could not see the post"
+
+
 class TwitterRelayIE(_TwitterIE):
     """X/Twitter posts, with a fallback for posts X hides from visitors who aren't signed in.
 
@@ -681,24 +686,60 @@ class TwitterRelayIE(_TwitterIE):
     extractor breaks between releases. So: ask X first, exactly as yt-dlp does (with the user's
     cookies when they imported some); only when that fails, ask public embed relays (FxTwitter),
     which read X with signed-in accounts of their own. The video itself still comes from X's CDN.
+
+    The relay's plain answer for a hidden post turns to "unavailable" for anything from 15 seconds
+    to some minutes and then comes back, while its thread and conversation answers for the same
+    post still hold the video (measured Dec 2026). So one "unavailable" means nothing: every route
+    is asked, again and again until _RELAY_WAIT is up.
+    A saved sign-in X no longer accepts is set aside and never stands in the way.
     """
     IE_NAME = "twitter"
     _VALID_URL = _TwitterIE._VALID_URL
     _TESTS = []
-    # FxTwitter's API, under its two domains: if one is blocked or down, the other usually works.
-    # A relay that changes or dies only needs its entry here replaced.
-    _RELAYS = ("https://api.fxtwitter.com/status/{id}",)   # api.fixupx.com stopped resolving (Dec 2026)
+    # FxTwitter's API. A relay that changes or dies only needs its entry here replaced.
+    # Version 2 of it tells a post that is gone (no status) from one it can't see right now.
+    # (api.fixupx.com, its other domain, stopped resolving in Dec 2026.)
+    _RELAYS = ("https://api.fxtwitter.com/2/status/{id}",
+               "https://api.fxtwitter.com/2/thread/{id}",
+               "https://api.fxtwitter.com/2/conversation/{id}")
+    _RELAY_WAIT = 45     # seconds to keep asking
+    _RELAY_PAUSE = 3     # seconds between questions
 
     def _real_extract(self, url):
         try:
-            return self._label(super()._real_extract(url))
+            return self._label(self._from_x(url))
         except ExtractorError:
-            # if the relay can't help either, the user sees X's own answer
+            # if the relay has no video for it either, the user sees X's own answer
             twid, index = self._match_valid_url(url).group("id", "index")
             info = self._from_relay(twid, int_or_none(index), url)
             if info is None:
                 raise
             return self._label(info)
+
+    def _from_x(self, url):
+        try:
+            return super()._real_extract(url)
+        except ExtractorError as e:
+            if not self.is_logged_in or "while querying API" not in str(e):
+                raise
+            self.to_screen("X refused the saved sign-in; asking without it")
+            with self._signed_out():
+                return super()._real_extract(url)
+
+    @contextlib.contextmanager
+    def _signed_out(self):
+        """X's session cookies out of the jar for a moment. They go back in afterwards: yt-dlp
+        saves the jar into the user's own cookies.txt when they imported one."""
+        jar = self._downloader.cookiejar
+        held = [c for c in jar if c.name in ("auth_token", "ct0")
+                and c.domain.lstrip(".") in ("x.com", "twitter.com")]
+        for c in held:
+            jar.clear(c.domain, c.path, c.name)
+        try:
+            yield
+        finally:
+            for c in held:
+                jar.set_cookie(c)
 
     @staticmethod
     def _label(info):
@@ -708,15 +749,37 @@ class TwitterRelayIE(_TwitterIE):
             info.setdefault("extractor_key", "Twitter")
         return info
 
+    def _ask_relays(self, twid):
+        """The post as a relay tells it, or None when it is gone for good. Raises RELAY_BUSY
+        when no relay could see it in time."""
+        deadline = time.monotonic() + self._RELAY_WAIT
+        while True:
+            gone = 0
+            for template in self._RELAYS:
+                data = self._download_json(
+                    template.format(id=twid), twid, "Asking a relay for the hidden post", fatal=False,
+                    headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+                    expected_status=lambda s: s < 500)
+                if not isinstance(data, dict) or "status" not in data:
+                    continue                      # no answer, or a page that isn't the API's
+                post = data["status"]
+                if not post:
+                    gone += 1
+                elif not isinstance(post, dict):
+                    continue
+                elif post.get("type") != "tombstone":
+                    return post
+                elif post.get("reason") not in (None, "unavailable"):
+                    gone += 1                     # a reason that waiting won't change (private…)
+            if gone == len(self._RELAYS):
+                return None
+            if time.monotonic() + self._RELAY_PAUSE >= deadline:
+                raise ExtractorError(RELAY_BUSY, expected=True)
+            time.sleep(self._RELAY_PAUSE)
+
     def _from_relay(self, twid, index, url):
-        for template in self._RELAYS:
-            data = self._download_json(
-                template.format(id=twid), twid, "Asking a relay for the hidden post", fatal=False,
-                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-                expected_status=lambda s: s < 500)
-            tweet = (data or {}).get("tweet") if isinstance(data, dict) else None
-            if not tweet:
-                continue
+        tweet = self._ask_relays(twid)
+        if tweet:
             videos = [m for m in ((tweet.get("media") or {}).get("all") or [])
                       if m.get("type") in ("video", "gif")]
             if not videos:
@@ -729,7 +792,7 @@ class TwitterRelayIE(_TwitterIE):
                 "uploader_id": author.get("screen_name"),
                 "timestamp": int_or_none(tweet.get("created_timestamp")),
                 "like_count": int_or_none(tweet.get("likes")),
-                "repost_count": int_or_none(tweet.get("retweets")),
+                "repost_count": int_or_none(tweet.get("reposts")),
                 "view_count": int_or_none(tweet.get("views")),
                 "description": tweet.get("text"),
                 "webpage_url": url,

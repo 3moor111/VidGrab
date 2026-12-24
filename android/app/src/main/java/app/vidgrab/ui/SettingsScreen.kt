@@ -132,7 +132,7 @@ fun SettingsScreen() {
                         TextBtn(tr("Import"), { pickCookies.launch(arrayOf("text/*", "*/*")) })
                     }
                 }
-                row("X account", tr("Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.") +
+                row("X account", tr("Optional: most X videos download without it. Sign in only for private accounts you follow; your password goes to X only.") +
                     " · " + tr(if (xSignedIn) "Signed in" else "Not signed in")) {
                     Row {
                         if (xSignedIn) TextBtn(tr("Sign out"), {

@@ -1,8 +1,8 @@
 """Signing in to X (Twitter) inside VidGrab.
 
-X shows some posts only to people who are signed in (posts marked sensitive, for example).
-Nothing outside X can read those without an account, so the app lets the user sign in to
-their own X account once, in a window of its own (Windows) or a web page in the app (Android).
+Most posts need no sign-in, also ones X hides from visitors (extractors.TwitterRelayIE). Posts
+from private accounts do: nothing outside X can read those, so the app lets the user sign in to
+their own X account, in a window of its own (Windows) or a web page in the app (Android).
 The session cookies X sets are kept in one file, in the app's own data folder, in the
 Netscape format yt-dlp reads, and are loaded into every download and link check. The cookies
 are domain-scoped (.x.com, .twitter.com), so no other site ever receives them.
@@ -54,6 +54,13 @@ def read_names(p: str | None = None) -> set:
 
 def signed_in() -> bool:
     return SESSION in read_names()
+
+
+def session_pair(cookies: list[dict]):
+    """X's session cookie and the ct0 that must match it, or None until both are there."""
+    found = {c.get("name"): c.get("value") for c in cookies or [] if _is_x(c.get("domain") or "x.com")}
+    pair = (found.get(SESSION), found.get("ct0"))
+    return pair if all(pair) else None
 
 
 def _expiry(value) -> int:

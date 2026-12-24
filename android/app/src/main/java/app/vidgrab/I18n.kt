@@ -263,8 +263,8 @@ object I18n {
         "Add cover art to MP3s" to "إضافة صورة غلاف لملفات MP3",
         "Uses the video thumbnail, plus title and artist tags." to "تُستخدم صورة الفيديو المصغّرة، مع اسم المقطع والفنان.",
         "X account" to "حساب X",
-        "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only." to
-            "بعض منشورات X لا تظهر إلا لمن سجّل الدخول. سجّل الدخول مرة واحدة بحسابك؛ كلمة المرور تذهب إلى X فقط.",
+        "Optional: most X videos download without it. Sign in only for private accounts you follow; your password goes to X only." to
+            "اختياري: معظم فيديوهات X تُنزَّل بدونه. سجّل الدخول فقط للحسابات الخاصة التي تتابعها؛ كلمة المرور تذهب إلى X فقط.",
         "Signed in" to "تم تسجيل الدخول",
         "Not signed in" to "لم يتم تسجيل الدخول",
         "Sign in…" to "تسجيل الدخول…",

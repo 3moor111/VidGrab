@@ -45,9 +45,14 @@ def test_yt_dlp_sees_the_session_on_x_only(xl):
     assert xl.signed_in()
 
 
-def test_hidden_post_message_points_to_sign_in(xl):
-    from vidgrab import engine
-    msg = engine.clean_error("ERROR: [twitter] 123: Video #1 is unavailable")
-    assert "Sign in to X in Settings" in msg
-    xl.save(cookies())
-    assert "Sign in" not in engine.clean_error("ERROR: [twitter] 123: Video #1 is unavailable")
+def test_messages_never_send_the_user_to_sign_in(xl):
+    from vidgrab import engine, extractors
+    for m in ("Video #1 is unavailable", extractors.RELAY_BUSY):
+        msg = engine.clean_error(f"ERROR: [twitter] 123: {m}")
+        assert "Sign in" not in msg and m not in msg
+    assert "try again" in engine.clean_error(f"ERROR: [twitter] 123: {extractors.RELAY_BUSY}")
+
+
+def test_the_pair_is_there_only_with_both_cookies(xl):
+    assert xl.session_pair(cookies()) == ("a1", "c2")
+    assert xl.session_pair(cookies()[:1]) is None

@@ -1565,7 +1565,7 @@ const VG = (() => {
     row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", sw("embed_thumbnail"));
     row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.",
       sel("cookies_browser", B.browsers, { None: t("None") }));
-    row("X account", "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.", c => {
+    row("X account", "Optional: most X videos download without it. Sign in only for private accounts you follow; your password goes to X only.", c => {
       const s = el("span", "state"); s.id = "xstate"; c.appendChild(s);
       const i = el("button", "textbtn", t("Sign in…")); i.id = "xin"; i.onclick = () => { i.disabled = true; call("x_sign_in").then(opened => { if (!opened) i.disabled = false; }); }; c.appendChild(i);
       const o = el("button", "textbtn", t("Sign out")); o.id = "xout"; o.onclick = () => call("x_sign_out").then(onXLogin); c.appendChild(o);
@@ -1751,6 +1751,7 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.10", "globe", "X videos without an account", "Videos in posts X hides from visitors now download without signing in. When X is slow to show one, VidGrab keeps trying for you."],
     ["0.2.9", "preview", "Smoother videos", "A video from your library now grows out of its picture and shrinks back into it. Full screen is one button away."],
     ["0.2.9", "window", "Updates show up properly", "After an update VidGrab now shows its new screens, so buttons like Find files are there."],
     ["0.2.8", "library", "Find your moved videos", "Moved your download folder? Press Find files in the Library and pick the new folder: VidGrab finds your videos there."],
