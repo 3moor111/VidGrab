@@ -794,6 +794,14 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'Smoother videos':
+        'فيديوهات أسلس',
+    'A video from your library now grows out of its picture and shrinks back into it. Full screen is one button away.':
+        'الفيديو من مكتبتك صار يكبر من صورته ويعود إليها عند الإغلاق. ملء الشاشة بزر واحد.',
+    'Updates show up properly':
+        'التحديثات تظهر كما يجب',
+    'After an update VidGrab now shows its new screens, so buttons like Find files are there.':
+        'بعد التحديث يعرض VidGrab شاشاته الجديدة، فتظهر أزرار مثل «دوّر على الملفات».',
     'Find your moved videos':
         'اعثر على فيديوهاتك المنقولة',
     'Moved your download folder? Press Find files in the Library and pick the new folder: VidGrab finds your videos there.':
