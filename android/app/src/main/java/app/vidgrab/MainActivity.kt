@@ -88,6 +88,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(0xFF101214.toInt()), SystemBarStyle.dark(0xFF101214.toInt()))
         super.onCreate(savedInstanceState)
+        // not again when the app is rebuilt, or reopened from the recent apps list
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handlePaste(intent)
         handleShare(intent)
         val firstLaunch = savedInstanceState == null
         // "Automatic" follows the phone's language, which may have changed since the app started
@@ -115,11 +117,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handlePaste(intent)
         handleShare(intent)
     }
 
     override fun onStart() { super.onStart(); app.inForeground = true }
     override fun onStop() { super.onStop(); app.inForeground = false }
+
+    private fun handlePaste(intent: Intent?) {
+        if (intent?.action == QuickAdd.ACTION_PASTE) app.pasteRequest.value = true
+    }
 
     private fun handleShare(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND) {
@@ -164,6 +171,7 @@ private fun Root(firstLaunch: Boolean) {
     }
     val shared by app.sharedLink.collectAsState()
     LaunchedEffect(shared) { if (shared != null) tab = "Download" }
+    LaunchedEffect(app.pasteRequest.value) { if (app.pasteRequest.value) tab = "Download" }
 
     Box(Modifier.fillMaxSize().background(p.header)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {

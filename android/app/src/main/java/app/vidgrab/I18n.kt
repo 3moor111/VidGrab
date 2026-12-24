@@ -307,6 +307,12 @@ object I18n {
         "The download engine stopped" to "توقف محرك التنزيل",
 
         // ---- notification, share sheets
+        "Paste a video link" to "الصق رابط الفيديو",
+        "Paste button" to "زر اللصق",
+        "Download a copied link" to "تنزيل الرابط المنسوخ",
+        "Copy a video link, then tap here." to "انسخ رابط فيديو ثم اضغط هنا.",
+        "Paste button in notifications" to "زر اللصق في الإشعارات",
+        "A notification that stays: copy a link, tap it, and VidGrab opens with the link." to "إشعار ثابت: انسخ رابطًا واضغط عليه فيفتح VidGrab والرابط فيه.",
         "Downloads" to "التنزيلات",
         "Finished downloads" to "التنزيلات المكتملة",
         "Download finished" to "اكتمل التنزيل",

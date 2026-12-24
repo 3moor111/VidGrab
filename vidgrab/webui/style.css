@@ -465,7 +465,7 @@ body.ready #intro { transform: translateY(-100%); opacity: 0; pointer-events: no
 .chip { height: 30px; padding: 0 10px; border-radius: var(--r-small); font: 600 14px/1 "Barlow Condensed", "Segoe UI", sans-serif; color: var(--board-text); background: var(--chrome-hover); transition: background var(--t-fast); white-space: nowrap; }
 .chip:hover { background: var(--chrome-track); }
 .chip:empty { display: none; }
-.theater { position: fixed; inset: 0; z-index: 40; background: var(--stage); opacity: 0; visibility: hidden; transition: opacity 260ms ease, visibility 0s linear 260ms; }
+.theater { transform-origin: 0 0; position: fixed; inset: 0; z-index: 40; background: var(--stage); opacity: 0; visibility: hidden; transition: opacity 260ms ease, visibility 0s linear 260ms; }
 .theater.on { opacity: 1; visibility: visible; transition: opacity 260ms ease, visibility 0s; }
 
 /* --------------------------------------------------------------------------- audio lab */

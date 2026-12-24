@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_hint">الصق رابط الفيديو</string>
+    <string name="widget_button">لصق</string>
+    <string name="widget_name_dark">داكن</string>
+    <string name="widget_name_clear">شفاف</string>
+    <string name="widget_name_light">ألوان الخلفية</string>
+    <string name="widget_name_small">زر صغير</string>
+</resources>
