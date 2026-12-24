@@ -1751,6 +1751,7 @@ const VG = (() => {
   // Each card belongs to the version that brought it. After an update only the cards newer than
   // the last version seen show; from Settings, all of them.
   const WHATS_NEW = [
+    ["0.2.10", "globe", "X videos without an account", "Videos in posts X hides from visitors now download without signing in. When X is slow to show one, VidGrab keeps trying for you."],
     ["0.2.9", "preview", "Smoother videos", "A video from your library now grows out of its picture and shrinks back into it. Full screen is one button away."],
     ["0.2.9", "window", "Updates show up properly", "After an update VidGrab now shows its new screens, so buttons like Find files are there."],
     ["0.2.8", "library", "Find your moved videos", "Moved your download folder? Press Find files in the Library and pick the new folder: VidGrab finds your videos there."],

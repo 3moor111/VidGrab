@@ -794,6 +794,10 @@ AR = {
         'مواقع يحجبها اتصالك',
     "When your provider can't find a site's address, VidGrab looks it up another way, so those file hosts can work again.":
         'حين يعجز مزوّد الخدمة عن إيجاد عنوان موقع، يبحث عنه VidGrab بطريقة أخرى، فتعمل مواقع الملفات هذه من جديد.',
+    'X videos without an account':
+        'فيديوهات X بدون حساب',
+    'Videos in posts X hides from visitors now download without signing in. When X is slow to show one, VidGrab keeps trying for you.':
+        'الفيديوهات في المنشورات التي يُخفيها X عن الزوار تُنزَّل الآن بدون تسجيل دخول. وإذا تأخر ظهور أحدها، يواصل VidGrab المحاولة نيابةً عنك.',
     'Smoother videos':
         'فيديوهات أسلس',
     'A video from your library now grows out of its picture and shrinks back into it. Full screen is one button away.':
