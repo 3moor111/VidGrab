@@ -2189,6 +2189,33 @@ def _unblock_own_files():
     return n
 
 
+def _drop_old_page_cache():
+    """The page is served on the same local address in every version, and WebView2 keeps a copy
+    of it. pywebview means to send "no-store", but bottle.static_file replaces the response that
+    carries it, so after an update the old page and scripts could still be shown (0.2.8 opened
+    with 0.2.7's library, without Find files). Empty the web cache when the version changes."""
+    root = os.path.join(config.app_data_dir(), "webview")
+    stamp = os.path.join(root, "page-version.txt")
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            if f.read().strip() == APP_VERSION:
+                return
+    except OSError:
+        pass                          # first run with this check
+    caches = [os.path.join(root, "EBWebView", "Default", name) for name in ("Cache", "Code Cache")]
+    for path in caches:
+        shutil.rmtree(path, ignore_errors=True)
+    if any(os.path.exists(path) for path in caches):
+        log.warning("the old web cache is in use; trying again at the next start")
+        return
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(APP_VERSION)
+    except OSError:
+        log.warning("could not note the page's version", exc_info=True)
+
+
 def _webview_ok():
     """True when pywebview can show this window with WebView2 (never the old IE engine)."""
     if os.environ.get("VIDGRAB_UI") == "tk":
@@ -2238,6 +2265,7 @@ def _run_window():
         return tk_run()
     log.warning("VidGrab %s: using the WebView2 window", APP_VERSION)
     import webview
+    _drop_old_page_cache()           # before WebView2 opens its files
     api = Api()
     dark = {"Dark": True, "Light": False}.get(api.settings.get("appearance"), _system_dark())
     window = webview.create_window(
