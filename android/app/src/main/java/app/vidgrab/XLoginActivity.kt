@@ -21,9 +21,22 @@ class XLoginActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val startedAt = System.currentTimeMillis()
 
+    private var lastSession: String? = null
+    private var sameFor = 0
+
+    /** X replaces its ct0 cookie just after it sets the session, and refuses the pair when the
+     *  two don't match: take the cookies only once both stayed the same for a few looks. */
+    private fun settled(header: String?): Boolean {
+        val now = XLogin.session(header) ?: return false
+        sameFor = if (now == lastSession) sameFor + 1 else 0
+        lastSession = now
+        return sameFor >= 3
+    }
+
     private val poll = object : Runnable {
         override fun run() {
-            if (XLogin.saveFrom(this@XLoginActivity, CookieManager.getInstance().getCookie("https://x.com"))) {
+            val header = CookieManager.getInstance().getCookie("https://x.com")
+            if (settled(header) && XLogin.saveFrom(this@XLoginActivity, header)) {
                 setResult(RESULT_OK)
                 finish()
                 return
@@ -70,6 +83,14 @@ object XLogin {
     fun file(ctx: android.content.Context) = File(File(ctx.filesDir, "VidGrab"), "x-cookies.txt")
 
     fun signedIn(ctx: android.content.Context) = file(ctx).exists()
+
+    /** The two cookies that must belong together (auth_token and ct0), or null until both are there. */
+    fun session(header: String?): String? {
+        val parts = header.orEmpty().split(";").map { it.trim() }
+        val token = parts.firstOrNull { it.startsWith("$SESSION=") && it.length > SESSION.length + 1 } ?: return null
+        val csrf = parts.firstOrNull { it.startsWith("ct0=") && it.length > 4 } ?: return null
+        return "$token;$csrf"
+    }
 
     /** Writes X's cookies ("a=1; b=2" from CookieManager) once the session cookie is there. */
     fun saveFrom(ctx: android.content.Context, header: String?): Boolean {

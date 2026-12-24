@@ -532,15 +532,15 @@ AR = {
         "هذا الموقع لا يستجيب إلا لمتصفحات الويب، وهذا الإصدار لا يستطيع الاتصال به بهذه الطريقة.",
     "This site isn't supported (no video found on the page).":
         "هذا الموقع غير مدعوم (لم يُعثر على فيديو في الصفحة).",
-    "X shows this post only to people who are signed in (or it was deleted). "
-    "Sign in to X in Settings, then try again.":
-        "X يعرض هذا المنشور للمسجّلين فقط (أو أنه حُذف). سجّل الدخول إلى X من الإعدادات، ثم حاول مرة أخرى.",
+    "X hides this post, and the service VidGrab reads such posts through is busy. "
+    "Wait a minute, then try again.":
+        "X يُخفي هذا المنشور، والخدمة التي يقرأ VidGrab هذه المنشورات من خلالها مشغولة الآن. انتظر دقيقة ثم حاول مرة أخرى.",
     "X wouldn't show this video: the post may be deleted, from a private account you "
     "don't follow, or have no video.":
         "لم يعرض X هذا الفيديو: ربما حُذف المنشور، أو أنه من حساب خاص لا تتابعه، أو لا يحتوي على فيديو.",
     "X account": "حساب X",
-    "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.":
-        "بعض منشورات X تظهر للمسجّلين فقط. سجّل الدخول مرة واحدة بحسابك؛ كلمة المرور تذهب إلى X فقط.",
+    "Optional: most X videos download without it. Sign in only for private accounts you follow; your password goes to X only.":
+        "اختياري: معظم فيديوهات X تُنزَّل بدونه. سجّل الدخول فقط للحسابات الخاصة التي تتابعها؛ كلمة المرور تذهب إلى X فقط.",
     "Sign in…": "تسجيل الدخول…",
     "Sign out": "تسجيل الخروج",
     "Signed in": "تم تسجيل الدخول",

@@ -1565,7 +1565,7 @@ const VG = (() => {
     row("Add cover art to MP3s", "Uses the video thumbnail, plus title and artist tags.", sw("embed_thumbnail"));
     row("Use cookies from browser", "For videos that need you to be signed in. Firefox works best; close the browser first if it fails.",
       sel("cookies_browser", B.browsers, { None: t("None") }));
-    row("X account", "Some X posts show only to people who are signed in. Sign in once with your own account; your password goes to X only.", c => {
+    row("X account", "Optional: most X videos download without it. Sign in only for private accounts you follow; your password goes to X only.", c => {
       const s = el("span", "state"); s.id = "xstate"; c.appendChild(s);
       const i = el("button", "textbtn", t("Sign in…")); i.id = "xin"; i.onclick = () => { i.disabled = true; call("x_sign_in").then(opened => { if (!opened) i.disabled = false; }); }; c.appendChild(i);
       const o = el("button", "textbtn", t("Sign out")); o.id = "xout"; o.onclick = () => call("x_sign_out").then(onXLogin); c.appendChild(o);

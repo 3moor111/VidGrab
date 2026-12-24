@@ -1199,6 +1199,7 @@ class Api:
 
         def watch():
             ok = False
+            last, same_for = None, 0
             try:
                 deadline = time.monotonic() + 20 * 60
                 while not closed.is_set() and time.monotonic() < deadline:
@@ -1209,7 +1210,12 @@ class Api:
                         cookies = as_dicts(w.get_cookies())
                     except Exception:
                         continue
-                    if any(c["name"] == xlogin.SESSION and c["value"] for c in cookies):
+                    # X replaces ct0 just after it sets the session, and refuses the pair when
+                    # the two don't match: keep them only once both stayed the same a few looks
+                    now = xlogin.session_pair(cookies)
+                    same_for = same_for + 1 if now and now == last else 0
+                    last = now
+                    if same_for >= 3:
                         ok = xlogin.save(cookies)
                         if ok:
                             break

@@ -322,7 +322,7 @@ def x_relays(url):
                        f"media={[m.get('type') for m in data.get('media_extended') or []]} "
                        f"sensitive={data.get('possibly_sensitive')}")
             continue
-        tweet = data.get("tweet") if isinstance(data, dict) else None
+        tweet = (data.get("tweet") or data.get("status")) if isinstance(data, dict) else None
         media = ((tweet or {}).get("media") or {})
         out.append(f"relay {host}: HTTP {status} code={data.get('code')} message={data.get('message') or data.get('error')!r} "
                    f"tweet={'yes' if tweet else 'no'} media keys={sorted(media)} "
